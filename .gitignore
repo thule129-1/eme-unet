@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+
+data/isic2017/
+data/isic2018/
+results/
+checkpoints/
+
+*.pth
+*.pt
+*.zip
+.env
