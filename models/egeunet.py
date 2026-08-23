@@ -184,12 +184,16 @@ class EGEUNet(nn.Module):
             Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
         )
 
-        if bridge: 
-            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
-            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
-            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
-            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3])
-            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4])
+        if bridge:
+            # Use smaller dilation rates on coarse feature maps.  At GAB5 the
+            # input is H/32 x W/32 (8 x 8 for a 256 x 256 image), where a
+            # 3x3 convolution with dilation 7 has a 15x15 effective kernel
+            # and therefore samples mostly padding.
+            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0], d_list=[1, 2, 5, 7])
+            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1], d_list=[1, 2, 5, 7])
+            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2], d_list=[1, 2, 5, 7])
+            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3], d_list=[1, 2, 3, 5])
+            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4], d_list=[1, 2, 3, 3])
             print('group_aggregation_bridge was used')
         if gt_ds:
             self.gt_conv1 = nn.Sequential(nn.Conv2d(c_list[4], 1, 1))
