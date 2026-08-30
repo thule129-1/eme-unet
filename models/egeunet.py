@@ -92,8 +92,21 @@ class group_aggregation_bridge(nn.Module):
 
 
 class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
+    """GHPA block with an optional inference-time branch ablation.
+
+    ``ablate_branch`` is intentionally a regular Python attribute rather than
+    a parameter or buffer, so enabling an ablation never changes a checkpoint.
+    Branch indices follow the order used in the paper's pseudo-code:
+    0=x1 (xy), 1=x2 (zx), 2=x3 (zy), 3=x4 (depth-wise convolution).
+    """
+
+    branch_names = ("x1_xy", "x2_zx", "x3_zy", "x4_dw")
+
     def __init__(self, dim_in, dim_out, x=8, y=8):
         super().__init__()
+
+        # ``None`` preserves the original EGE-UNet computation exactly.
+        self.ablate_branch = None
         
         c_dim_in = dim_in//4
         k_size=3
@@ -125,6 +138,21 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
                 nn.GELU(),
                 nn.Conv2d(dim_in, dim_out, 1),
         )
+
+    def set_ablate_branch(self, branch):
+        """Zero one post-attention branch immediately before concatenation.
+
+        Parameters
+        ----------
+        branch : int or None
+            ``0`` through ``3`` select x1 through x4 respectively. ``None``
+            disables ablation.
+        """
+        if branch is not None and branch not in range(4):
+            raise ValueError(
+                f"branch must be None or an integer in [0, 3], got {branch!r}"
+            )
+        self.ablate_branch = branch
         
     def forward(self, x):
         x = self.norm1(x)
@@ -146,7 +174,12 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
         #----------dw----------#
         x4 = self.dw(x4)
         #----------concat----------#
-        x = torch.cat([x1,x2,x3,x4],dim=1)
+        branches = [x1, x2, x3, x4]
+        if self.ablate_branch is not None:
+            branches[self.ablate_branch] = torch.zeros_like(
+                branches[self.ablate_branch]
+            )
+        x = torch.cat(branches, dim=1)
         #----------ldw----------#
         x = self.norm2(x)
         x = self.ldw(x)
@@ -158,6 +191,17 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
     
 
 class EGEUNet(nn.Module):
+    """EGE-UNet.
+
+    ``set_ghpa_ablation`` and ``clear_ghpa_ablation`` are evaluation helpers
+    for inference ablation. They do not add trainable parameters or alter the
+    state dict, therefore existing checkpoints remain fully compatible.
+    """
+
+    ghpa_block_names = (
+        "encoder4", "encoder5", "encoder6",
+        "decoder1", "decoder2", "decoder3",
+    )
     
     def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
         super().__init__()
@@ -243,6 +287,23 @@ class EGEUNet(nn.Module):
             m.weight.data.normal_(0, math.sqrt(2.0 / fan_out))
             if m.bias is not None:
                 m.bias.data.zero_()
+
+    def clear_ghpa_ablation(self):
+        """Disable inference ablation in every GHPA block."""
+        for block_name in self.ghpa_block_names:
+            getattr(self, block_name)[0].set_ablate_branch(None)
+
+    def set_ghpa_ablation(self, block_name, branch):
+        """Ablate one branch in one named GHPA block.
+
+        Calling this method always clears a previous ablation first, ensuring
+        a single evaluation run changes exactly one branch at one depth.
+        """
+        if block_name not in self.ghpa_block_names:
+            choices = ", ".join(self.ghpa_block_names)
+            raise ValueError(f"Unknown GHPA block {block_name!r}. Choose one of: {choices}")
+        self.clear_ghpa_ablation()
+        getattr(self, block_name)[0].set_ablate_branch(branch)
 
     def forward(self, x):
         
