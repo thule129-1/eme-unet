@@ -12,9 +12,12 @@ class setting_config:
     model_config = {
         'num_classes': 1, 
         'input_channels': 3, 
-        'c_list': [8,16,24,32,48,64], 
+        'c_list': [8,16,24,32,48,64],
         'bridge': True,
         'gt_ds': True,
+        # Experiment: learn four independent GHPA branch gates per stage.
+        # Set to False to train the original EGE-UNet baseline instead.
+        'stage_specific_gates': True,
     }
 
     datasets = 'isic17' 

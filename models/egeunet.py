@@ -92,7 +92,7 @@ class group_aggregation_bridge(nn.Module):
 
 
 class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
-    """GHPA block with an optional inference-time branch ablation.
+    """GHPA block with optional branch gates and inference-time ablation.
 
     ``ablate_branch`` is intentionally a regular Python attribute rather than
     a parameter or buffer, so enabling an ablation never changes a checkpoint.
@@ -102,11 +102,16 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 
     branch_names = ("x1_xy", "x2_zx", "x3_zy", "x4_dw")
 
-    def __init__(self, dim_in, dim_out, x=8, y=8):
+    def __init__(self, dim_in, dim_out, x=8, y=8, stage_specific_gates=False):
         super().__init__()
 
         # ``None`` preserves the original EGE-UNet computation exactly.
         self.ablate_branch = None
+        self.stage_specific_gates = stage_specific_gates
+        if stage_specific_gates:
+            # 4 * softmax(zeros) == [1, 1, 1, 1], so a newly created gated
+            # model starts from the exact same branch scale as the baseline.
+            self.branch_logits = nn.Parameter(torch.zeros(4))
         
         c_dim_in = dim_in//4
         k_size=3
@@ -153,6 +158,17 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
                 f"branch must be None or an integer in [0, 3], got {branch!r}"
             )
         self.ablate_branch = branch
+
+    def get_branch_gates(self):
+        """Return the four branch multipliers used in this block.
+
+        The multipliers are positive and sum to four. Returning a scale of one
+        per branch at initialization avoids changing the baseline's feature
+        magnitude before training starts.
+        """
+        if not self.stage_specific_gates:
+            return torch.ones(4, device=self.params_xy.device)
+        return 4.0 * torch.softmax(self.branch_logits, dim=0)
         
     def forward(self, x):
         x = self.norm1(x)
@@ -175,6 +191,9 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
         x4 = self.dw(x4)
         #----------concat----------#
         branches = [x1, x2, x3, x4]
+        if self.stage_specific_gates:
+            gates = self.get_branch_gates()
+            branches = [gate * branch for gate, branch in zip(gates, branches)]
         if self.ablate_branch is not None:
             branches[self.ablate_branch] = torch.zeros_like(
                 branches[self.ablate_branch]
@@ -193,9 +212,9 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 class EGEUNet(nn.Module):
     """EGE-UNet.
 
-    ``set_ghpa_ablation`` and ``clear_ghpa_ablation`` are evaluation helpers
-    for inference ablation. They do not add trainable parameters or alter the
-    state dict, therefore existing checkpoints remain fully compatible.
+    ``stage_specific_gates=True`` adds four learnable branch gates to each
+    GHPA block. ``set_ghpa_ablation`` and ``clear_ghpa_ablation`` are
+    inference-only evaluation helpers.
     """
 
     ghpa_block_names = (
@@ -203,11 +222,12 @@ class EGEUNet(nn.Module):
         "decoder1", "decoder2", "decoder3",
     )
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True, stage_specific_gates=False):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.stage_specific_gates = stage_specific_gates
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -219,13 +239,13 @@ class EGEUNet(nn.Module):
             nn.Conv2d(c_list[1], c_list[2], 3, stride=1, padding=1),
         )
         self.encoder4 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[2], c_list[3]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[2], c_list[3], stage_specific_gates=stage_specific_gates),
         )
         self.encoder5 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[4]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[4], stage_specific_gates=stage_specific_gates),
         )
         self.encoder6 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5], stage_specific_gates=stage_specific_gates),
         )
 
         if bridge: 
@@ -244,14 +264,14 @@ class EGEUNet(nn.Module):
             print('gt deep supervision was used')
         
         self.decoder1 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[5], c_list[4]),
-        ) 
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[5], c_list[4], stage_specific_gates=stage_specific_gates),
+        )
         self.decoder2 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[3]),
-        ) 
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[3], stage_specific_gates=stage_specific_gates),
+        )
         self.decoder3 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[2]),
-        )  
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[2], stage_specific_gates=stage_specific_gates),
+        )
         self.decoder4 = nn.Sequential(
             nn.Conv2d(c_list[2], c_list[1], 3, stride=1, padding=1),
         )  
@@ -304,6 +324,13 @@ class EGEUNet(nn.Module):
             raise ValueError(f"Unknown GHPA block {block_name!r}. Choose one of: {choices}")
         self.clear_ghpa_ablation()
         getattr(self, block_name)[0].set_ablate_branch(branch)
+
+    def get_stage_branch_gates(self):
+        """Return learned branch multipliers for reporting after training."""
+        return {
+            block_name: getattr(self, block_name)[0].get_branch_gates().detach().cpu()
+            for block_name in self.ghpa_block_names
+        }
 
     def forward(self, x):
         

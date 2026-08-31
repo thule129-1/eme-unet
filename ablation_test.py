@@ -54,6 +54,11 @@ def parse_args():
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--threshold", type=float, default=None)
     parser.add_argument(
+        "--stage-specific-gates",
+        action="store_true",
+        help="Force the gated architecture; normally inferred from the checkpoint.",
+    )
+    parser.add_argument(
         "--device",
         default="cuda" if torch.cuda.is_available() else "cpu",
         help="Torch device, e.g. cuda, cuda:0, or cpu.",
@@ -66,11 +71,10 @@ def parse_args():
     return parser.parse_args()
 
 
-def load_weights(model, checkpoint_path, device):
+def checkpoint_state_dict(checkpoint_path, device):
     checkpoint = torch.load(checkpoint_path, map_location=device)
     # best.pth contains a state dict; latest.pth contains the complete trainer state.
-    state_dict = checkpoint.get("model_state_dict", checkpoint)
-    model.load_state_dict(state_dict, strict=True)
+    return checkpoint.get("model_state_dict", checkpoint)
 
 
 @torch.inference_mode()
@@ -138,6 +142,8 @@ def main():
         drop_last=False,
     )
 
+    state_dict = checkpoint_state_dict(args.checkpoint, device)
+    checkpoint_uses_gates = any(key.endswith("branch_logits") for key in state_dict)
     model_cfg = config.model_config
     model = EGEUNet(
         num_classes=model_cfg["num_classes"],
@@ -145,8 +151,9 @@ def main():
         c_list=model_cfg["c_list"],
         bridge=model_cfg["bridge"],
         gt_ds=model_cfg["gt_ds"],
+        stage_specific_gates=args.stage_specific_gates or checkpoint_uses_gates,
     ).to(device)
-    load_weights(model, args.checkpoint, device)
+    model.load_state_dict(state_dict, strict=True)
 
     # Run baseline first; every ablation is compared with this identical model.
     model.clear_ghpa_ablation()
