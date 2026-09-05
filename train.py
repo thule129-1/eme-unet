@@ -4,6 +4,7 @@ import timm
 from datasets.dataset import NPY_datasets
 from tensorboardX import SummaryWriter
 from models.egeunet import EGEUNet
+from models.lbunet import SoftDecoupleLBUNet
 
 from engine import *
 import os
@@ -70,14 +71,23 @@ def main(config):
 
 
     print('#----------Prepareing Model----------#')
-    model_cfg = config.model_config
     if config.network == 'egeunet':
-        model = EGEUNet(num_classes=model_cfg['num_classes'], 
-                        input_channels=model_cfg['input_channels'], 
-                        c_list=model_cfg['c_list'], 
+        model_cfg = config.egeunet_model_config
+        model = EGEUNet(num_classes=model_cfg['num_classes'],
+                        input_channels=model_cfg['input_channels'],
+                        c_list=model_cfg['c_list'],
                         bridge=model_cfg['bridge'],
                         gt_ds=model_cfg['gt_ds'],
                         )
+    elif config.network == 'soft_decouple_lbunet':
+        model_cfg = config.model_config
+        model = SoftDecoupleLBUNet(
+            num_classes=model_cfg['num_classes'],
+            input_channels=model_cfg['input_channels'],
+            c_list=model_cfg['c_list'],
+            region_feedback_weights=model_cfg['region_feedback_weights'],
+            boundary_feedback_weights=model_cfg['boundary_feedback_weights'],
+        )
     else: raise Exception('network in not right!')
     model = model.cuda()
 

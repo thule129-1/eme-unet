@@ -6,6 +6,40 @@ from sklearn.metrics import confusion_matrix
 from utils import save_imgs
 
 
+def _prepare_batch(data):
+    if len(data) == 2:
+        images, targets = data
+        soft_targets = None
+    elif len(data) == 4:
+        images, targets, region_targets, boundary_targets = data
+        soft_targets = (
+            region_targets.cuda(non_blocking=True).float(),
+            boundary_targets.cuda(non_blocking=True).float(),
+        )
+    else:
+        raise ValueError(f"Expected a 2- or 4-item batch, got {len(data)} items")
+
+    images = images.cuda(non_blocking=True).float()
+    targets = targets.cuda(non_blocking=True).float()
+    return images, targets, soft_targets
+
+
+def _forward_and_loss(model, criterion, images, targets, soft_targets):
+    auxiliary_predictions, output = model(images)
+    if soft_targets is None:
+        loss = criterion(auxiliary_predictions, output, targets)
+    else:
+        region_targets, boundary_targets = soft_targets
+        loss = criterion(
+            auxiliary_predictions,
+            output,
+            targets,
+            region_targets,
+            boundary_targets,
+        )
+    return output, loss
+
+
 def train_one_epoch(train_loader,
                     model,
                     criterion, 
@@ -27,11 +61,10 @@ def train_one_epoch(train_loader,
     for iter, data in enumerate(train_loader):
         step += iter
         optimizer.zero_grad()
-        images, targets = data
-        images, targets = images.cuda(non_blocking=True).float(), targets.cuda(non_blocking=True).float()
-
-        gt_pre, out = model(images)
-        loss = criterion(gt_pre, out, targets)
+        images, targets, soft_targets = _prepare_batch(data)
+        out, loss = _forward_and_loss(
+            model, criterion, images, targets, soft_targets
+        )
 
         loss.backward()
         optimizer.step()
@@ -63,11 +96,10 @@ def val_one_epoch(test_loader,
     loss_list = []
     with torch.no_grad():
         for data in tqdm(test_loader):
-            img, msk = data
-            img, msk = img.cuda(non_blocking=True).float(), msk.cuda(non_blocking=True).float()
-
-            gt_pre, out = model(img)
-            loss = criterion(gt_pre, out, msk)
+            img, msk, soft_targets = _prepare_batch(data)
+            out, loss = _forward_and_loss(
+                model, criterion, img, msk, soft_targets
+            )
 
             loss_list.append(loss.item())
             gts.append(msk.squeeze(1).cpu().detach().numpy())
@@ -118,11 +150,10 @@ def test_one_epoch(test_loader,
     loss_list = []
     with torch.no_grad():
         for i, data in enumerate(tqdm(test_loader)):
-            img, msk = data
-            img, msk = img.cuda(non_blocking=True).float(), msk.cuda(non_blocking=True).float()
-
-            gt_pre, out = model(img)
-            loss = criterion(gt_pre, out, msk)
+            img, msk, soft_targets = _prepare_batch(data)
+            out, loss = _forward_and_loss(
+                model, criterion, img, msk, soft_targets
+            )
 
             loss_list.append(loss.item())
             msk = msk.squeeze(1).cpu().detach().numpy()

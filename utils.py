@@ -310,13 +310,85 @@ class GT_BceDiceLoss(nn.Module):
         return bcediceloss + gt_loss
 
 
+class SoftDecoupledDeepSupervisionLoss(nn.Module):
+    """Loss for five soft-decoupled LB-UNet decoder predictions.
+
+    Each stage receives BCE supervision for its soft region and boundary maps,
+    and BCE + Dice supervision for its fused segmentation map.  The final
+    post-PIF segmentation retains the ordinary BCE + Dice objective.
+    """
+
+    def __init__(self, wb=1, wd=1, stage_weights=(0.1, 0.2, 0.3, 0.4, 0.5)):
+        super().__init__()
+        if len(stage_weights) != 5:
+            raise ValueError("stage_weights must contain five values")
+        self.stage_weights = tuple(stage_weights)
+        self.bce = BCELoss()
+        self.segmentation_loss = BceDiceLoss(wb=wb, wd=wd)
+
+    @staticmethod
+    def _validate_shape(name, prediction, target):
+        if prediction.shape != target.shape:
+            raise ValueError(
+                f"{name} shape {tuple(prediction.shape)} does not match "
+                f"target shape {tuple(target.shape)}"
+            )
+
+    def forward(
+        self,
+        stage_predictions,
+        final_segmentation,
+        segmentation_target,
+        region_target,
+        boundary_target,
+    ):
+        if len(stage_predictions) != len(self.stage_weights):
+            raise ValueError(
+                f"Expected {len(self.stage_weights)} stage predictions, "
+                f"got {len(stage_predictions)}"
+            )
+
+        self._validate_shape(
+            "final segmentation", final_segmentation, segmentation_target
+        )
+        total_loss = self.segmentation_loss(
+            final_segmentation, segmentation_target
+        )
+
+        for index, (weight, predictions) in enumerate(
+            zip(self.stage_weights, stage_predictions)
+        ):
+            if len(predictions) != 3:
+                raise ValueError(
+                    f"Stage {index} must contain region, boundary, and "
+                    "segmentation predictions"
+                )
+            region, boundary, segmentation = predictions
+            self._validate_shape(f"stage {index} region", region, region_target)
+            self._validate_shape(
+                f"stage {index} boundary", boundary, boundary_target
+            )
+            self._validate_shape(
+                f"stage {index} segmentation", segmentation, segmentation_target
+            )
+            stage_loss = (
+                self.bce(region, region_target)
+                + self.bce(boundary, boundary_target)
+                + self.segmentation_loss(segmentation, segmentation_target)
+            )
+            total_loss = total_loss + weight * stage_loss
+
+        return total_loss
+
 
 class myToTensor:
     def __init__(self):
         pass
     def __call__(self, data):
-        image, mask = data
-        return torch.tensor(image).permute(2,0,1), torch.tensor(mask).permute(2,0,1)
+        image, *targets = data
+        tensors = [torch.as_tensor(image).permute(2, 0, 1)]
+        tensors.extend(torch.as_tensor(target).permute(2, 0, 1) for target in targets)
+        return tuple(tensors)
        
 
 class myResize:
@@ -324,36 +396,38 @@ class myResize:
         self.size_h = size_h
         self.size_w = size_w
     def __call__(self, data):
-        image, mask = data
-        return TF.resize(image, [self.size_h, self.size_w]), TF.resize(mask, [self.size_h, self.size_w])
+        return tuple(
+            TF.resize(item, [self.size_h, self.size_w]) for item in data
+        )
        
 
 class myRandomHorizontalFlip:
     def __init__(self, p=0.5):
         self.p = p
     def __call__(self, data):
-        image, mask = data
-        if random.random() < self.p: return TF.hflip(image), TF.hflip(mask)
-        else: return image, mask
+        if random.random() < self.p:
+            return tuple(TF.hflip(item) for item in data)
+        return data
             
 
 class myRandomVerticalFlip:
     def __init__(self, p=0.5):
         self.p = p
     def __call__(self, data):
-        image, mask = data
-        if random.random() < self.p: return TF.vflip(image), TF.vflip(mask)
-        else: return image, mask
+        if random.random() < self.p:
+            return tuple(TF.vflip(item) for item in data)
+        return data
 
 
 class myRandomRotation:
     def __init__(self, p=0.5, degree=[0,360]):
-        self.angle = random.uniform(degree[0], degree[1])
+        self.degree = degree
         self.p = p
     def __call__(self, data):
-        image, mask = data
-        if random.random() < self.p: return TF.rotate(image,self.angle), TF.rotate(mask,self.angle)
-        else: return image, mask 
+        if random.random() < self.p:
+            angle = random.uniform(self.degree[0], self.degree[1])
+            return tuple(TF.rotate(item, angle) for item in data)
+        return data
 
 
 class myNormalize:
@@ -381,8 +455,8 @@ class myNormalize:
                 self.std = 35.3346
             
     def __call__(self, data):
-        img, msk = data
+        img, *targets = data
         img_normalized = (img-self.mean)/self.std
-        img_normalized = ((img_normalized - np.min(img_normalized)) 
+        img_normalized = ((img_normalized - np.min(img_normalized))
                             / (np.max(img_normalized)-np.min(img_normalized))) * 255.
-        return img_normalized, msk
+        return (img_normalized, *targets)

@@ -8,14 +8,23 @@ class setting_config:
     the config of training setting.
     """
 
-    network = 'egeunet'
+    network = 'soft_decouple_lbunet'
     model_config = {
-        'num_classes': 1, 
-        'input_channels': 3, 
-        'c_list': [8,16,24,32,48,64], 
+        'num_classes': 1,
+        'input_channels': 3,
+        'c_list': [8,16,24,32,48,64],
+        # All feedback lists are ordered from deepest to shallowest decoder.
+        'region_feedback_weights': [0.1, 0.2, 0.3, 0.4, 0.5],
+        'boundary_feedback_weights': [0.025, 0.05, 0.1, 0.2, 0.3],
+    }
+    egeunet_model_config = {
+        'num_classes': 1,
+        'input_channels': 3,
+        'c_list': [8,16,24,32,48,64],
         'bridge': True,
         'gt_ds': True,
     }
+    use_soft_labels = network == 'soft_decouple_lbunet'
 
     datasets = 'isic17' 
     if datasets == 'isic18':
@@ -25,7 +34,14 @@ class setting_config:
     else:
         raise Exception('datasets in not right!')
 
-    criterion = GT_BceDiceLoss(wb=1, wd=1)
+    if network == 'soft_decouple_lbunet':
+        criterion = SoftDecoupledDeepSupervisionLoss(
+            wb=1,
+            wd=1,
+            stage_weights=(0.1, 0.2, 0.3, 0.4, 0.5),
+        )
+    else:
+        criterion = GT_BceDiceLoss(wb=1, wd=1)
 
     pretrained_path = './pre_trained/'
     num_classes = 1
