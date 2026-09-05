@@ -17,9 +17,10 @@ tensorboardX, scikit-learn, matplotlib, Pillow và tqdm.
 
 ## 2. Chuẩn bị dataset
 
-Ảnh và mask phải có cùng tên file hoặc ít nhất cùng phần tên trước extension.
-Ví dụ `123.jpg` có thể ghép với `123.png`. Mask đầu vào cần là mask nhị phân,
-thông thường background bằng `0` và lesion bằng `255`.
+Ảnh và mask được ghép theo phần tên trước extension. Loader hỗ trợ cả hai kiểu
+`123.jpg` ↔ `123.png` và naming convention chính thức của ISIC:
+`ISIC_0000000.jpg` ↔ `ISIC_0000000_segmentation.png`. Mask đầu vào cần là mask
+nhị phân, thông thường background bằng `0` và lesion bằng `255`.
 
 Cấu trúc trước khi tạo soft labels:
 
@@ -241,12 +242,11 @@ Chạy lại script ở mục 3 với đúng `data_path` và đủ `train val`.
 Image/mask filenames do not match by stem
 ```
 
-Bảo đảm image, mask, soft region và soft boundary của cùng một sample có cùng
-stem. Ví dụ tất cả đều phải có stem `123`.
+Bảo đảm image, mask, soft region và soft boundary thuộc cùng một sample. Hậu tố
+`_segmentation` của mask/soft labels được loader tự động loại bỏ khi ghép tên.
 
 ### Chọn sai dataset
 
 Nếu config chọn `isic17` nhưng labels được tạo trong `data/isic2018`, training
 sẽ không tìm thấy dữ liệu. Giá trị `datasets` và đối số `--data-path` phải trỏ
 tới cùng một dataset.
-

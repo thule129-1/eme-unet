@@ -7,9 +7,10 @@ from datasets.label_decoupling import load_soft_label
 
 
 SUPPORTED_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+SEGMENTATION_SUFFIX = "_segmentation"
 
 
-def _files_by_stem(directory):
+def _files_by_stem(directory, strip_segmentation_suffix=False):
     directory = Path(directory)
     if not directory.is_dir():
         raise FileNotFoundError(f"Dataset directory does not exist: {directory}")
@@ -18,9 +19,12 @@ def _files_by_stem(directory):
     for path in sorted(directory.iterdir()):
         if not path.is_file() or path.suffix.lower() not in SUPPORTED_SUFFIXES:
             continue
-        if path.stem in files:
-            raise ValueError(f"Duplicate sample stem '{path.stem}' in {directory}")
-        files[path.stem] = path
+        stem = path.stem
+        if strip_segmentation_suffix and stem.endswith(SEGMENTATION_SUFFIX):
+            stem = stem[:-len(SEGMENTATION_SUFFIX)]
+        if stem in files:
+            raise ValueError(f"Duplicate sample stem '{stem}' in {directory}")
+        files[stem] = path
     if not files:
         raise FileNotFoundError(f"No supported image files found in: {directory}")
     return files
@@ -37,7 +41,9 @@ class NPY_datasets(Dataset):
         )
 
         images = _files_by_stem(split_dir / "images")
-        masks = _files_by_stem(split_dir / "masks")
+        masks = _files_by_stem(
+            split_dir / "masks", strip_segmentation_suffix=True
+        )
         if images.keys() != masks.keys():
             missing_images = sorted(masks.keys() - images.keys())
             missing_masks = sorted(images.keys() - masks.keys())
@@ -50,8 +56,12 @@ class NPY_datasets(Dataset):
         regions = boundaries = None
         if self.use_soft_labels:
             try:
-                regions = _files_by_stem(split_dir / "soft_regions")
-                boundaries = _files_by_stem(split_dir / "soft_boundaries")
+                regions = _files_by_stem(
+                    split_dir / "soft_regions", strip_segmentation_suffix=True
+                )
+                boundaries = _files_by_stem(
+                    split_dir / "soft_boundaries", strip_segmentation_suffix=True
+                )
             except FileNotFoundError as error:
                 raise FileNotFoundError(
                     f"Soft labels are required for split '{split}'. Run: "

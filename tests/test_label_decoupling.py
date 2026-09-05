@@ -69,13 +69,14 @@ def test_precompute_is_idempotent_and_dataset_loads_aligned_targets(tmp_path):
         mask = np.zeros((32, 32), dtype=np.uint8)
         mask[6:27, 8:25] = 255
         Image.fromarray(image).save(image_dir / "sample.png")
-        Image.fromarray(mask).save(mask_dir / "sample.png")
+        # Raw ISIC masks conventionally add this suffix to the image stem.
+        Image.fromarray(mask).save(mask_dir / "sample_segmentation.png")
 
         assert precompute_split(tmp_path, split) == (1, 0)
         assert precompute_split(tmp_path, split) == (0, 1)
 
     saved_region = load_soft_label(
-        tmp_path / "train" / "soft_regions" / "sample.png"
+        tmp_path / "train" / "soft_regions" / "sample_segmentation.png"
     )
     assert saved_region.dtype == np.float32
     assert saved_region.max() == 1.0
