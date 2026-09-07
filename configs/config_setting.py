@@ -12,9 +12,11 @@ class setting_config:
     model_config = {
         'num_classes': 1, 
         'input_channels': 3, 
-        'c_list': [8,16,24,32,48,64], 
+        'c_list': [8,16,24,32,48,64],
         'bridge': True,
         'gt_ds': True,
+        # baseline | aux_only | guided_no_consistency | guided_concat | full
+        'region_edge_mode': 'baseline',
     }
 
     datasets = 'isic17' 
@@ -25,7 +27,21 @@ class setting_config:
     else:
         raise Exception('datasets in not right!')
 
-    criterion = GT_BceDiceLoss(wb=1, wd=1)
+    region_edge_loss = {
+        'lambda_seg': 1.0,
+        'lambda_region': 1.0,
+        'lambda_edge': 1.0,
+        'lambda_cons': 0.1,
+    }
+    criterion = (
+        GT_BceDiceLoss(wb=1, wd=1)
+        if model_config['region_edge_mode'] == 'baseline'
+        else RegionEdgeDeepSupervisionLoss(
+            wb=1, wd=1,
+            include_consistency=model_config['region_edge_mode'] == 'full',
+            **region_edge_loss,
+        )
+    )
 
     pretrained_path = './pre_trained/'
     num_classes = 1

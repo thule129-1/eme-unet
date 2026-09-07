@@ -6,6 +6,30 @@ from sklearn.metrics import confusion_matrix
 from utils import save_imgs
 
 
+def _move_batch_to_device(data):
+    """Support the unchanged baseline batch and Region-Edge label batches."""
+    if len(data) == 2:
+        images, targets = data
+        return images.cuda(non_blocking=True).float(), targets.cuda(non_blocking=True).float(), None, None
+    if len(data) == 4:
+        images, targets, region_targets, edge_targets = data
+        return (
+            images.cuda(non_blocking=True).float(),
+            targets.cuda(non_blocking=True).float(),
+            region_targets.cuda(non_blocking=True).float(),
+            edge_targets.cuda(non_blocking=True).float(),
+        )
+    raise ValueError(f'Expected a 2-item baseline batch or 4-item Region-Edge batch, got {len(data)} items')
+
+
+def _model_output_and_loss(model, criterion, images, targets, region_targets=None, edge_targets=None):
+    prediction = model(images)
+    if isinstance(prediction, dict):
+        return prediction['out'], criterion(prediction, targets, region_targets, edge_targets)
+    gt_pre, output = prediction
+    return output, criterion(gt_pre, output, targets)
+
+
 def train_one_epoch(train_loader,
                     model,
                     criterion, 
@@ -27,11 +51,8 @@ def train_one_epoch(train_loader,
     for iter, data in enumerate(train_loader):
         step += iter
         optimizer.zero_grad()
-        images, targets = data
-        images, targets = images.cuda(non_blocking=True).float(), targets.cuda(non_blocking=True).float()
-
-        gt_pre, out = model(images)
-        loss = criterion(gt_pre, out, targets)
+        images, targets, region_targets, edge_targets = _move_batch_to_device(data)
+        out, loss = _model_output_and_loss(model, criterion, images, targets, region_targets, edge_targets)
 
         loss.backward()
         optimizer.step()
@@ -63,11 +84,8 @@ def val_one_epoch(test_loader,
     loss_list = []
     with torch.no_grad():
         for data in tqdm(test_loader):
-            img, msk = data
-            img, msk = img.cuda(non_blocking=True).float(), msk.cuda(non_blocking=True).float()
-
-            gt_pre, out = model(img)
-            loss = criterion(gt_pre, out, msk)
+            img, msk, region_targets, edge_targets = _move_batch_to_device(data)
+            out, loss = _model_output_and_loss(model, criterion, img, msk, region_targets, edge_targets)
 
             loss_list.append(loss.item())
             gts.append(msk.squeeze(1).cpu().detach().numpy())
@@ -118,11 +136,8 @@ def test_one_epoch(test_loader,
     loss_list = []
     with torch.no_grad():
         for i, data in enumerate(tqdm(test_loader)):
-            img, msk = data
-            img, msk = img.cuda(non_blocking=True).float(), msk.cuda(non_blocking=True).float()
-
-            gt_pre, out = model(img)
-            loss = criterion(gt_pre, out, msk)
+            img, msk, region_targets, edge_targets = _move_batch_to_device(data)
+            out, loss = _model_output_and_loss(model, criterion, img, msk, region_targets, edge_targets)
 
             loss_list.append(loss.item())
             msk = msk.squeeze(1).cpu().detach().numpy()

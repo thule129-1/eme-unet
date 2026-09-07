@@ -310,6 +310,51 @@ class GT_BceDiceLoss(nn.Module):
         return bcediceloss + gt_loss
 
 
+class RegionEdgeDeepSupervisionLoss(nn.Module):
+    """Loss for the structured output of non-baseline Region-Edge EGE-UNet."""
+    def __init__(self, wb=1, wd=1, lambda_seg=1.0, lambda_region=1.0,
+                 lambda_edge=1.0, lambda_cons=0.1, include_consistency=False,
+                 stage_weights=(0.1, 0.2, 0.3, 0.4, 0.5)):
+        super().__init__()
+        self.seg_loss = BceDiceLoss(wb, wd)
+        self.region_loss = BCELoss()
+        self.edge_loss = BCELoss()
+        self.lambda_seg = lambda_seg
+        self.lambda_region = lambda_region
+        self.lambda_edge = lambda_edge
+        self.lambda_cons = lambda_cons
+        self.include_consistency = include_consistency
+        self.stage_weights = tuple(stage_weights)
+
+    @staticmethod
+    def _resize(target, prediction):
+        return F.interpolate(target, size=prediction.shape[2:], mode='bilinear', align_corners=True)
+
+    def forward(self, predictions, target, region_target, edge_target):
+        if not isinstance(predictions, dict):
+            raise TypeError('RegionEdgeDeepSupervisionLoss expects a structured prediction dictionary')
+        deep_seg = predictions['deep_seg']
+        region_predictions = predictions['region']
+        edge_predictions = predictions['edge']
+        if not (len(deep_seg) == len(region_predictions) == len(edge_predictions) == len(self.stage_weights)):
+            raise ValueError('Deep-supervision predictions must contain five aligned stages')
+
+        loss = self.lambda_seg * self.seg_loss(predictions['out'], target)
+        for weight, seg, region, edge in zip(self.stage_weights, deep_seg, region_predictions, edge_predictions):
+            target_i = self._resize(target, seg)
+            region_target_i = self._resize(region_target, region)
+            edge_target_i = self._resize(edge_target, edge)
+            stage_loss = self.lambda_seg * self.seg_loss(seg, target_i)
+            stage_loss = stage_loss + self.lambda_region * self.region_loss(region, region_target_i)
+            stage_loss = stage_loss + self.lambda_edge * self.edge_loss(edge, edge_target_i)
+            if self.include_consistency:
+                stage_loss = stage_loss + self.lambda_cons * F.l1_loss(
+                    seg, torch.clamp(region + edge, 0.0, 1.0)
+                )
+            loss = loss + weight * stage_loss
+        return loss
+
+
 
 class myToTensor:
     def __init__(self):
