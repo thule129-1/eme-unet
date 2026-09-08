@@ -2,9 +2,136 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 from einops import rearrange
+from torchvision.transforms.functional import rgb_to_grayscale
 
 from timm.models.layers import trunc_normal_
 import math
+
+
+def gauss_kernel(channels=3, device=None, dtype=None):
+    """Create the fixed 5x5 Gaussian kernel used by MEGANet."""
+    kernel = torch.tensor(
+        [[1., 4., 6., 4., 1.],
+         [4., 16., 24., 16., 4.],
+         [6., 24., 36., 24., 6.],
+         [4., 16., 24., 16., 4.],
+         [1., 4., 6., 4., 1.]],
+        device=device,
+        dtype=dtype,
+    )
+    kernel /= 256.
+    return kernel.repeat(channels, 1, 1, 1)
+
+
+def conv_gauss(img, kernel):
+    img = F.pad(img, (2, 2, 2, 2), mode='reflect')
+    return F.conv2d(img, kernel, groups=img.shape[1])
+
+
+def downsample(x):
+    return x[:, :, ::2, ::2]
+
+
+def upsample(x, channels):
+    cc = torch.cat([x, torch.zeros_like(x)], dim=3)
+    cc = cc.view(x.shape[0], x.shape[1], x.shape[2] * 2, x.shape[3])
+    cc = cc.permute(0, 1, 3, 2)
+    cc = torch.cat([cc, torch.zeros_like(cc)], dim=3)
+    cc = cc.view(x.shape[0], x.shape[1], x.shape[3] * 2, x.shape[2] * 2)
+    x_up = cc.permute(0, 1, 3, 2)
+    kernel = gauss_kernel(channels, device=x.device, dtype=x.dtype)
+    return conv_gauss(x_up, 4 * kernel)
+
+
+def make_laplace(img, channels):
+    kernel = gauss_kernel(channels, device=img.device, dtype=img.dtype)
+    filtered = conv_gauss(img, kernel)
+    down = downsample(filtered)
+    up = upsample(down, channels)
+    if up.shape[2:] != img.shape[2:]:
+        up = F.interpolate(up, size=img.shape[2:])
+    return img - up
+
+
+def make_laplace_pyramid(img, level, channels):
+    current = img
+    pyramid = []
+    for _ in range(level):
+        kernel = gauss_kernel(channels, device=current.device, dtype=current.dtype)
+        filtered = conv_gauss(current, kernel)
+        down = downsample(filtered)
+        up = upsample(down, channels)
+        if up.shape[2:] != current.shape[2:]:
+            up = F.interpolate(up, size=current.shape[2:])
+        pyramid.append(current - up)
+        current = down
+    pyramid.append(current)
+    return pyramid
+
+
+def channel_shuffle(x, groups=4):
+    if x.ndim != 4:
+        raise ValueError(f'channel_shuffle expects a 4D tensor, got {x.ndim}D')
+    if groups <= 0:
+        raise ValueError(f'groups must be positive, got {groups}')
+    b, c, h, w = x.shape
+    if c % groups != 0:
+        raise ValueError(f'{c} channels must be divisible by {groups}')
+    x = x.view(b, groups, c // groups, h, w)
+    x = x.transpose(1, 2).contiguous()
+    return x.view(b, c, h, w)
+
+
+class EGALite(nn.Module):
+    """Parameter-free edge guidance for a low-level encoder feature."""
+    def __init__(self, eps=1e-6):
+        super().__init__()
+        self.eps = eps
+
+    def _normalize_spatial(self, x):
+        x_min = x.amin(dim=(2, 3), keepdim=True)
+        x_max = x.amax(dim=(2, 3), keepdim=True)
+        return (x - x_min) / (x_max - x_min + self.eps)
+
+    def forward(self, x, edge_feature, pred):
+        tensors = {'x': x, 'edge_feature': edge_feature, 'pred': pred}
+        for name, tensor in tensors.items():
+            if tensor.ndim != 4:
+                raise ValueError(f'EGALite expects {name} to be 4D, got {tensor.ndim}D')
+        if x.shape[0] != edge_feature.shape[0] or x.shape[0] != pred.shape[0]:
+            raise ValueError('EGALite inputs must have the same batch size')
+        if x.shape[1] % 4 != 0:
+            raise ValueError('EGALite requires x channels divisible by 4')
+        if edge_feature.shape[1] != 1:
+            raise ValueError('EGALite expects a single-channel image edge feature')
+        if pred.shape[1] != 1:
+            raise ValueError('EGALite expects a single-channel prediction logit')
+        if pred.shape[2:] != x.shape[2:]:
+            raise ValueError('Prediction and encoder feature sizes must match')
+        if x.device != edge_feature.device or x.device != pred.device:
+            raise ValueError('EGALite inputs must be on the same device')
+        if x.dtype != edge_feature.dtype or x.dtype != pred.dtype:
+            raise ValueError('EGALite inputs must have the same dtype')
+
+        pred_prob = torch.sigmoid(pred)
+
+        edge_map = F.interpolate(
+            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=True
+        )
+        boundary_map = make_laplace(pred_prob, 1)
+        reverse_map = 1.0 - pred_prob
+
+        edge_att = self._normalize_spatial(torch.abs(edge_map))
+        boundary_att = self._normalize_spatial(torch.abs(boundary_map))
+
+        x_l, x_b, x_r, x_identity = torch.chunk(x, 4, dim=1)
+        x_l = x_l * edge_att
+        x_b = x_b * boundary_att
+        x_r = x_r * reverse_map
+        x = torch.cat([x_l, x_b, x_r, x_identity], dim=1)
+        # With eight channels, GAB1 receives interleaved pairs rather than all
+        # four guidance types because each of its groups contains two channels.
+        return channel_shuffle(x, groups=4)
 
 
 class DepthWiseConv2d(nn.Module):
@@ -159,11 +286,22 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 
 class EGEUNet(nn.Module):
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True, use_ega_lite=False):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.use_ega_lite = use_ega_lite
+        if use_ega_lite:
+            if not bridge:
+                raise ValueError('use_ega_lite=True requires bridge=True')
+            if not gt_ds:
+                raise ValueError('use_ega_lite=True requires gt_ds=True to provide prediction logits')
+            if input_channels not in (1, 3):
+                raise ValueError('use_ega_lite=True requires input_channels to be 1 or 3')
+            if any(channels % 4 != 0 for channels in c_list[:5]):
+                raise ValueError('EGALite requires every low-level feature channel count to be divisible by 4')
+            self.ega_lite = EGALite()
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -244,8 +382,29 @@ class EGEUNet(nn.Module):
             if m.bias is not None:
                 m.bias.data.zero_()
 
+    def _validate_ega_lite_input(self, x):
+        if x.ndim != 4:
+            raise ValueError(f'EGEUNet expects a 4D input tensor, got {x.ndim}D')
+        expected_channels = self.encoder1[0].in_channels
+        if x.shape[1] != expected_channels:
+            raise ValueError(
+                f'EGEUNet was configured for {expected_channels} input channels, '
+                f'but received {x.shape[1]}'
+            )
+        height, width = x.shape[2:]
+        if height < 64 or width < 64 or height % 32 != 0 or width % 32 != 0:
+            raise ValueError(
+                'use_ega_lite=True requires input height and width to be '
+                f'multiples of 32 and at least 64, got {height}x{width}'
+            )
+
     def forward(self, x):
-        
+        if self.use_ega_lite:
+            self._validate_ega_lite_input(x)
+            grayscale_img = rgb_to_grayscale(x)
+            edge_feature = make_laplace_pyramid(grayscale_img, 5, 1)
+            edge_feature = edge_feature[1]
+
         out = F.gelu(F.max_pool2d(self.ebn1(self.encoder1(x)),2,2))
         t1 = out # b, c0, H/2, W/2
 
@@ -275,6 +434,8 @@ class EGEUNet(nn.Module):
         out4 = F.gelu(F.interpolate(self.dbn2(self.decoder2(out5)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c3, H/16, W/16
         if self.gt_ds: 
             gt_pre4 = self.gt_conv2(out4)
+            if self.use_ega_lite:
+                t4 = self.ega_lite(t4, edge_feature, gt_pre4)
             t4 = self.GAB4(t5, t4, gt_pre4)
             gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode ='bilinear', align_corners=True)
         else:t4 = self.GAB4(t5, t4)
@@ -283,6 +444,8 @@ class EGEUNet(nn.Module):
         out3 = F.gelu(F.interpolate(self.dbn3(self.decoder3(out4)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c2, H/8, W/8
         if self.gt_ds: 
             gt_pre3 = self.gt_conv3(out3)
+            if self.use_ega_lite:
+                t3 = self.ega_lite(t3, edge_feature, gt_pre3)
             t3 = self.GAB3(t4, t3, gt_pre3)
             gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode ='bilinear', align_corners=True)
         else: t3 = self.GAB3(t4, t3)
@@ -291,6 +454,8 @@ class EGEUNet(nn.Module):
         out2 = F.gelu(F.interpolate(self.dbn4(self.decoder4(out3)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c1, H/4, W/4
         if self.gt_ds: 
             gt_pre2 = self.gt_conv4(out2)
+            if self.use_ega_lite:
+                t2 = self.ega_lite(t2, edge_feature, gt_pre2)
             t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
         else: t2 = self.GAB2(t3, t2)
@@ -299,6 +464,8 @@ class EGEUNet(nn.Module):
         out1 = F.gelu(F.interpolate(self.dbn5(self.decoder5(out2)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c0, H/2, W/2
         if self.gt_ds: 
             gt_pre1 = self.gt_conv5(out1)
+            if self.use_ega_lite:
+                t1 = self.ega_lite(t1, edge_feature, gt_pre1)
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
         else: t1 = self.GAB1(t2, t1)

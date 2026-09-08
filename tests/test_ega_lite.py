@@ -1,0 +1,273 @@
+import contextlib
+import io
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+import models.egeunet as egeunet
+from utils import GT_BceDiceLoss
+
+
+def _build_model(**kwargs):
+    options = {
+        'num_classes': 1,
+        'input_channels': 3,
+        'c_list': [8, 16, 24, 32, 48, 64],
+        'bridge': True,
+        'gt_ds': True,
+        'use_ega_lite': True,
+    }
+    options.update(kwargs)
+    with contextlib.redirect_stdout(io.StringIO()):
+        return egeunet.EGEUNet(**options)
+
+
+def _reference_gauss_kernel(channels=1):
+    kernel = torch.tensor(
+        [[1., 4., 6., 4., 1.],
+         [4., 16., 24., 16., 4.],
+         [6., 24., 36., 24., 6.],
+         [4., 16., 24., 16., 4.],
+         [1., 4., 6., 4., 1.]],
+    )
+    kernel /= 256.
+    return kernel.repeat(channels, 1, 1, 1)
+
+
+def _reference_conv_gauss(img, kernel):
+    img = F.pad(img, (2, 2, 2, 2), mode='reflect')
+    return F.conv2d(img, kernel, groups=img.shape[1])
+
+
+def _reference_downsample(x):
+    return x[:, :, ::2, ::2]
+
+
+def _reference_upsample(x, channels):
+    cc = torch.cat([x, torch.zeros_like(x)], dim=3)
+    cc = cc.view(x.shape[0], x.shape[1], x.shape[2] * 2, x.shape[3])
+    cc = cc.permute(0, 1, 3, 2)
+    cc = torch.cat([cc, torch.zeros_like(cc)], dim=3)
+    cc = cc.view(x.shape[0], x.shape[1], x.shape[3] * 2, x.shape[2] * 2)
+    x_up = cc.permute(0, 1, 3, 2)
+    return _reference_conv_gauss(x_up, 4 * _reference_gauss_kernel(channels))
+
+
+def _reference_make_laplace(img, channels):
+    filtered = _reference_conv_gauss(img, _reference_gauss_kernel(channels))
+    down = _reference_downsample(filtered)
+    up = _reference_upsample(down, channels)
+    if up.shape[2:] != img.shape[2:]:
+        up = F.interpolate(up, size=img.shape[2:])
+    return img - up
+
+
+def _reference_make_laplace_pyramid(img, level, channels):
+    current = img
+    pyramid = []
+    for _ in range(level):
+        filtered = _reference_conv_gauss(current, _reference_gauss_kernel(channels))
+        down = _reference_downsample(filtered)
+        up = _reference_upsample(down, channels)
+        if up.shape[2:] != current.shape[2:]:
+            up = F.interpolate(up, size=current.shape[2:])
+        pyramid.append(current - up)
+        current = down
+    pyramid.append(current)
+    return pyramid
+
+
+@pytest.fixture(scope='module')
+def ega_model():
+    return _build_model().eval()
+
+
+@pytest.mark.parametrize('dtype', [torch.float32, torch.float64])
+def test_gaussian_kernel_and_laplace_preserve_dtype_device_and_shape(dtype):
+    image = torch.randn(2, 1, 17, 19, dtype=dtype)
+    kernel = egeunet.gauss_kernel(1, device=image.device, dtype=image.dtype)
+    laplace = egeunet.make_laplace(image, 1)
+
+    assert kernel.shape == (1, 1, 5, 5)
+    assert kernel.device == image.device
+    assert kernel.dtype == image.dtype
+    torch.testing.assert_close(kernel.sum(), torch.ones((), dtype=dtype))
+    assert laplace.shape == image.shape
+    assert laplace.device == image.device
+    assert laplace.dtype == image.dtype
+
+
+def test_laplace_and_pyramid_match_meganet_reference_exactly():
+    torch.manual_seed(7)
+    image = torch.randn(2, 1, 65, 67)
+
+    actual_laplace = egeunet.make_laplace(image, 1)
+    expected_laplace = _reference_make_laplace(image, 1)
+    actual_pyramid = egeunet.make_laplace_pyramid(image, 5, 1)
+    expected_pyramid = _reference_make_laplace_pyramid(image, 5, 1)
+
+    assert torch.equal(actual_laplace, expected_laplace)
+    assert len(actual_pyramid) == len(expected_pyramid) == 6
+    for actual, expected in zip(actual_pyramid, expected_pyramid):
+        assert torch.equal(actual, expected)
+
+
+def test_ega_lite_normalization_shape_and_parameter_count():
+    module = egeunet.EGALite()
+    spatial_map = torch.tensor(
+        [[[[2., 4.], [6., 8.]]], [[[3., 3.], [3., 3.]]]]
+    )
+    normalized = module._normalize_spatial(spatial_map)
+
+    torch.testing.assert_close(normalized[0].amin(), torch.tensor(0.))
+    torch.testing.assert_close(normalized[0].amax(), torch.tensor(1.), atol=1e-6, rtol=0.)
+    assert torch.equal(normalized[1], torch.zeros_like(normalized[1]))
+
+    x = torch.randn(2, 24, 32, 40)
+    edge_feature = torch.randn(2, 1, 64, 80)
+    pred = torch.randn(2, 1, 32, 40)
+    output = module(x, edge_feature, pred)
+
+    assert output.shape == x.shape
+    assert sum(parameter.numel() for parameter in module.parameters()) == 0
+    assert torch.isfinite(output).all()
+
+
+def test_channel_shuffle_interleaves_guidance_and_validates_input():
+    labels = torch.arange(4).repeat_interleave(2).view(1, 8, 1, 1)
+    shuffled = egeunet.channel_shuffle(labels, groups=4)
+    assert shuffled.flatten().tolist() == [0, 1, 2, 3, 0, 1, 2, 3]
+
+    with pytest.raises(ValueError, match='4D'):
+        egeunet.channel_shuffle(torch.randn(2, 8, 8), groups=4)
+    with pytest.raises(ValueError, match='positive'):
+        egeunet.channel_shuffle(torch.randn(2, 8, 8, 8), groups=0)
+    with pytest.raises(ValueError, match='divisible'):
+        egeunet.channel_shuffle(torch.randn(2, 10, 8, 8), groups=4)
+
+
+def test_ega_lite_validates_tensor_contract():
+    module = egeunet.EGALite()
+    x = torch.randn(2, 8, 8, 8)
+    edge_feature = torch.randn(2, 1, 16, 16)
+    pred = torch.randn(2, 1, 8, 8)
+
+    with pytest.raises(ValueError, match='4D'):
+        module(x[0], edge_feature, pred)
+    with pytest.raises(ValueError, match='batch size'):
+        module(x, edge_feature[:1], pred)
+    with pytest.raises(ValueError, match='image edge'):
+        module(x, edge_feature.repeat(1, 2, 1, 1), pred)
+    with pytest.raises(ValueError, match='Prediction and encoder'):
+        module(x, edge_feature, pred[:, :, :4, :4])
+    with pytest.raises(ValueError, match='same dtype'):
+        module(x, edge_feature.double(), pred)
+
+
+@pytest.mark.parametrize('size', [64, 96, 128, 256])
+def test_model_forward_supported_sizes(ega_model, size):
+    sample = torch.randn(1, 3, size, size)
+    with torch.inference_mode():
+        deep_outputs, final_output = ega_model(sample)
+
+    assert len(deep_outputs) == 5
+    assert all(output.shape == (1, 1, size, size) for output in deep_outputs)
+    assert final_output.shape == (1, 1, size, size)
+    assert all(torch.isfinite(output).all() for output in (*deep_outputs, final_output))
+
+
+def test_model_uses_one_pyramid_and_four_ega_lite_stages(monkeypatch, ega_model):
+    calls = {'pyramid': 0, 'laplace': 0}
+    stage_shapes = []
+    original_pyramid = egeunet.make_laplace_pyramid
+    original_laplace = egeunet.make_laplace
+
+    def counted_pyramid(*args, **kwargs):
+        calls['pyramid'] += 1
+        return original_pyramid(*args, **kwargs)
+
+    def counted_laplace(*args, **kwargs):
+        calls['laplace'] += 1
+        return original_laplace(*args, **kwargs)
+
+    monkeypatch.setattr(egeunet, 'make_laplace_pyramid', counted_pyramid)
+    monkeypatch.setattr(egeunet, 'make_laplace', counted_laplace)
+    handle = ega_model.ega_lite.register_forward_hook(
+        lambda module, inputs, output: stage_shapes.append(tuple(inputs[0].shape))
+    )
+    try:
+        with torch.inference_mode():
+            ega_model(torch.randn(1, 3, 64, 64))
+    finally:
+        handle.remove()
+
+    assert calls == {'pyramid': 1, 'laplace': 4}
+    assert stage_shapes == [
+        (1, 32, 4, 4),
+        (1, 24, 8, 8),
+        (1, 16, 16, 16),
+        (1, 8, 32, 32),
+    ]
+
+
+def test_model_rejects_invalid_ega_lite_configuration_and_input(ega_model):
+    with pytest.raises(ValueError, match='bridge=True'):
+        _build_model(bridge=False)
+    with pytest.raises(ValueError, match='gt_ds=True'):
+        _build_model(gt_ds=False)
+    with pytest.raises(ValueError, match='input_channels'):
+        _build_model(input_channels=4)
+
+    with pytest.raises(ValueError, match='at least 64'):
+        ega_model(torch.randn(1, 3, 32, 32))
+    with pytest.raises(ValueError, match='multiples of 32'):
+        ega_model(torch.randn(1, 3, 100, 100))
+    with pytest.raises(ValueError, match='configured for 3 input channels'):
+        ega_model(torch.randn(1, 4, 64, 64))
+
+
+def test_baseline_skips_laplacian_and_has_identical_model_state(monkeypatch):
+    torch.manual_seed(42)
+    baseline = _build_model(use_ega_lite=False).eval()
+    torch.manual_seed(42)
+    enhanced = _build_model(use_ega_lite=True).eval()
+
+    def unexpected_edge_call(*args, **kwargs):
+        raise AssertionError('baseline must not create grayscale or Laplacian features')
+
+    monkeypatch.setattr(egeunet, 'rgb_to_grayscale', unexpected_edge_call)
+    monkeypatch.setattr(egeunet, 'make_laplace_pyramid', unexpected_edge_call)
+    with torch.inference_mode():
+        baseline(torch.randn(1, 3, 64, 64))
+
+    baseline_parameters = sum(parameter.numel() for parameter in baseline.parameters())
+    enhanced_parameters = sum(parameter.numel() for parameter in enhanced.parameters())
+    assert baseline_parameters == enhanced_parameters
+    assert baseline.state_dict().keys() == enhanced.state_dict().keys()
+
+
+def test_configured_loss_backward_is_finite():
+    model = _build_model().train()
+    images = torch.randn(1, 3, 64, 64, requires_grad=True)
+    targets = (torch.rand(1, 1, 64, 64) > 0.5).float()
+
+    deep_outputs, final_output = model(images)
+    loss = GT_BceDiceLoss(wb=1, wd=1)(deep_outputs, final_output, targets)
+    loss.backward()
+
+    gradients = [parameter.grad for parameter in model.parameters() if parameter.requires_grad]
+    assert torch.isfinite(loss)
+    assert images.grad is not None and torch.isfinite(images.grad).all()
+    assert all(gradient is not None for gradient in gradients)
+    assert all(torch.isfinite(gradient).all() for gradient in gradients)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA is not available')
+def test_laplace_kernel_follows_cuda_input():
+    image = torch.randn(1, 1, 17, 19, device='cuda')
+    kernel = egeunet.gauss_kernel(1, device=image.device, dtype=image.dtype)
+    laplace = egeunet.make_laplace(image, 1)
+    assert kernel.device == image.device
+    assert kernel.dtype == image.dtype
+    assert laplace.device == image.device
