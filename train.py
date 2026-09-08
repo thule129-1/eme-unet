@@ -71,12 +71,17 @@ def main(config):
 
     print('#----------Prepareing Model----------#')
     model_cfg = config.model_config
+    if (config.edge_loss.get('supervise_edge_attention', False)
+            and not model_cfg.get('pee_guided_attention', False)):
+        raise ValueError('supervise_edge_attention requires pee_guided_attention=True')
     if config.network == 'egeunet':
         model = EGEUNet(num_classes=model_cfg['num_classes'], 
                         input_channels=model_cfg['input_channels'], 
-                        c_list=model_cfg['c_list'], 
+                        c_list=model_cfg['c_list'],
                         bridge=model_cfg['bridge'],
                         gt_ds=model_cfg['gt_ds'],
+                        pee_guided_attention=model_cfg.get('pee_guided_attention', False),
+                        pee_edge_channels=model_cfg.get('pee_edge_channels'),
                         )
     else: raise Exception('network in not right!')
     model = model.cuda()

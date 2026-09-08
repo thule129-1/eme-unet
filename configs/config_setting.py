@@ -15,6 +15,25 @@ class setting_config:
         'c_list': [8,16,24,32,48,64], 
         'bridge': True,
         'gt_ds': True,
+        # Ablation switches for PEE-guided GAB.  Keep all three False for the
+        # exact baseline; Exp A enables only pee_guided_attention, Exp B also
+        # enables supervise_edge_attention, and Exp C enables all three.
+        'pee_guided_attention': False,
+        # None preserves the low-level feature channel count in PEE.  Set a
+        # smaller positive value (e.g. 8) to reduce PEE FLOPs.
+        'pee_edge_channels': None,
+    }
+
+    edge_loss = {
+        'supervise_edge_attention': False,
+        'use_boundary_focal': False,
+        'lambda_att': 0.1,
+        'lambda_edge': 0.1,
+        'gamma': 2.0,
+        'boundary_kernel_size': 3,
+        # GAB indices: 1 is the shallowest/highest-resolution stage; 5 is
+        # deepest.  Restrict this tuple to supervise only selected stages.
+        'attention_stages': (1, 2, 3, 4, 5),
     }
 
     datasets = 'isic17' 
@@ -25,7 +44,11 @@ class setting_config:
     else:
         raise Exception('datasets in not right!')
 
-    criterion = GT_BceDiceLoss(wb=1, wd=1)
+    criterion = (
+        PEEGuidedEdgeLoss(wb=1, wd=1, **edge_loss)
+        if edge_loss['supervise_edge_attention'] or edge_loss['use_boundary_focal']
+        else GT_BceDiceLoss(wb=1, wd=1)
+    )
 
     pretrained_path = './pre_trained/'
     num_classes = 1

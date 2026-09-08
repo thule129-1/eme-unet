@@ -44,9 +44,36 @@ class LayerNorm(nn.Module):
             return x
     
 
-class group_aggregation_bridge(nn.Module):
-    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7]):
+class PyramidEdgeExtraction(nn.Module):
+    """Extract multi-scale high-pass features used to guide a GAB skip input.
+
+    The average-pooling kernels deliberately use stride one and symmetric
+    padding, so every edge response has exactly the same spatial shape as the
+    low-level feature that produced it.
+    """
+    def __init__(self, channels, edge_channels=None):
         super().__init__()
+        edge_channels = channels if edge_channels is None else edge_channels
+        self.fuse = nn.Conv2d(channels * 3, edge_channels, kernel_size=1)
+        self.predict_attention = nn.Conv2d(edge_channels, 1, kernel_size=1)
+
+    def forward(self, x):
+        edges = [
+            x - F.avg_pool2d(x, kernel_size=3, stride=1, padding=1),
+            x - F.avg_pool2d(x, kernel_size=5, stride=1, padding=2),
+            x - F.avg_pool2d(x, kernel_size=7, stride=1, padding=3),
+        ]
+        edge_feature = self.fuse(torch.cat(edges, dim=1))
+        return torch.sigmoid(self.predict_attention(edge_feature))
+
+
+class group_aggregation_bridge(nn.Module):
+    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7],
+                 pee_guided_attention=False, pee_edge_channels=None):
+        super().__init__()
+        self.pee_guided_attention = pee_guided_attention
+        if pee_guided_attention:
+            self.pee = PyramidEdgeExtraction(dim_xl, pee_edge_channels)
         self.pre_project = nn.Conv2d(dim_xh, dim_xl, 1)
         group_size = dim_xl // 2
         self.g0 = nn.Sequential(
@@ -77,7 +104,13 @@ class group_aggregation_bridge(nn.Module):
             LayerNorm(normalized_shape=dim_xl * 2 + 4, data_format='channels_first'),
             nn.Conv2d(dim_xl * 2 + 4, dim_xl, 1)
         )
-    def forward(self, xh, xl, mask):
+    def forward(self, xh, xl, mask, return_edge_attention=False):
+        edge_attention = None
+        if self.pee_guided_attention:
+            edge_attention = self.pee(xl)
+            # Residual attention leaves non-edge information intact while
+            # strengthening low-level responses near predicted boundaries.
+            xl = xl * (1.0 + edge_attention)
         xh = self.pre_project(xh)
         xh = F.interpolate(xh, size=[xl.size(2), xl.size(3)], mode ='bilinear', align_corners=True)
         xh = torch.chunk(xh, 4, dim=1)
@@ -88,6 +121,8 @@ class group_aggregation_bridge(nn.Module):
         x3 = self.g3(torch.cat((xh[3], xl[3], mask), dim=1))
         x = torch.cat((x0,x1,x2,x3), dim=1)
         x = self.tail_conv(x)
+        if return_edge_attention:
+            return x, edge_attention
         return x
 
 
@@ -159,11 +194,14 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 
 class EGEUNet(nn.Module):
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64],
+                 bridge=True, gt_ds=True, pee_guided_attention=False,
+                 pee_edge_channels=None):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.pee_guided_attention = pee_guided_attention
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -184,12 +222,16 @@ class EGEUNet(nn.Module):
             Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
         )
 
-        if bridge: 
-            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
-            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
-            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
-            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3])
-            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4])
+        if bridge:
+            gab_kwargs = {
+                'pee_guided_attention': pee_guided_attention,
+                'pee_edge_channels': pee_edge_channels,
+            }
+            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0], **gab_kwargs)
+            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1], **gab_kwargs)
+            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2], **gab_kwargs)
+            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3], **gab_kwargs)
+            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4], **gab_kwargs)
             print('group_aggregation_bridge was used')
         if gt_ds:
             self.gt_conv1 = nn.Sequential(nn.Conv2d(c_list[4], 1, 1))
@@ -244,7 +286,7 @@ class EGEUNet(nn.Module):
             if m.bias is not None:
                 m.bias.data.zero_()
 
-    def forward(self, x):
+    def forward(self, x, return_edge_attentions=False):
         
         out = F.gelu(F.max_pool2d(self.ebn1(self.encoder1(x)),2,2))
         t1 = out # b, c0, H/2, W/2
@@ -265,41 +307,57 @@ class EGEUNet(nn.Module):
         t6 = out
         
         out5 = F.gelu(self.dbn1(self.decoder1(out))) # b, c4, H/32, W/32
-        if self.gt_ds: 
+        edge_attentions = {} if return_edge_attentions and self.pee_guided_attention else None
+        if self.gt_ds:
             gt_pre5 = self.gt_conv1(out5)
-            t5 = self.GAB5(t6, t5, gt_pre5)
+            if edge_attentions is not None:
+                t5, edge_attentions['gab5'] = self.GAB5(t6, t5, gt_pre5, return_edge_attention=True)
+            else:
+                t5 = self.GAB5(t6, t5, gt_pre5)
             gt_pre5 = F.interpolate(gt_pre5, scale_factor=32, mode ='bilinear', align_corners=True)
         else: t5 = self.GAB5(t6, t5)
         out5 = torch.add(out5, t5) # b, c4, H/32, W/32
         
         out4 = F.gelu(F.interpolate(self.dbn2(self.decoder2(out5)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c3, H/16, W/16
-        if self.gt_ds: 
+        if self.gt_ds:
             gt_pre4 = self.gt_conv2(out4)
-            t4 = self.GAB4(t5, t4, gt_pre4)
+            if edge_attentions is not None:
+                t4, edge_attentions['gab4'] = self.GAB4(t5, t4, gt_pre4, return_edge_attention=True)
+            else:
+                t4 = self.GAB4(t5, t4, gt_pre4)
             gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode ='bilinear', align_corners=True)
         else:t4 = self.GAB4(t5, t4)
         out4 = torch.add(out4, t4) # b, c3, H/16, W/16
         
         out3 = F.gelu(F.interpolate(self.dbn3(self.decoder3(out4)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c2, H/8, W/8
-        if self.gt_ds: 
+        if self.gt_ds:
             gt_pre3 = self.gt_conv3(out3)
-            t3 = self.GAB3(t4, t3, gt_pre3)
+            if edge_attentions is not None:
+                t3, edge_attentions['gab3'] = self.GAB3(t4, t3, gt_pre3, return_edge_attention=True)
+            else:
+                t3 = self.GAB3(t4, t3, gt_pre3)
             gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode ='bilinear', align_corners=True)
         else: t3 = self.GAB3(t4, t3)
         out3 = torch.add(out3, t3) # b, c2, H/8, W/8
         
         out2 = F.gelu(F.interpolate(self.dbn4(self.decoder4(out3)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c1, H/4, W/4
-        if self.gt_ds: 
+        if self.gt_ds:
             gt_pre2 = self.gt_conv4(out2)
-            t2 = self.GAB2(t3, t2, gt_pre2)
+            if edge_attentions is not None:
+                t2, edge_attentions['gab2'] = self.GAB2(t3, t2, gt_pre2, return_edge_attention=True)
+            else:
+                t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
         else: t2 = self.GAB2(t3, t2)
         out2 = torch.add(out2, t2) # b, c1, H/4, W/4 
         
         out1 = F.gelu(F.interpolate(self.dbn5(self.decoder5(out2)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c0, H/2, W/2
-        if self.gt_ds: 
+        if self.gt_ds:
             gt_pre1 = self.gt_conv5(out1)
-            t1 = self.GAB1(t2, t1, gt_pre1)
+            if edge_attentions is not None:
+                t1, edge_attentions['gab1'] = self.GAB1(t2, t1, gt_pre1, return_edge_attention=True)
+            else:
+                t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
         else: t1 = self.GAB1(t2, t1)
         out1 = torch.add(out1, t1) # b, c0, H/2, W/2
@@ -307,6 +365,9 @@ class EGEUNet(nn.Module):
         out0 = F.interpolate(self.final(out1),scale_factor=(2,2),mode ='bilinear',align_corners=True) # b, num_class, H, W
         
         if self.gt_ds:
-            return (torch.sigmoid(gt_pre5), torch.sigmoid(gt_pre4), torch.sigmoid(gt_pre3), torch.sigmoid(gt_pre2), torch.sigmoid(gt_pre1)), torch.sigmoid(out0)
+            outputs = ((torch.sigmoid(gt_pre5), torch.sigmoid(gt_pre4), torch.sigmoid(gt_pre3), torch.sigmoid(gt_pre2), torch.sigmoid(gt_pre1)), torch.sigmoid(out0))
+            if edge_attentions is not None:
+                return *outputs, edge_attentions
+            return outputs
         else:
             return torch.sigmoid(out0)

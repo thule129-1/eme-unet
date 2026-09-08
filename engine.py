@@ -3,7 +3,36 @@ from tqdm import tqdm
 import torch
 from torch.cuda.amp import autocast as autocast
 from sklearn.metrics import confusion_matrix
-from utils import save_imgs
+from utils import PEEGuidedEdgeLoss, save_imgs
+
+
+def _needs_edge_attentions(config):
+    """Only expose auxiliary maps when BCE attention supervision uses them."""
+    return (
+        config.model_config.get('pee_guided_attention', False)
+        and config.edge_loss.get('supervise_edge_attention', False)
+    )
+
+
+def _forward_with_optional_edge_attentions(model, images, config):
+    if _needs_edge_attentions(config):
+        gt_pre, out, edge_attentions = model(images, return_edge_attentions=True)
+        return gt_pre, out, edge_attentions
+    gt_pre, out = model(images)
+    return gt_pre, out, None
+
+
+def _compute_loss(criterion, gt_pre, out, target, edge_attentions=None,
+                  include_edge_terms=True):
+    if isinstance(criterion, PEEGuidedEdgeLoss):
+        return criterion(
+            gt_pre,
+            out,
+            target,
+            edge_attentions=edge_attentions,
+            include_edge_terms=include_edge_terms,
+        )
+    return criterion(gt_pre, out, target)
 
 
 def train_one_epoch(train_loader,
@@ -30,8 +59,8 @@ def train_one_epoch(train_loader,
         images, targets = data
         images, targets = images.cuda(non_blocking=True).float(), targets.cuda(non_blocking=True).float()
 
-        gt_pre, out = model(images)
-        loss = criterion(gt_pre, out, targets)
+        gt_pre, out, edge_attentions = _forward_with_optional_edge_attentions(model, images, config)
+        loss = _compute_loss(criterion, gt_pre, out, targets, edge_attentions)
 
         loss.backward()
         optimizer.step()
@@ -41,6 +70,9 @@ def train_one_epoch(train_loader,
         now_lr = optimizer.state_dict()['param_groups'][0]['lr']
 
         writer.add_scalar('loss', loss, global_step=step)
+        if isinstance(criterion, PEEGuidedEdgeLoss):
+            for name, value in criterion.last_components.items():
+                writer.add_scalar(f'loss/{name}', value.item(), global_step=step)
 
         if iter % config.print_interval == 0:
             log_info = f'train: epoch {epoch}, iter:{iter}, loss: {np.mean(loss_list):.4f}, lr: {now_lr}'
@@ -66,8 +98,8 @@ def val_one_epoch(test_loader,
             img, msk = data
             img, msk = img.cuda(non_blocking=True).float(), msk.cuda(non_blocking=True).float()
 
-            gt_pre, out = model(img)
-            loss = criterion(gt_pre, out, msk)
+            gt_pre, out, edge_attentions = _forward_with_optional_edge_attentions(model, img, config)
+            loss = _compute_loss(criterion, gt_pre, out, msk, edge_attentions)
 
             loss_list.append(loss.item())
             gts.append(msk.squeeze(1).cpu().detach().numpy())
@@ -121,8 +153,10 @@ def test_one_epoch(test_loader,
             img, msk = data
             img, msk = img.cuda(non_blocking=True).float(), msk.cuda(non_blocking=True).float()
 
+            # Testing/inference retains the normal segmentation output and
+            # deliberately excludes both new edge-only loss terms.
             gt_pre, out = model(img)
-            loss = criterion(gt_pre, out, msk)
+            loss = _compute_loss(criterion, gt_pre, out, msk, include_edge_terms=False)
 
             loss_list.append(loss.item())
             msk = msk.squeeze(1).cpu().detach().numpy()

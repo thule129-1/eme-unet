@@ -310,6 +310,88 @@ class GT_BceDiceLoss(nn.Module):
         return bcediceloss + gt_loss
 
 
+def make_boundary_band(target, kernel_size=3):
+    """Return a binary morphological boundary band for a binary mask.
+
+    Dilation and erosion are expressed with max pooling, which keeps this
+    operation on the same device as the target and avoids a SciPy dependency.
+    """
+    if kernel_size < 1 or kernel_size % 2 == 0:
+        raise ValueError('boundary kernel_size must be a positive odd integer')
+    target = (target >= 0.5).to(dtype=target.dtype)
+    padding = kernel_size // 2
+    # Explicit padding makes the image exterior background: zero for dilation
+    # and one for the complement used to compute erosion.
+    dilated = F.max_pool2d(F.pad(target, (padding,) * 4, value=0.0), kernel_size, stride=1)
+    eroded = 1.0 - F.max_pool2d(
+        F.pad(1.0 - target, (padding,) * 4, value=1.0), kernel_size, stride=1
+    )
+    return (dilated - eroded).clamp_(0.0, 1.0)
+
+
+class PEEGuidedEdgeLoss(nn.Module):
+    """Original EGE loss plus optional PEE-attention and boundary focal terms."""
+    def __init__(self, wb=1, wd=1, lambda_att=0.1, lambda_edge=0.1,
+                 gamma=2.0, boundary_kernel_size=3,
+                 supervise_edge_attention=True, use_boundary_focal=True,
+                 attention_stages=(1, 2, 3, 4, 5), eps=1e-7):
+        super().__init__()
+        self.segmentation_loss = GT_BceDiceLoss(wb=wb, wd=wd)
+        self.lambda_att = lambda_att
+        self.lambda_edge = lambda_edge
+        self.gamma = gamma
+        self.boundary_kernel_size = boundary_kernel_size
+        self.supervise_edge_attention = supervise_edge_attention
+        self.use_boundary_focal = use_boundary_focal
+        self.attention_stages = tuple(attention_stages)
+        self.eps = eps
+        self.last_components = {}
+
+    def _attention_loss(self, edge_attentions, boundary):
+        if not self.supervise_edge_attention or not edge_attentions:
+            return boundary.new_zeros(())
+
+        losses = []
+        for stage in self.attention_stages:
+            attention = edge_attentions.get(f'gab{stage}')
+            if attention is None:
+                continue
+            stage_boundary = F.interpolate(boundary, size=attention.shape[-2:], mode='nearest')
+            losses.append(F.binary_cross_entropy(attention, stage_boundary))
+        if not losses:
+            return boundary.new_zeros(())
+        return torch.stack(losses).mean()
+
+    def _boundary_focal_loss(self, prediction, target, boundary):
+        if not self.use_boundary_focal:
+            return prediction.new_zeros(())
+        prediction = prediction.clamp(self.eps, 1.0 - self.eps)
+        target = (target >= 0.5).to(dtype=prediction.dtype)
+        pixel_bce = F.binary_cross_entropy(prediction, target, reduction='none')
+        p_t = prediction * target + (1.0 - prediction) * (1.0 - target)
+        focal_weight = (1.0 - p_t).pow(self.gamma)
+        return (boundary * focal_weight * pixel_bce).sum() / (boundary.sum() + self.eps)
+
+    def forward(self, gt_pre, out, target, edge_attentions=None,
+                include_edge_terms=True):
+        segmentation = self.segmentation_loss(gt_pre, out, target)
+        if not include_edge_terms:
+            self.last_components = {'seg': segmentation.detach()}
+            return segmentation
+
+        boundary = make_boundary_band(target, self.boundary_kernel_size)
+        attention = self._attention_loss(edge_attentions, boundary)
+        boundary_focal = self._boundary_focal_loss(out, target, boundary)
+        total = segmentation + self.lambda_att * attention + self.lambda_edge * boundary_focal
+        self.last_components = {
+            'seg': segmentation.detach(),
+            'att': attention.detach(),
+            'boundary_focal': boundary_focal.detach(),
+            'total': total.detach(),
+        }
+        return total
+
+
 
 class myToTensor:
     def __init__(self):
