@@ -2,6 +2,8 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 from einops import rearrange
+import numpy as np
+from scipy.ndimage import distance_transform_edt
 
 from timm.models.layers import trunc_normal_
 import math
@@ -42,11 +44,141 @@ class LayerNorm(nn.Module):
             x = (x - u) / torch.sqrt(s + self.eps)
             x = self.weight[:, None, None] * x + self.bias[:, None, None]
             return x
+
+
+class GABRBAttention(nn.Module):
+    """Deterministically prepare a GAB low-level feature with RA and BA.
+
+    This module intentionally has no learnable layers.  It only partitions the
+    low-level feature channels into RAW, reverse-attention, and
+    boundary-attention branches before the original GAB processing.
+    """
+
+    def __init__(self, eps=1e-6):
+        super().__init__()
+        self.eps = eps
+
+    @staticmethod
+    def _validate_mask(mask, batch_size):
+        if mask.ndim != 4 or mask.size(1) != 1:
+            raise ValueError(
+                'GAB RB Attention expects mask with shape [B, 1, H, W], '
+                f'but received {tuple(mask.shape)}.'
+            )
+        if mask.size(0) != batch_size:
+            raise ValueError(
+                'The mask and low-level feature must have the same batch size, '
+                f'but received {mask.size(0)} and {batch_size}.'
+            )
+
+    def resize_logits(self, mask, spatial_size, batch_size, device=None, dtype=None):
+        """Resize logits and optionally align them with the low-level feature."""
+        self._validate_mask(mask, batch_size)
+        if device is not None or dtype is not None:
+            mask = mask.to(
+                device=device if device is not None else mask.device,
+                dtype=dtype if dtype is not None else mask.dtype,
+            )
+        if mask.shape[-2:] != tuple(spatial_size):
+            mask = F.interpolate(mask, size=spatial_size, mode='bilinear', align_corners=False)
+        return mask
+
+    def build_probability(self, mask, spatial_size, batch_size, device=None, dtype=None):
+        """Return P = sigmoid(mask), resized to the low-level feature."""
+        mask_rs = self.resize_logits(mask, spatial_size, batch_size, device=device, dtype=dtype)
+        return torch.sigmoid(mask_rs)
+
+    def build_reverse_attention(self, mask, spatial_size, batch_size):
+        """Return M_RA = 1 - sigmoid(mask), resized to the low-level feature."""
+        return 1.0 - self.build_probability(mask, spatial_size, batch_size)
+
+    def build_boundary_attention(self, probability):
+        """Build the detached MFSNet-style boundary mask from probability maps."""
+        if probability.ndim != 4 or probability.size(1) != 1:
+            raise ValueError(
+                'Boundary attention expects probability with shape [B, 1, H, W], '
+                f'but received {tuple(probability.shape)}.'
+            )
+
+        if probability.size(0) == 0:
+            return probability.new_empty(probability.shape)
+
+        # Move the detached batch to CPU once. EDT is deliberately outside the
+        # autograd graph because thresholding and distance transforms are hard,
+        # non-differentiable operations.
+        binary = (probability.detach() > 0.5)[:, 0].cpu().numpy()
+        boundary_maps = []
+        for foreground in binary:
+            # SciPy's EDT on an all-one array measures distance from a virtual
+            # zero outside the image, producing an artificial diagonal edge.
+            # A uniform prediction has no contour, so BA is a neutral all-one
+            # gate and leaves its feature branch unchanged.
+            if foreground.all() or not foreground.any():
+                boundary_maps.append(np.ones(foreground.shape, dtype=np.float64))
+                continue
+
+            distance_fg = distance_transform_edt(foreground)
+            distance_bg = distance_transform_edt(~foreground)
+            max_fg = distance_fg.max()
+            max_bg = distance_bg.max()
+            distance_fg = distance_fg / (max_fg + self.eps) if max_fg > 0 else np.zeros_like(distance_fg)
+            distance_bg = distance_bg / (max_bg + self.eps) if max_bg > 0 else np.zeros_like(distance_bg)
+            boundary_maps.append(np.clip(1.0 - (distance_fg + distance_bg), 0.0, 1.0))
+
+        boundary_maps = np.stack(boundary_maps, axis=0)[:, None]
+        return torch.from_numpy(boundary_maps).to(device=probability.device, dtype=probability.dtype)
+
+    @staticmethod
+    def interleave_three_branches(raw, ra, ba):
+        """Interleave RAW/RA/BA channels while preserving RAW's remainder."""
+        if raw.ndim != 4 or ra.ndim != 4 or ba.ndim != 4:
+            raise ValueError('All RB branches must have shape [B, C, H, W].')
+        if raw.size(0) != ra.size(0) or raw.size(0) != ba.size(0) or raw.shape[2:] != ra.shape[2:] or raw.shape[2:] != ba.shape[2:]:
+            raise ValueError('All RB branches must share batch and spatial dimensions.')
+        if ra.size(1) != ba.size(1) or raw.size(1) < ra.size(1):
+            raise ValueError('RAW must have at least as many channels as equal-size RA and BA branches.')
+
+        att_c = ra.size(1)
+        interleaved = torch.stack((raw[:, :att_c], ra, ba), dim=2).flatten(1, 2)
+        return torch.cat((interleaved, raw[:, att_c:]), dim=1)
+
+    def forward(self, xl, mask):
+        if xl.ndim != 4:
+            raise ValueError(f'GAB RB Attention expects xl with shape [B, C, H, W], but received {tuple(xl.shape)}.')
+        if not xl.is_floating_point():
+            raise ValueError(f'GAB RB Attention expects floating-point xl, but received {xl.dtype}.')
+
+        batch_size, channels, height, width = xl.shape
+        probability = self.build_probability(
+            mask,
+            (height, width),
+            batch_size,
+            device=xl.device,
+            dtype=xl.dtype,
+        )
+        reverse_attention = 1.0 - probability
+        boundary_attention = self.build_boundary_attention(probability)
+
+        att_c = channels // 3
+        raw_c = channels - (2 * att_c)
+        raw = xl[:, :raw_c]
+        ra = xl[:, raw_c:raw_c + att_c] * reverse_attention
+        ba = xl[:, raw_c + att_c:] * boundary_attention
+        enhanced = self.interleave_three_branches(raw, ra, ba)
+
+        if enhanced.shape != xl.shape:
+            raise RuntimeError(
+                'GAB RB Attention must preserve the low-level feature shape, '
+                f'but produced {tuple(enhanced.shape)} from {tuple(xl.shape)}.'
+            )
+        return enhanced
     
 
 class group_aggregation_bridge(nn.Module):
-    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7]):
+    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7], rb_attention=False):
         super().__init__()
+        self.rb_attention = rb_attention
+        self.rb_module = GABRBAttention() if rb_attention else None
         self.pre_project = nn.Conv2d(dim_xh, dim_xl, 1)
         group_size = dim_xl // 2
         self.g0 = nn.Sequential(
@@ -78,6 +210,16 @@ class group_aggregation_bridge(nn.Module):
             nn.Conv2d(dim_xl * 2 + 4, dim_xl, 1)
         )
     def forward(self, xh, xl, mask):
+        if self.rb_attention:
+            mask = self.rb_module.resize_logits(
+                mask,
+                xl.shape[-2:],
+                xl.size(0),
+                device=xl.device,
+                dtype=xl.dtype,
+            )
+            xl = self.rb_module(xl, mask)
+
         xh = self.pre_project(xh)
         xh = F.interpolate(xh, size=[xl.size(2), xl.size(3)], mode ='bilinear', align_corners=True)
         xh = torch.chunk(xh, 4, dim=1)
@@ -159,8 +301,11 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 
 class EGEUNet(nn.Module):
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True, rb_attention=False):
         super().__init__()
+
+        if rb_attention and (not bridge or not gt_ds):
+            raise ValueError('GAB RB Attention requires bridge=True and gt_ds=True so decoder logits are available.')
 
         self.bridge = bridge
         self.gt_ds = gt_ds
@@ -185,12 +330,14 @@ class EGEUNet(nn.Module):
         )
 
         if bridge: 
-            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
-            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
-            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
-            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3])
-            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4])
+            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0], rb_attention=rb_attention)
+            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1], rb_attention=rb_attention)
+            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2], rb_attention=rb_attention)
+            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3], rb_attention=rb_attention)
+            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4], rb_attention=rb_attention)
             print('group_aggregation_bridge was used')
+            if rb_attention:
+                print('GAB RB Attention was used')
         if gt_ds:
             self.gt_conv1 = nn.Sequential(nn.Conv2d(c_list[4], 1, 1))
             self.gt_conv2 = nn.Sequential(nn.Conv2d(c_list[3], 1, 1))
