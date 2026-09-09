@@ -69,24 +69,22 @@ def make_laplace_pyramid(img, level, channels):
     return pyramid
 
 
-def channel_shuffle(x, groups=4):
-    if x.ndim != 4:
-        raise ValueError(f'channel_shuffle expects a 4D tensor, got {x.ndim}D')
-    if groups <= 0:
-        raise ValueError(f'groups must be positive, got {groups}')
-    b, c, h, w = x.shape
-    if c % groups != 0:
-        raise ValueError(f'{c} channels must be divisible by {groups}')
-    x = x.view(b, groups, c // groups, h, w)
-    x = x.transpose(1, 2).contiguous()
-    return x.view(b, c, h, w)
-
-
 class EGALite(nn.Module):
-    """Parameter-free edge guidance for a low-level encoder feature."""
-    def __init__(self, eps=1e-6):
+    """Edge guidance followed by lightweight learnable channel fusion."""
+    def __init__(self, channels, eps=1e-6):
         super().__init__()
+        if channels <= 0 or channels % 4 != 0:
+            raise ValueError('EGALite channels must be positive and divisible by 4')
+        if eps <= 0:
+            raise ValueError('EGALite eps must be positive')
         self.eps = eps
+        self.fusion = nn.Conv2d(
+            channels,
+            channels,
+            kernel_size=1,
+            groups=1,
+            bias=True,
+        )
 
     def _normalize_spatial(self, x):
         x_min = x.amin(dim=(2, 3), keepdim=True)
@@ -100,8 +98,18 @@ class EGALite(nn.Module):
                 raise ValueError(f'EGALite expects {name} to be 4D, got {tensor.ndim}D')
         if x.shape[0] != edge_feature.shape[0] or x.shape[0] != pred.shape[0]:
             raise ValueError('EGALite inputs must have the same batch size')
-        if x.shape[1] % 4 != 0:
-            raise ValueError('EGALite requires x channels divisible by 4')
+        if x.shape[1] != self.fusion.in_channels:
+            raise ValueError(
+                f'EGALite was configured for {self.fusion.in_channels} x channels, '
+                f'but received {x.shape[1]}'
+            )
+        if x.shape[2] < 3 or x.shape[3] < 3:
+            raise ValueError(
+                'EGALite requires encoder feature height and width to be at least '
+                '3 for Laplacian reflection padding'
+            )
+        if edge_feature.shape[2] == 0 or edge_feature.shape[3] == 0:
+            raise ValueError('EGALite requires a non-empty image edge feature')
         if edge_feature.shape[1] != 1:
             raise ValueError('EGALite expects a single-channel image edge feature')
         if pred.shape[1] != 1:
@@ -129,9 +137,7 @@ class EGALite(nn.Module):
         x_b = x_b * boundary_att
         x_r = x_r * reverse_map
         x = torch.cat([x_l, x_b, x_r, x_identity], dim=1)
-        # With eight channels, GAB1 receives interleaved pairs rather than all
-        # four guidance types because each of its groups contains two channels.
-        return channel_shuffle(x, groups=4)
+        return self.fusion(x)
 
 
 class DepthWiseConv2d(nn.Module):
@@ -299,9 +305,11 @@ class EGEUNet(nn.Module):
                 raise ValueError('use_ega_lite=True requires gt_ds=True to provide prediction logits')
             if input_channels not in (1, 3):
                 raise ValueError('use_ega_lite=True requires input_channels to be 1 or 3')
-            if any(channels % 4 != 0 for channels in c_list[:5]):
-                raise ValueError('EGALite requires every low-level feature channel count to be divisible by 4')
-            self.ega_lite = EGALite()
+            if any(channels % 4 != 0 for channels in c_list[:4]):
+                raise ValueError(
+                    'EGALite requires the GAB4-GAB1 low-level feature channel '
+                    'counts to be divisible by 4'
+                )
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -366,6 +374,22 @@ class EGEUNet(nn.Module):
         self.final = nn.Conv2d(c_list[0], num_classes, kernel_size=1)
 
         self.apply(self._init_weights)
+
+        # Build learnable EGA-Lite modules only after initializing the original
+        # architecture. This keeps common weights identical to the baseline for
+        # a fixed seed while retaining the model's Conv2d initialization policy.
+        if use_ega_lite:
+            self.ega_lite1 = EGALite(c_list[0])
+            self.ega_lite2 = EGALite(c_list[1])
+            self.ega_lite3 = EGALite(c_list[2])
+            self.ega_lite4 = EGALite(c_list[3])
+            for module in (
+                self.ega_lite1,
+                self.ega_lite2,
+                self.ega_lite3,
+                self.ega_lite4,
+            ):
+                module.apply(self._init_weights)
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -435,7 +459,7 @@ class EGEUNet(nn.Module):
         if self.gt_ds: 
             gt_pre4 = self.gt_conv2(out4)
             if self.use_ega_lite:
-                t4 = self.ega_lite(t4, edge_feature, gt_pre4)
+                t4 = self.ega_lite4(t4, edge_feature, gt_pre4)
             t4 = self.GAB4(t5, t4, gt_pre4)
             gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode ='bilinear', align_corners=True)
         else:t4 = self.GAB4(t5, t4)
@@ -445,7 +469,7 @@ class EGEUNet(nn.Module):
         if self.gt_ds: 
             gt_pre3 = self.gt_conv3(out3)
             if self.use_ega_lite:
-                t3 = self.ega_lite(t3, edge_feature, gt_pre3)
+                t3 = self.ega_lite3(t3, edge_feature, gt_pre3)
             t3 = self.GAB3(t4, t3, gt_pre3)
             gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode ='bilinear', align_corners=True)
         else: t3 = self.GAB3(t4, t3)
@@ -455,7 +479,7 @@ class EGEUNet(nn.Module):
         if self.gt_ds: 
             gt_pre2 = self.gt_conv4(out2)
             if self.use_ega_lite:
-                t2 = self.ega_lite(t2, edge_feature, gt_pre2)
+                t2 = self.ega_lite2(t2, edge_feature, gt_pre2)
             t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
         else: t2 = self.GAB2(t3, t2)
@@ -465,7 +489,7 @@ class EGEUNet(nn.Module):
         if self.gt_ds: 
             gt_pre1 = self.gt_conv5(out1)
             if self.use_ega_lite:
-                t1 = self.ega_lite(t1, edge_feature, gt_pre1)
+                t1 = self.ega_lite1(t1, edge_feature, gt_pre1)
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
         else: t1 = self.GAB1(t2, t1)

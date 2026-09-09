@@ -114,7 +114,7 @@ def test_laplace_and_pyramid_match_meganet_reference_exactly():
 
 
 def test_ega_lite_normalization_shape_and_parameter_count():
-    module = egeunet.EGALite()
+    module = egeunet.EGALite(24)
     spatial_map = torch.tensor(
         [[[[2., 4.], [6., 8.]]], [[[3., 3.], [3., 3.]]]]
     )
@@ -130,25 +130,28 @@ def test_ega_lite_normalization_shape_and_parameter_count():
     output = module(x, edge_feature, pred)
 
     assert output.shape == x.shape
-    assert sum(parameter.numel() for parameter in module.parameters()) == 0
+    assert module.fusion.kernel_size == (1, 1)
+    assert module.fusion.in_channels == module.fusion.out_channels == 24
+    assert module.fusion.groups == 1
+    assert module.fusion.bias is not None
+    assert sum(parameter.numel() for parameter in module.parameters()) == 24 * 24 + 24
     assert torch.isfinite(output).all()
 
 
-def test_channel_shuffle_interleaves_guidance_and_validates_input():
-    labels = torch.arange(4).repeat_interleave(2).view(1, 8, 1, 1)
-    shuffled = egeunet.channel_shuffle(labels, groups=4)
-    assert shuffled.flatten().tolist() == [0, 1, 2, 3, 0, 1, 2, 3]
+def test_ega_lite_uses_learnable_full_channel_fusion_without_shuffle():
+    module = egeunet.EGALite(8)
+    assert not hasattr(egeunet, 'channel_shuffle')
+    assert isinstance(module.fusion, torch.nn.Conv2d)
+    assert module.fusion.groups == 1
 
-    with pytest.raises(ValueError, match='4D'):
-        egeunet.channel_shuffle(torch.randn(2, 8, 8), groups=4)
-    with pytest.raises(ValueError, match='positive'):
-        egeunet.channel_shuffle(torch.randn(2, 8, 8, 8), groups=0)
-    with pytest.raises(ValueError, match='divisible'):
-        egeunet.channel_shuffle(torch.randn(2, 10, 8, 8), groups=4)
+    with pytest.raises(ValueError, match='positive and divisible by 4'):
+        egeunet.EGALite(10)
+    with pytest.raises(ValueError, match='eps must be positive'):
+        egeunet.EGALite(8, eps=0)
 
 
 def test_ega_lite_validates_tensor_contract():
-    module = egeunet.EGALite()
+    module = egeunet.EGALite(8)
     x = torch.randn(2, 8, 8, 8)
     edge_feature = torch.randn(2, 1, 16, 16)
     pred = torch.randn(2, 1, 8, 8)
@@ -157,6 +160,12 @@ def test_ega_lite_validates_tensor_contract():
         module(x[0], edge_feature, pred)
     with pytest.raises(ValueError, match='batch size'):
         module(x, edge_feature[:1], pred)
+    with pytest.raises(ValueError, match='configured for 8 x channels'):
+        module(torch.randn(2, 12, 8, 8), edge_feature, pred)
+    with pytest.raises(ValueError, match='at least 3'):
+        module(torch.randn(2, 8, 2, 8), edge_feature, pred[:, :, :2, :])
+    with pytest.raises(ValueError, match='non-empty'):
+        module(x, torch.randn(2, 1, 0, 16), pred)
     with pytest.raises(ValueError, match='image edge'):
         module(x, edge_feature.repeat(1, 2, 1, 1), pred)
     with pytest.raises(ValueError, match='Prediction and encoder'):
@@ -177,9 +186,21 @@ def test_model_forward_supported_sizes(ega_model, size):
     assert all(torch.isfinite(output).all() for output in (*deep_outputs, final_output))
 
 
-def test_model_uses_one_pyramid_and_four_ega_lite_stages(monkeypatch, ega_model):
+def test_model_forward_supports_single_channel_rectangular_input():
+    model = _build_model(input_channels=1).eval()
+    sample = torch.randn(1, 1, 64, 96)
+    with torch.inference_mode():
+        deep_outputs, final_output = model(sample)
+
+    assert all(output.shape == (1, 1, 64, 96) for output in deep_outputs)
+    assert final_output.shape == (1, 1, 64, 96)
+
+
+def test_model_uses_one_pyramid_and_ega_lite_only_before_gab4_to_gab1(
+    monkeypatch, ega_model
+):
     calls = {'pyramid': 0, 'laplace': 0}
-    stage_shapes = []
+    stage_records = []
     original_pyramid = egeunet.make_laplace_pyramid
     original_laplace = egeunet.make_laplace
 
@@ -193,22 +214,49 @@ def test_model_uses_one_pyramid_and_four_ega_lite_stages(monkeypatch, ega_model)
 
     monkeypatch.setattr(egeunet, 'make_laplace_pyramid', counted_pyramid)
     monkeypatch.setattr(egeunet, 'make_laplace', counted_laplace)
-    handle = ega_model.ega_lite.register_forward_hook(
-        lambda module, inputs, output: stage_shapes.append(tuple(inputs[0].shape))
-    )
+    handles = []
+    for stage in (4, 3, 2, 1):
+        ega_module = getattr(ega_model, f'ega_lite{stage}')
+        gab_module = getattr(ega_model, f'GAB{stage}')
+        record = {'stage': stage}
+        stage_records.append(record)
+
+        def record_ega(module, inputs, output, record=record):
+            record['ega_input'] = tuple(inputs[0].shape)
+            record['ega_output'] = tuple(output.shape)
+
+        def record_fusion(module, inputs, output, record=record):
+            record['concat'] = tuple(inputs[0].shape)
+            record['fusion'] = tuple(output.shape)
+
+        def record_gab(module, inputs, record=record):
+            record['gab_low'] = tuple(inputs[1].shape)
+
+        handles.extend([
+            ega_module.register_forward_hook(record_ega),
+            ega_module.fusion.register_forward_hook(record_fusion),
+            gab_module.register_forward_pre_hook(record_gab),
+        ])
     try:
         with torch.inference_mode():
             ega_model(torch.randn(1, 3, 64, 64))
     finally:
-        handle.remove()
+        for handle in handles:
+            handle.remove()
 
     assert calls == {'pyramid': 1, 'laplace': 4}
-    assert stage_shapes == [
+    assert [record['ega_input'] for record in stage_records] == [
         (1, 32, 4, 4),
         (1, 24, 8, 8),
         (1, 16, 16, 16),
         (1, 8, 32, 32),
     ]
+    for record in stage_records:
+        assert record['concat'] == record['ega_input']
+        assert record['fusion'] == record['ega_input']
+        assert record['ega_output'] == record['ega_input']
+        assert record['gab_low'] == record['ega_input']
+    assert not hasattr(ega_model, 'ega_lite5')
 
 
 def test_model_rejects_invalid_ega_lite_configuration_and_input(ega_model):
@@ -218,6 +266,8 @@ def test_model_rejects_invalid_ega_lite_configuration_and_input(ega_model):
         _build_model(gt_ds=False)
     with pytest.raises(ValueError, match='input_channels'):
         _build_model(input_channels=4)
+    with pytest.raises(ValueError, match='GAB4-GAB1'):
+        _build_model(c_list=[10, 16, 24, 32, 48, 64])
 
     with pytest.raises(ValueError, match='at least 64'):
         ega_model(torch.randn(1, 3, 32, 32))
@@ -227,7 +277,9 @@ def test_model_rejects_invalid_ega_lite_configuration_and_input(ega_model):
         ega_model(torch.randn(1, 4, 64, 64))
 
 
-def test_baseline_skips_laplacian_and_has_identical_model_state(monkeypatch):
+def test_baseline_skips_laplacian_and_learnable_fusion_adds_expected_parameters(
+    monkeypatch,
+):
     torch.manual_seed(42)
     baseline = _build_model(use_ega_lite=False).eval()
     torch.manual_seed(42)
@@ -243,8 +295,17 @@ def test_baseline_skips_laplacian_and_has_identical_model_state(monkeypatch):
 
     baseline_parameters = sum(parameter.numel() for parameter in baseline.parameters())
     enhanced_parameters = sum(parameter.numel() for parameter in enhanced.parameters())
-    assert baseline_parameters == enhanced_parameters
-    assert baseline.state_dict().keys() == enhanced.state_dict().keys()
+    assert enhanced_parameters - baseline_parameters == 2000
+
+    extra_state_keys = set(enhanced.state_dict()) - set(baseline.state_dict())
+    assert extra_state_keys == {
+        f'ega_lite{stage}.fusion.{name}'
+        for stage in range(1, 5)
+        for name in ('weight', 'bias')
+    }
+    assert not any(key.startswith('ega_lite5.') for key in enhanced.state_dict())
+    for key, baseline_value in baseline.state_dict().items():
+        assert torch.equal(baseline_value, enhanced.state_dict()[key])
 
 
 def test_configured_loss_backward_is_finite():
