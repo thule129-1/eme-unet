@@ -91,6 +91,46 @@ class group_aggregation_bridge(nn.Module):
         return x
 
 
+class ComplementaryResidualBridge(nn.Module):
+    def __init__(self, low_channels, high_channels, out_channels):
+        super().__init__()
+        self.local_proj = nn.Conv2d(low_channels, out_channels, kernel_size=1)
+        self.high_proj = nn.Conv2d(high_channels, out_channels, kernel_size=1)
+        self.depthwise_conv = nn.Conv2d(
+            out_channels,
+            out_channels,
+            kernel_size=3,
+            padding=1,
+            groups=out_channels,
+            bias=False,
+        )
+        self.gelu = nn.GELU()
+        self.pointwise_conv = nn.Conv2d(
+            out_channels,
+            out_channels,
+            kernel_size=1,
+            bias=True,
+        )
+
+    def forward(self, xh, xl, decoder_mask):
+        # Keep the original GAB call signature; this ablation is mask-free.
+        del decoder_mask
+
+        local = self.local_proj(xl)
+        semantic = self.high_proj(xh)
+        semantic = F.interpolate(
+            semantic,
+            size=[xl.size(2), xl.size(3)],
+            mode='bilinear',
+            align_corners=True,
+        )
+        residual = local - semantic
+        correction = self.pointwise_conv(
+            self.gelu(self.depthwise_conv(residual))
+        )
+        return semantic + correction
+
+
 class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
     def __init__(self, dim_in, dim_out, x=8, y=8):
         super().__init__()
@@ -189,7 +229,11 @@ class EGEUNet(nn.Module):
             self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
             self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
             self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3])
-            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4])
+            self.GAB5 = ComplementaryResidualBridge(
+                low_channels=c_list[4],
+                high_channels=c_list[5],
+                out_channels=c_list[4],
+            )
             print('group_aggregation_bridge was used')
         if gt_ds:
             self.gt_conv1 = nn.Sequential(nn.Conv2d(c_list[4], 1, 1))
