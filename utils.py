@@ -25,6 +25,11 @@ def set_seed(seed):
     # for cudnn
     cudnn.benchmark = False
     cudnn.deterministic = True
+    # Fail fast if a CUDA operation has no deterministic implementation.
+    torch.use_deterministic_algorithms(True, warn_only=False)
+    # Avoid hardware-dependent TF32 execution paths during reproducibility runs.
+    torch.backends.cuda.matmul.allow_tf32 = False
+    cudnn.allow_tf32 = False
 
 
 def get_logger(name, log_dir):
@@ -347,13 +352,16 @@ class myRandomVerticalFlip:
 
 
 class myRandomRotation:
-    def __init__(self, p=0.5, degree=[0,360]):
-        self.angle = random.uniform(degree[0], degree[1])
+    def __init__(self, p=0.5, degree=(0, 360)):
+        self.degree = tuple(degree)
         self.p = p
+
     def __call__(self, data):
         image, mask = data
-        if random.random() < self.p: return TF.rotate(image,self.angle), TF.rotate(mask,self.angle)
-        else: return image, mask 
+        if random.random() < self.p:
+            angle = random.uniform(self.degree[0], self.degree[1])
+            return TF.rotate(image, angle), TF.rotate(mask, angle)
+        return image, mask
 
 
 class myNormalize:

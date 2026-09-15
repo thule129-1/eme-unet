@@ -131,23 +131,45 @@ def test_ega_lite_normalization_shape_and_parameter_count():
 
     assert output.shape == x.shape
     assert module.fusion.kernel_size == (1, 1)
-    assert module.fusion.in_channels == module.fusion.out_channels == 24
+    assert module.fusion.in_channels == 48
+    assert module.fusion.out_channels == 24
     assert module.fusion.groups == 1
     assert module.fusion.bias is not None
-    assert sum(parameter.numel() for parameter in module.parameters()) == 24 * 24 + 24
+    assert sum(parameter.numel() for parameter in module.parameters()) == 2 * 24 * 24 + 24
+    assert torch.equal(output, x)
+    assert torch.count_nonzero(module.fusion.weight) == 0
+    assert torch.count_nonzero(module.fusion.bias) == 0
     assert torch.isfinite(output).all()
 
 
-def test_ega_lite_uses_learnable_full_channel_fusion_without_shuffle():
+def test_ega_lite_uses_edge_boundary_residual_without_channel_split():
     module = egeunet.EGALite(8)
     assert not hasattr(egeunet, 'channel_shuffle')
     assert isinstance(module.fusion, torch.nn.Conv2d)
+    assert module.fusion.in_channels == 16
+    assert module.fusion.out_channels == 8
     assert module.fusion.groups == 1
 
-    with pytest.raises(ValueError, match='positive and divisible by 4'):
-        egeunet.EGALite(10)
+    assert egeunet.EGALite(10).fusion.in_channels == 20
+    with pytest.raises(ValueError, match='channels must be positive'):
+        egeunet.EGALite(0)
     with pytest.raises(ValueError, match='eps must be positive'):
         egeunet.EGALite(8, eps=0)
+
+
+def test_ega_lite_detaches_prediction_guidance():
+    module = egeunet.EGALite(8)
+    with torch.no_grad():
+        module.fusion.weight.fill_(1.)
+
+    x = torch.randn(2, 8, 8, 8, requires_grad=True)
+    edge_feature = torch.randn(2, 1, 8, 8)
+    pred = torch.randn(2, 1, 8, 8, requires_grad=True)
+
+    module(x, edge_feature, pred).sum().backward()
+
+    assert x.grad is not None
+    assert pred.grad is None
 
 
 def test_ega_lite_validates_tensor_contract():
@@ -196,16 +218,18 @@ def test_model_forward_supports_single_channel_rectangular_input():
     assert final_output.shape == (1, 1, 64, 96)
 
 
-def test_model_uses_one_pyramid_and_ega_lite_only_before_gab4_to_gab1(
+def test_model_uses_scale_matched_pyramid_and_ega_lite_only_before_gab2_and_gab1(
     monkeypatch, ega_model
 ):
     calls = {'pyramid': 0, 'laplace': 0}
+    pyramid_levels = []
     stage_records = []
     original_pyramid = egeunet.make_laplace_pyramid
     original_laplace = egeunet.make_laplace
 
     def counted_pyramid(*args, **kwargs):
         calls['pyramid'] += 1
+        pyramid_levels.append(args[1])
         return original_pyramid(*args, **kwargs)
 
     def counted_laplace(*args, **kwargs):
@@ -215,7 +239,7 @@ def test_model_uses_one_pyramid_and_ega_lite_only_before_gab4_to_gab1(
     monkeypatch.setattr(egeunet, 'make_laplace_pyramid', counted_pyramid)
     monkeypatch.setattr(egeunet, 'make_laplace', counted_laplace)
     handles = []
-    for stage in (4, 3, 2, 1):
+    for stage in (2, 1):
         ega_module = getattr(ega_model, f'ega_lite{stage}')
         gab_module = getattr(ega_model, f'GAB{stage}')
         record = {'stage': stage}
@@ -223,6 +247,7 @@ def test_model_uses_one_pyramid_and_ega_lite_only_before_gab4_to_gab1(
 
         def record_ega(module, inputs, output, record=record):
             record['ega_input'] = tuple(inputs[0].shape)
+            record['edge_input'] = tuple(inputs[1].shape)
             record['ega_output'] = tuple(output.shape)
 
         def record_fusion(module, inputs, output, record=record):
@@ -244,18 +269,24 @@ def test_model_uses_one_pyramid_and_ega_lite_only_before_gab4_to_gab1(
         for handle in handles:
             handle.remove()
 
-    assert calls == {'pyramid': 1, 'laplace': 4}
+    assert calls == {'pyramid': 1, 'laplace': 2}
+    assert pyramid_levels == [3]
     assert [record['ega_input'] for record in stage_records] == [
-        (1, 32, 4, 4),
-        (1, 24, 8, 8),
         (1, 16, 16, 16),
         (1, 8, 32, 32),
     ]
+    assert [record['edge_input'] for record in stage_records] == [
+        (1, 1, 16, 16),
+        (1, 1, 32, 32),
+    ]
     for record in stage_records:
-        assert record['concat'] == record['ega_input']
+        batch, channels, height, width = record['ega_input']
+        assert record['concat'] == (batch, 2 * channels, height, width)
         assert record['fusion'] == record['ega_input']
         assert record['ega_output'] == record['ega_input']
         assert record['gab_low'] == record['ega_input']
+    assert not hasattr(ega_model, 'ega_lite3')
+    assert not hasattr(ega_model, 'ega_lite4')
     assert not hasattr(ega_model, 'ega_lite5')
 
 
@@ -266,9 +297,6 @@ def test_model_rejects_invalid_ega_lite_configuration_and_input(ega_model):
         _build_model(gt_ds=False)
     with pytest.raises(ValueError, match='input_channels'):
         _build_model(input_channels=4)
-    with pytest.raises(ValueError, match='GAB4-GAB1'):
-        _build_model(c_list=[10, 16, 24, 32, 48, 64])
-
     with pytest.raises(ValueError, match='at least 64'):
         ega_model(torch.randn(1, 3, 32, 32))
     with pytest.raises(ValueError, match='multiples of 32'):
@@ -295,15 +323,21 @@ def test_baseline_skips_laplacian_and_learnable_fusion_adds_expected_parameters(
 
     baseline_parameters = sum(parameter.numel() for parameter in baseline.parameters())
     enhanced_parameters = sum(parameter.numel() for parameter in enhanced.parameters())
-    assert enhanced_parameters - baseline_parameters == 2000
+    assert enhanced_parameters - baseline_parameters == 664
 
     extra_state_keys = set(enhanced.state_dict()) - set(baseline.state_dict())
     assert extra_state_keys == {
         f'ega_lite{stage}.fusion.{name}'
-        for stage in range(1, 5)
+        for stage in range(1, 3)
         for name in ('weight', 'bias')
     }
+    assert not any(key.startswith('ega_lite3.') for key in enhanced.state_dict())
+    assert not any(key.startswith('ega_lite4.') for key in enhanced.state_dict())
     assert not any(key.startswith('ega_lite5.') for key in enhanced.state_dict())
+    for stage in range(1, 3):
+        fusion = getattr(enhanced, f'ega_lite{stage}').fusion
+        assert torch.count_nonzero(fusion.weight) == 0
+        assert torch.count_nonzero(fusion.bias) == 0
     for key, baseline_value in baseline.state_dict().items():
         assert torch.equal(baseline_value, enhanced.state_dict()[key])
 
