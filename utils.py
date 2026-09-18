@@ -25,6 +25,11 @@ def set_seed(seed):
     # for cudnn
     cudnn.benchmark = False
     cudnn.deterministic = True
+    # Fail fast if a CUDA operation has no deterministic implementation.
+    torch.use_deterministic_algorithms(True, warn_only=False)
+    # Avoid hardware-dependent TF32 execution paths during reproducibility runs.
+    torch.backends.cuda.matmul.allow_tf32 = False
+    cudnn.allow_tf32 = False
 
 
 def get_logger(name, log_dir):
