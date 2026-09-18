@@ -348,11 +348,13 @@ class myRandomVerticalFlip:
 
 class myRandomRotation:
     def __init__(self, p=0.5, degree=[0,360]):
-        self.angle = random.uniform(degree[0], degree[1])
         self.p = p
+        self.degree = degree
     def __call__(self, data):
         image, mask = data
-        if random.random() < self.p: return TF.rotate(image,self.angle), TF.rotate(mask,self.angle)
+        if random.random() < self.p:
+            angle = random.uniform(self.degree[0], self.degree[1])
+            return TF.rotate(image, angle), TF.rotate(mask, angle)
         else: return image, mask 
 
 
