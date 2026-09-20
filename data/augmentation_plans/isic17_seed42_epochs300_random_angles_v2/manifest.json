@@ -1,0 +1,6021 @@
+{
+  "format_version": 2,
+  "dataset": "isic17",
+  "seed": 42,
+  "epochs": 300,
+  "num_samples": 1500,
+  "plan_sha256": "672b64685993375a4fbcb390be75db84ed74501fcf67fc32f0de34123c9d5aef",
+  "source_sha256": "b5bd92c3f0f318960bf389fe9f0b90678baf07627533678beadef9f6196d0747",
+  "rotation_angle_mode": "per_epoch_sample",
+  "rotation_degree": [
+    0,
+    360
+  ],
+  "probabilities": {
+    "horizontal_flip": 0.5,
+    "vertical_flip": 0.5,
+    "rotation": 0.5
+  },
+  "source_files": [
+    {
+      "image": "ISIC_0000000.jpg",
+      "mask": "ISIC_0000000_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000001.jpg",
+      "mask": "ISIC_0000001_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000002.jpg",
+      "mask": "ISIC_0000002_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000003.jpg",
+      "mask": "ISIC_0000003_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000004.jpg",
+      "mask": "ISIC_0000004_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000006.jpg",
+      "mask": "ISIC_0000006_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000007.jpg",
+      "mask": "ISIC_0000007_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000008.jpg",
+      "mask": "ISIC_0000008_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000009.jpg",
+      "mask": "ISIC_0000009_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000010.jpg",
+      "mask": "ISIC_0000010_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000011.jpg",
+      "mask": "ISIC_0000011_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000012.jpg",
+      "mask": "ISIC_0000012_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000013.jpg",
+      "mask": "ISIC_0000013_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000014.jpg",
+      "mask": "ISIC_0000014_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000015.jpg",
+      "mask": "ISIC_0000015_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000016.jpg",
+      "mask": "ISIC_0000016_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000017.jpg",
+      "mask": "ISIC_0000017_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000018.jpg",
+      "mask": "ISIC_0000018_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000019.jpg",
+      "mask": "ISIC_0000019_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000020.jpg",
+      "mask": "ISIC_0000020_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000021.jpg",
+      "mask": "ISIC_0000021_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000022.jpg",
+      "mask": "ISIC_0000022_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000023.jpg",
+      "mask": "ISIC_0000023_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000024.jpg",
+      "mask": "ISIC_0000024_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000025.jpg",
+      "mask": "ISIC_0000025_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000026.jpg",
+      "mask": "ISIC_0000026_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000027.jpg",
+      "mask": "ISIC_0000027_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000028.jpg",
+      "mask": "ISIC_0000028_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000029.jpg",
+      "mask": "ISIC_0000029_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000030.jpg",
+      "mask": "ISIC_0000030_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000031.jpg",
+      "mask": "ISIC_0000031_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000032.jpg",
+      "mask": "ISIC_0000032_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000034.jpg",
+      "mask": "ISIC_0000034_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000035.jpg",
+      "mask": "ISIC_0000035_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000036.jpg",
+      "mask": "ISIC_0000036_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000037.jpg",
+      "mask": "ISIC_0000037_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000038.jpg",
+      "mask": "ISIC_0000038_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000039.jpg",
+      "mask": "ISIC_0000039_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000040.jpg",
+      "mask": "ISIC_0000040_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000041.jpg",
+      "mask": "ISIC_0000041_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000042.jpg",
+      "mask": "ISIC_0000042_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000043.jpg",
+      "mask": "ISIC_0000043_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000044.jpg",
+      "mask": "ISIC_0000044_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000045.jpg",
+      "mask": "ISIC_0000045_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000046.jpg",
+      "mask": "ISIC_0000046_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000047.jpg",
+      "mask": "ISIC_0000047_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000048.jpg",
+      "mask": "ISIC_0000048_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000049.jpg",
+      "mask": "ISIC_0000049_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000050.jpg",
+      "mask": "ISIC_0000050_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000051.jpg",
+      "mask": "ISIC_0000051_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000052.jpg",
+      "mask": "ISIC_0000052_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000053.jpg",
+      "mask": "ISIC_0000053_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000054.jpg",
+      "mask": "ISIC_0000054_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000055.jpg",
+      "mask": "ISIC_0000055_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000056.jpg",
+      "mask": "ISIC_0000056_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000057.jpg",
+      "mask": "ISIC_0000057_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000059.jpg",
+      "mask": "ISIC_0000059_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000061.jpg",
+      "mask": "ISIC_0000061_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000062.jpg",
+      "mask": "ISIC_0000062_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000063.jpg",
+      "mask": "ISIC_0000063_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000064.jpg",
+      "mask": "ISIC_0000064_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000065.jpg",
+      "mask": "ISIC_0000065_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000066.jpg",
+      "mask": "ISIC_0000066_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000067.jpg",
+      "mask": "ISIC_0000067_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000068.jpg",
+      "mask": "ISIC_0000068_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000069.jpg",
+      "mask": "ISIC_0000069_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000071.jpg",
+      "mask": "ISIC_0000071_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000072.jpg",
+      "mask": "ISIC_0000072_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000073.jpg",
+      "mask": "ISIC_0000073_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000074.jpg",
+      "mask": "ISIC_0000074_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000075.jpg",
+      "mask": "ISIC_0000075_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000077.jpg",
+      "mask": "ISIC_0000077_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000078.jpg",
+      "mask": "ISIC_0000078_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000079.jpg",
+      "mask": "ISIC_0000079_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000080.jpg",
+      "mask": "ISIC_0000080_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000081.jpg",
+      "mask": "ISIC_0000081_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000082.jpg",
+      "mask": "ISIC_0000082_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000085.jpg",
+      "mask": "ISIC_0000085_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000086.jpg",
+      "mask": "ISIC_0000086_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000087.jpg",
+      "mask": "ISIC_0000087_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000088.jpg",
+      "mask": "ISIC_0000088_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000089.jpg",
+      "mask": "ISIC_0000089_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000091.jpg",
+      "mask": "ISIC_0000091_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000092.jpg",
+      "mask": "ISIC_0000092_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000093.jpg",
+      "mask": "ISIC_0000093_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000094.jpg",
+      "mask": "ISIC_0000094_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000095.jpg",
+      "mask": "ISIC_0000095_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000096.jpg",
+      "mask": "ISIC_0000096_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000097.jpg",
+      "mask": "ISIC_0000097_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000098.jpg",
+      "mask": "ISIC_0000098_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000099.jpg",
+      "mask": "ISIC_0000099_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000100.jpg",
+      "mask": "ISIC_0000100_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000101.jpg",
+      "mask": "ISIC_0000101_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000102.jpg",
+      "mask": "ISIC_0000102_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000103.jpg",
+      "mask": "ISIC_0000103_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000104.jpg",
+      "mask": "ISIC_0000104_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000105.jpg",
+      "mask": "ISIC_0000105_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000107.jpg",
+      "mask": "ISIC_0000107_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000108.jpg",
+      "mask": "ISIC_0000108_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000109.jpg",
+      "mask": "ISIC_0000109_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000110.jpg",
+      "mask": "ISIC_0000110_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000111.jpg",
+      "mask": "ISIC_0000111_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000112.jpg",
+      "mask": "ISIC_0000112_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000113.jpg",
+      "mask": "ISIC_0000113_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000116.jpg",
+      "mask": "ISIC_0000116_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000118.jpg",
+      "mask": "ISIC_0000118_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000119.jpg",
+      "mask": "ISIC_0000119_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000120.jpg",
+      "mask": "ISIC_0000120_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000121.jpg",
+      "mask": "ISIC_0000121_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000122.jpg",
+      "mask": "ISIC_0000122_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000123.jpg",
+      "mask": "ISIC_0000123_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000124.jpg",
+      "mask": "ISIC_0000124_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000125.jpg",
+      "mask": "ISIC_0000125_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000126.jpg",
+      "mask": "ISIC_0000126_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000127.jpg",
+      "mask": "ISIC_0000127_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000128.jpg",
+      "mask": "ISIC_0000128_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000129.jpg",
+      "mask": "ISIC_0000129_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000130.jpg",
+      "mask": "ISIC_0000130_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000131.jpg",
+      "mask": "ISIC_0000131_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000132.jpg",
+      "mask": "ISIC_0000132_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000133.jpg",
+      "mask": "ISIC_0000133_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000134.jpg",
+      "mask": "ISIC_0000134_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000135.jpg",
+      "mask": "ISIC_0000135_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000136.jpg",
+      "mask": "ISIC_0000136_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000137.jpg",
+      "mask": "ISIC_0000137_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000138.jpg",
+      "mask": "ISIC_0000138_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000139.jpg",
+      "mask": "ISIC_0000139_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000140.jpg",
+      "mask": "ISIC_0000140_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000141.jpg",
+      "mask": "ISIC_0000141_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000142.jpg",
+      "mask": "ISIC_0000142_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000143.jpg",
+      "mask": "ISIC_0000143_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000145.jpg",
+      "mask": "ISIC_0000145_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000146.jpg",
+      "mask": "ISIC_0000146_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000147.jpg",
+      "mask": "ISIC_0000147_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000148.jpg",
+      "mask": "ISIC_0000148_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000149.jpg",
+      "mask": "ISIC_0000149_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000150.jpg",
+      "mask": "ISIC_0000150_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000151.jpg",
+      "mask": "ISIC_0000151_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000152.jpg",
+      "mask": "ISIC_0000152_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000153.jpg",
+      "mask": "ISIC_0000153_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000154.jpg",
+      "mask": "ISIC_0000154_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000155.jpg",
+      "mask": "ISIC_0000155_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000156.jpg",
+      "mask": "ISIC_0000156_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000157.jpg",
+      "mask": "ISIC_0000157_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000159.jpg",
+      "mask": "ISIC_0000159_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000160.jpg",
+      "mask": "ISIC_0000160_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000161.jpg",
+      "mask": "ISIC_0000161_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000162.jpg",
+      "mask": "ISIC_0000162_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000163.jpg",
+      "mask": "ISIC_0000163_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000164.jpg",
+      "mask": "ISIC_0000164_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000165.jpg",
+      "mask": "ISIC_0000165_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000166.jpg",
+      "mask": "ISIC_0000166_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000167.jpg",
+      "mask": "ISIC_0000167_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000169.jpg",
+      "mask": "ISIC_0000169_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000171.jpg",
+      "mask": "ISIC_0000171_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000172.jpg",
+      "mask": "ISIC_0000172_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000174.jpg",
+      "mask": "ISIC_0000174_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000176.jpg",
+      "mask": "ISIC_0000176_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000177.jpg",
+      "mask": "ISIC_0000177_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000179.jpg",
+      "mask": "ISIC_0000179_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000181.jpg",
+      "mask": "ISIC_0000181_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000182.jpg",
+      "mask": "ISIC_0000182_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000184.jpg",
+      "mask": "ISIC_0000184_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000185.jpg",
+      "mask": "ISIC_0000185_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000186.jpg",
+      "mask": "ISIC_0000186_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000188.jpg",
+      "mask": "ISIC_0000188_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000189.jpg",
+      "mask": "ISIC_0000189_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000190.jpg",
+      "mask": "ISIC_0000190_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000191.jpg",
+      "mask": "ISIC_0000191_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000192.jpg",
+      "mask": "ISIC_0000192_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000193.jpg",
+      "mask": "ISIC_0000193_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000196.jpg",
+      "mask": "ISIC_0000196_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000197.jpg",
+      "mask": "ISIC_0000197_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000198.jpg",
+      "mask": "ISIC_0000198_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000199.jpg",
+      "mask": "ISIC_0000199_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000201.jpg",
+      "mask": "ISIC_0000201_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000202.jpg",
+      "mask": "ISIC_0000202_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000203.jpg",
+      "mask": "ISIC_0000203_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000204.jpg",
+      "mask": "ISIC_0000204_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000205.jpg",
+      "mask": "ISIC_0000205_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000206.jpg",
+      "mask": "ISIC_0000206_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000207.jpg",
+      "mask": "ISIC_0000207_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000208.jpg",
+      "mask": "ISIC_0000208_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000209.jpg",
+      "mask": "ISIC_0000209_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000211.jpg",
+      "mask": "ISIC_0000211_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000212.jpg",
+      "mask": "ISIC_0000212_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000213.jpg",
+      "mask": "ISIC_0000213_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000214.jpg",
+      "mask": "ISIC_0000214_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000215.jpg",
+      "mask": "ISIC_0000215_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000216.jpg",
+      "mask": "ISIC_0000216_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000217.jpg",
+      "mask": "ISIC_0000217_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000218.jpg",
+      "mask": "ISIC_0000218_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000219.jpg",
+      "mask": "ISIC_0000219_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000220.jpg",
+      "mask": "ISIC_0000220_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000221.jpg",
+      "mask": "ISIC_0000221_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000222.jpg",
+      "mask": "ISIC_0000222_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000223.jpg",
+      "mask": "ISIC_0000223_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000224.jpg",
+      "mask": "ISIC_0000224_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000225.jpg",
+      "mask": "ISIC_0000225_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000226.jpg",
+      "mask": "ISIC_0000226_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000227.jpg",
+      "mask": "ISIC_0000227_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000229.jpg",
+      "mask": "ISIC_0000229_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000231.jpg",
+      "mask": "ISIC_0000231_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000232.jpg",
+      "mask": "ISIC_0000232_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000233.jpg",
+      "mask": "ISIC_0000233_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000234.jpg",
+      "mask": "ISIC_0000234_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000235.jpg",
+      "mask": "ISIC_0000235_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000236.jpg",
+      "mask": "ISIC_0000236_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000237.jpg",
+      "mask": "ISIC_0000237_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000239.jpg",
+      "mask": "ISIC_0000239_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000240.jpg",
+      "mask": "ISIC_0000240_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000242.jpg",
+      "mask": "ISIC_0000242_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000243.jpg",
+      "mask": "ISIC_0000243_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000244.jpg",
+      "mask": "ISIC_0000244_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000245.jpg",
+      "mask": "ISIC_0000245_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000246.jpg",
+      "mask": "ISIC_0000246_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000247.jpg",
+      "mask": "ISIC_0000247_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000250.jpg",
+      "mask": "ISIC_0000250_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000251.jpg",
+      "mask": "ISIC_0000251_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000252.jpg",
+      "mask": "ISIC_0000252_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000253.jpg",
+      "mask": "ISIC_0000253_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000254.jpg",
+      "mask": "ISIC_0000254_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000255.jpg",
+      "mask": "ISIC_0000255_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000256.jpg",
+      "mask": "ISIC_0000256_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000258.jpg",
+      "mask": "ISIC_0000258_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000259.jpg",
+      "mask": "ISIC_0000259_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000260.jpg",
+      "mask": "ISIC_0000260_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000261.jpg",
+      "mask": "ISIC_0000261_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000262.jpg",
+      "mask": "ISIC_0000262_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000263.jpg",
+      "mask": "ISIC_0000263_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000264.jpg",
+      "mask": "ISIC_0000264_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000265.jpg",
+      "mask": "ISIC_0000265_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000268.jpg",
+      "mask": "ISIC_0000268_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000269.jpg",
+      "mask": "ISIC_0000269_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000274.jpg",
+      "mask": "ISIC_0000274_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000275.jpg",
+      "mask": "ISIC_0000275_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000276.jpg",
+      "mask": "ISIC_0000276_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000277.jpg",
+      "mask": "ISIC_0000277_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000278.jpg",
+      "mask": "ISIC_0000278_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000281.jpg",
+      "mask": "ISIC_0000281_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000282.jpg",
+      "mask": "ISIC_0000282_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000283.jpg",
+      "mask": "ISIC_0000283_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000285.jpg",
+      "mask": "ISIC_0000285_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000288.jpg",
+      "mask": "ISIC_0000288_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000289.jpg",
+      "mask": "ISIC_0000289_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000290.jpg",
+      "mask": "ISIC_0000290_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000292.jpg",
+      "mask": "ISIC_0000292_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000293.jpg",
+      "mask": "ISIC_0000293_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000294.jpg",
+      "mask": "ISIC_0000294_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000295.jpg",
+      "mask": "ISIC_0000295_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000297.jpg",
+      "mask": "ISIC_0000297_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000298.jpg",
+      "mask": "ISIC_0000298_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000299.jpg",
+      "mask": "ISIC_0000299_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000300.jpg",
+      "mask": "ISIC_0000300_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000301.jpg",
+      "mask": "ISIC_0000301_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000302.jpg",
+      "mask": "ISIC_0000302_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000303.jpg",
+      "mask": "ISIC_0000303_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000306.jpg",
+      "mask": "ISIC_0000306_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000307.jpg",
+      "mask": "ISIC_0000307_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000310.jpg",
+      "mask": "ISIC_0000310_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000311.jpg",
+      "mask": "ISIC_0000311_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000313.jpg",
+      "mask": "ISIC_0000313_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000314.jpg",
+      "mask": "ISIC_0000314_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000315.jpg",
+      "mask": "ISIC_0000315_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000316.jpg",
+      "mask": "ISIC_0000316_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000317.jpg",
+      "mask": "ISIC_0000317_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000319.jpg",
+      "mask": "ISIC_0000319_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000320.jpg",
+      "mask": "ISIC_0000320_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000321.jpg",
+      "mask": "ISIC_0000321_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000322.jpg",
+      "mask": "ISIC_0000322_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000323.jpg",
+      "mask": "ISIC_0000323_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000324.jpg",
+      "mask": "ISIC_0000324_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000325.jpg",
+      "mask": "ISIC_0000325_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000326.jpg",
+      "mask": "ISIC_0000326_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000327.jpg",
+      "mask": "ISIC_0000327_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000328.jpg",
+      "mask": "ISIC_0000328_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000329.jpg",
+      "mask": "ISIC_0000329_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000330.jpg",
+      "mask": "ISIC_0000330_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000331.jpg",
+      "mask": "ISIC_0000331_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000332.jpg",
+      "mask": "ISIC_0000332_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000336.jpg",
+      "mask": "ISIC_0000336_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000338.jpg",
+      "mask": "ISIC_0000338_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000340.jpg",
+      "mask": "ISIC_0000340_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000341.jpg",
+      "mask": "ISIC_0000341_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000342.jpg",
+      "mask": "ISIC_0000342_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000343.jpg",
+      "mask": "ISIC_0000343_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000344.jpg",
+      "mask": "ISIC_0000344_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000345.jpg",
+      "mask": "ISIC_0000345_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000346.jpg",
+      "mask": "ISIC_0000346_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000347.jpg",
+      "mask": "ISIC_0000347_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000348.jpg",
+      "mask": "ISIC_0000348_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000349.jpg",
+      "mask": "ISIC_0000349_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000350.jpg",
+      "mask": "ISIC_0000350_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000351.jpg",
+      "mask": "ISIC_0000351_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000352.jpg",
+      "mask": "ISIC_0000352_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000353.jpg",
+      "mask": "ISIC_0000353_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000354.jpg",
+      "mask": "ISIC_0000354_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000355.jpg",
+      "mask": "ISIC_0000355_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000357.jpg",
+      "mask": "ISIC_0000357_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000358.jpg",
+      "mask": "ISIC_0000358_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000359.jpg",
+      "mask": "ISIC_0000359_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000360.jpg",
+      "mask": "ISIC_0000360_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000361.jpg",
+      "mask": "ISIC_0000361_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000363.jpg",
+      "mask": "ISIC_0000363_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000364.jpg",
+      "mask": "ISIC_0000364_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000365.jpg",
+      "mask": "ISIC_0000365_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000366.jpg",
+      "mask": "ISIC_0000366_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000367.jpg",
+      "mask": "ISIC_0000367_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000368.jpg",
+      "mask": "ISIC_0000368_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000369.jpg",
+      "mask": "ISIC_0000369_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000370.jpg",
+      "mask": "ISIC_0000370_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000371.jpg",
+      "mask": "ISIC_0000371_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000372.jpg",
+      "mask": "ISIC_0000372_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000374.jpg",
+      "mask": "ISIC_0000374_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000376.jpg",
+      "mask": "ISIC_0000376_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000377.jpg",
+      "mask": "ISIC_0000377_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000378.jpg",
+      "mask": "ISIC_0000378_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000379.jpg",
+      "mask": "ISIC_0000379_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000380.jpg",
+      "mask": "ISIC_0000380_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000381.jpg",
+      "mask": "ISIC_0000381_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000382.jpg",
+      "mask": "ISIC_0000382_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000383.jpg",
+      "mask": "ISIC_0000383_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000384.jpg",
+      "mask": "ISIC_0000384_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000385.jpg",
+      "mask": "ISIC_0000385_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000386.jpg",
+      "mask": "ISIC_0000386_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000387.jpg",
+      "mask": "ISIC_0000387_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000388.jpg",
+      "mask": "ISIC_0000388_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000390.jpg",
+      "mask": "ISIC_0000390_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000391.jpg",
+      "mask": "ISIC_0000391_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000392.jpg",
+      "mask": "ISIC_0000392_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000393.jpg",
+      "mask": "ISIC_0000393_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000395.jpg",
+      "mask": "ISIC_0000395_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000396.jpg",
+      "mask": "ISIC_0000396_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000397.jpg",
+      "mask": "ISIC_0000397_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000403.jpg",
+      "mask": "ISIC_0000403_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000407.jpg",
+      "mask": "ISIC_0000407_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000408.jpg",
+      "mask": "ISIC_0000408_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000409.jpg",
+      "mask": "ISIC_0000409_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000410.jpg",
+      "mask": "ISIC_0000410_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000412.jpg",
+      "mask": "ISIC_0000412_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000413.jpg",
+      "mask": "ISIC_0000413_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000415.jpg",
+      "mask": "ISIC_0000415_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000416.jpg",
+      "mask": "ISIC_0000416_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000418.jpg",
+      "mask": "ISIC_0000418_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000419.jpg",
+      "mask": "ISIC_0000419_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000420.jpg",
+      "mask": "ISIC_0000420_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000421.jpg",
+      "mask": "ISIC_0000421_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000423.jpg",
+      "mask": "ISIC_0000423_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000425.jpg",
+      "mask": "ISIC_0000425_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000426.jpg",
+      "mask": "ISIC_0000426_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000427.jpg",
+      "mask": "ISIC_0000427_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000431.jpg",
+      "mask": "ISIC_0000431_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000433.jpg",
+      "mask": "ISIC_0000433_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000434.jpg",
+      "mask": "ISIC_0000434_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000436.jpg",
+      "mask": "ISIC_0000436_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000439.jpg",
+      "mask": "ISIC_0000439_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000442.jpg",
+      "mask": "ISIC_0000442_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000443.jpg",
+      "mask": "ISIC_0000443_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000444.jpg",
+      "mask": "ISIC_0000444_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000445.jpg",
+      "mask": "ISIC_0000445_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000447.jpg",
+      "mask": "ISIC_0000447_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000448.jpg",
+      "mask": "ISIC_0000448_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000449.jpg",
+      "mask": "ISIC_0000449_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000451.jpg",
+      "mask": "ISIC_0000451_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000453.jpg",
+      "mask": "ISIC_0000453_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000455.jpg",
+      "mask": "ISIC_0000455_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000456.jpg",
+      "mask": "ISIC_0000456_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000457.jpg",
+      "mask": "ISIC_0000457_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000458.jpg",
+      "mask": "ISIC_0000458_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000460.jpg",
+      "mask": "ISIC_0000460_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000461.jpg",
+      "mask": "ISIC_0000461_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000463.jpg",
+      "mask": "ISIC_0000463_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000465.jpg",
+      "mask": "ISIC_0000465_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000466.jpg",
+      "mask": "ISIC_0000466_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000467.jpg",
+      "mask": "ISIC_0000467_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000468.jpg",
+      "mask": "ISIC_0000468_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000469.jpg",
+      "mask": "ISIC_0000469_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000470.jpg",
+      "mask": "ISIC_0000470_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000471.jpg",
+      "mask": "ISIC_0000471_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000473.jpg",
+      "mask": "ISIC_0000473_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000474.jpg",
+      "mask": "ISIC_0000474_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000475.jpg",
+      "mask": "ISIC_0000475_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000476.jpg",
+      "mask": "ISIC_0000476_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000478.jpg",
+      "mask": "ISIC_0000478_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000479.jpg",
+      "mask": "ISIC_0000479_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000480.jpg",
+      "mask": "ISIC_0000480_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000481.jpg",
+      "mask": "ISIC_0000481_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000482.jpg",
+      "mask": "ISIC_0000482_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000483.jpg",
+      "mask": "ISIC_0000483_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000484.jpg",
+      "mask": "ISIC_0000484_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000485.jpg",
+      "mask": "ISIC_0000485_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000486.jpg",
+      "mask": "ISIC_0000486_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000487.jpg",
+      "mask": "ISIC_0000487_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000488.jpg",
+      "mask": "ISIC_0000488_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000489.jpg",
+      "mask": "ISIC_0000489_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000490.jpg",
+      "mask": "ISIC_0000490_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000491.jpg",
+      "mask": "ISIC_0000491_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000492.jpg",
+      "mask": "ISIC_0000492_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000493.jpg",
+      "mask": "ISIC_0000493_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000494.jpg",
+      "mask": "ISIC_0000494_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000495.jpg",
+      "mask": "ISIC_0000495_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000496.jpg",
+      "mask": "ISIC_0000496_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000498.jpg",
+      "mask": "ISIC_0000498_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000499.jpg",
+      "mask": "ISIC_0000499_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000500.jpg",
+      "mask": "ISIC_0000500_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000501.jpg",
+      "mask": "ISIC_0000501_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000503.jpg",
+      "mask": "ISIC_0000503_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000504.jpg",
+      "mask": "ISIC_0000504_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000505.jpg",
+      "mask": "ISIC_0000505_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000506.jpg",
+      "mask": "ISIC_0000506_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000507.jpg",
+      "mask": "ISIC_0000507_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000508.jpg",
+      "mask": "ISIC_0000508_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000509.jpg",
+      "mask": "ISIC_0000509_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000510.jpg",
+      "mask": "ISIC_0000510_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000511.jpg",
+      "mask": "ISIC_0000511_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000513.jpg",
+      "mask": "ISIC_0000513_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000514.jpg",
+      "mask": "ISIC_0000514_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000515.jpg",
+      "mask": "ISIC_0000515_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000516.jpg",
+      "mask": "ISIC_0000516_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000517.jpg",
+      "mask": "ISIC_0000517_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000518.jpg",
+      "mask": "ISIC_0000518_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000519.jpg",
+      "mask": "ISIC_0000519_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000520.jpg",
+      "mask": "ISIC_0000520_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000521.jpg",
+      "mask": "ISIC_0000521_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000522.jpg",
+      "mask": "ISIC_0000522_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000523.jpg",
+      "mask": "ISIC_0000523_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000524.jpg",
+      "mask": "ISIC_0000524_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000525.jpg",
+      "mask": "ISIC_0000525_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000527.jpg",
+      "mask": "ISIC_0000527_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000528.jpg",
+      "mask": "ISIC_0000528_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000529.jpg",
+      "mask": "ISIC_0000529_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000530.jpg",
+      "mask": "ISIC_0000530_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000531.jpg",
+      "mask": "ISIC_0000531_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000532.jpg",
+      "mask": "ISIC_0000532_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000533.jpg",
+      "mask": "ISIC_0000533_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000534.jpg",
+      "mask": "ISIC_0000534_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000535.jpg",
+      "mask": "ISIC_0000535_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000536.jpg",
+      "mask": "ISIC_0000536_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000538.jpg",
+      "mask": "ISIC_0000538_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000539.jpg",
+      "mask": "ISIC_0000539_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000540.jpg",
+      "mask": "ISIC_0000540_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000541.jpg",
+      "mask": "ISIC_0000541_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000542.jpg",
+      "mask": "ISIC_0000542_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000543.jpg",
+      "mask": "ISIC_0000543_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000544.jpg",
+      "mask": "ISIC_0000544_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000545.jpg",
+      "mask": "ISIC_0000545_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000546.jpg",
+      "mask": "ISIC_0000546_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000547.jpg",
+      "mask": "ISIC_0000547_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000548.jpg",
+      "mask": "ISIC_0000548_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000549.jpg",
+      "mask": "ISIC_0000549_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000550.jpg",
+      "mask": "ISIC_0000550_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000551.jpg",
+      "mask": "ISIC_0000551_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000552.jpg",
+      "mask": "ISIC_0000552_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000554.jpg",
+      "mask": "ISIC_0000554_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000555.jpg",
+      "mask": "ISIC_0000555_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000556.jpg",
+      "mask": "ISIC_0000556_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000882.jpg",
+      "mask": "ISIC_0000882_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000900.jpg",
+      "mask": "ISIC_0000900_segmentation.png"
+    },
+    {
+      "image": "ISIC_0000999.jpg",
+      "mask": "ISIC_0000999_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001100.jpg",
+      "mask": "ISIC_0001100_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001102.jpg",
+      "mask": "ISIC_0001102_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001103.jpg",
+      "mask": "ISIC_0001103_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001105.jpg",
+      "mask": "ISIC_0001105_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001118.jpg",
+      "mask": "ISIC_0001118_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001119.jpg",
+      "mask": "ISIC_0001119_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001126.jpg",
+      "mask": "ISIC_0001126_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001128.jpg",
+      "mask": "ISIC_0001128_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001131.jpg",
+      "mask": "ISIC_0001131_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001133.jpg",
+      "mask": "ISIC_0001133_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001134.jpg",
+      "mask": "ISIC_0001134_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001140.jpg",
+      "mask": "ISIC_0001140_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001142.jpg",
+      "mask": "ISIC_0001142_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001148.jpg",
+      "mask": "ISIC_0001148_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001152.jpg",
+      "mask": "ISIC_0001152_segmentation.png"
+    },
+    {
+      "image": "ISIC_0001960.jpg",
+      "mask": "ISIC_0001960_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002093.jpg",
+      "mask": "ISIC_0002093_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002107.jpg",
+      "mask": "ISIC_0002107_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002206.jpg",
+      "mask": "ISIC_0002206_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002246.jpg",
+      "mask": "ISIC_0002246_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002251.jpg",
+      "mask": "ISIC_0002251_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002287.jpg",
+      "mask": "ISIC_0002287_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002353.jpg",
+      "mask": "ISIC_0002353_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002374.jpg",
+      "mask": "ISIC_0002374_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002438.jpg",
+      "mask": "ISIC_0002438_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002439.jpg",
+      "mask": "ISIC_0002439_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002453.jpg",
+      "mask": "ISIC_0002453_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002459.jpg",
+      "mask": "ISIC_0002459_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002469.jpg",
+      "mask": "ISIC_0002469_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002476.jpg",
+      "mask": "ISIC_0002476_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002488.jpg",
+      "mask": "ISIC_0002488_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002489.jpg",
+      "mask": "ISIC_0002489_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002616.jpg",
+      "mask": "ISIC_0002616_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002647.jpg",
+      "mask": "ISIC_0002647_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002673.jpg",
+      "mask": "ISIC_0002673_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002780.jpg",
+      "mask": "ISIC_0002780_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002806.jpg",
+      "mask": "ISIC_0002806_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002829.jpg",
+      "mask": "ISIC_0002829_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002836.jpg",
+      "mask": "ISIC_0002836_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002871.jpg",
+      "mask": "ISIC_0002871_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002879.jpg",
+      "mask": "ISIC_0002879_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002885.jpg",
+      "mask": "ISIC_0002885_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002948.jpg",
+      "mask": "ISIC_0002948_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002975.jpg",
+      "mask": "ISIC_0002975_segmentation.png"
+    },
+    {
+      "image": "ISIC_0002976.jpg",
+      "mask": "ISIC_0002976_segmentation.png"
+    },
+    {
+      "image": "ISIC_0003005.jpg",
+      "mask": "ISIC_0003005_segmentation.png"
+    },
+    {
+      "image": "ISIC_0003051.jpg",
+      "mask": "ISIC_0003051_segmentation.png"
+    },
+    {
+      "image": "ISIC_0003056.jpg",
+      "mask": "ISIC_0003056_segmentation.png"
+    },
+    {
+      "image": "ISIC_0003174.jpg",
+      "mask": "ISIC_0003174_segmentation.png"
+    },
+    {
+      "image": "ISIC_0003308.jpg",
+      "mask": "ISIC_0003308_segmentation.png"
+    },
+    {
+      "image": "ISIC_0003346.jpg",
+      "mask": "ISIC_0003346_segmentation.png"
+    },
+    {
+      "image": "ISIC_0003728.jpg",
+      "mask": "ISIC_0003728_segmentation.png"
+    },
+    {
+      "image": "ISIC_0004110.jpg",
+      "mask": "ISIC_0004110_segmentation.png"
+    },
+    {
+      "image": "ISIC_0004115.jpg",
+      "mask": "ISIC_0004115_segmentation.png"
+    },
+    {
+      "image": "ISIC_0004166.jpg",
+      "mask": "ISIC_0004166_segmentation.png"
+    },
+    {
+      "image": "ISIC_0004168.jpg",
+      "mask": "ISIC_0004168_segmentation.png"
+    },
+    {
+      "image": "ISIC_0004309.jpg",
+      "mask": "ISIC_0004309_segmentation.png"
+    },
+    {
+      "image": "ISIC_0004346.jpg",
+      "mask": "ISIC_0004346_segmentation.png"
+    },
+    {
+      "image": "ISIC_0004715.jpg",
+      "mask": "ISIC_0004715_segmentation.png"
+    },
+    {
+      "image": "ISIC_0004985.jpg",
+      "mask": "ISIC_0004985_segmentation.png"
+    },
+    {
+      "image": "ISIC_0005000.jpg",
+      "mask": "ISIC_0005000_segmentation.png"
+    },
+    {
+      "image": "ISIC_0005187.jpg",
+      "mask": "ISIC_0005187_segmentation.png"
+    },
+    {
+      "image": "ISIC_0005548.jpg",
+      "mask": "ISIC_0005548_segmentation.png"
+    },
+    {
+      "image": "ISIC_0005555.jpg",
+      "mask": "ISIC_0005555_segmentation.png"
+    },
+    {
+      "image": "ISIC_0005620.jpg",
+      "mask": "ISIC_0005620_segmentation.png"
+    },
+    {
+      "image": "ISIC_0005639.jpg",
+      "mask": "ISIC_0005639_segmentation.png"
+    },
+    {
+      "image": "ISIC_0005666.jpg",
+      "mask": "ISIC_0005666_segmentation.png"
+    },
+    {
+      "image": "ISIC_0005787.jpg",
+      "mask": "ISIC_0005787_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006021.jpg",
+      "mask": "ISIC_0006021_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006114.jpg",
+      "mask": "ISIC_0006114_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006193.jpg",
+      "mask": "ISIC_0006193_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006326.jpg",
+      "mask": "ISIC_0006326_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006350.jpg",
+      "mask": "ISIC_0006350_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006612.jpg",
+      "mask": "ISIC_0006612_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006711.jpg",
+      "mask": "ISIC_0006711_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006776.jpg",
+      "mask": "ISIC_0006776_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006795.jpg",
+      "mask": "ISIC_0006795_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006800.jpg",
+      "mask": "ISIC_0006800_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006940.jpg",
+      "mask": "ISIC_0006940_segmentation.png"
+    },
+    {
+      "image": "ISIC_0006982.jpg",
+      "mask": "ISIC_0006982_segmentation.png"
+    },
+    {
+      "image": "ISIC_0007038.jpg",
+      "mask": "ISIC_0007038_segmentation.png"
+    },
+    {
+      "image": "ISIC_0007087.jpg",
+      "mask": "ISIC_0007087_segmentation.png"
+    },
+    {
+      "image": "ISIC_0007322.jpg",
+      "mask": "ISIC_0007322_segmentation.png"
+    },
+    {
+      "image": "ISIC_0007475.jpg",
+      "mask": "ISIC_0007475_segmentation.png"
+    },
+    {
+      "image": "ISIC_0007557.jpg",
+      "mask": "ISIC_0007557_segmentation.png"
+    },
+    {
+      "image": "ISIC_0007693.jpg",
+      "mask": "ISIC_0007693_segmentation.png"
+    },
+    {
+      "image": "ISIC_0007760.jpg",
+      "mask": "ISIC_0007760_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008029.jpg",
+      "mask": "ISIC_0008029_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008116.jpg",
+      "mask": "ISIC_0008116_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008145.jpg",
+      "mask": "ISIC_0008145_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008207.jpg",
+      "mask": "ISIC_0008207_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008236.jpg",
+      "mask": "ISIC_0008236_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008256.jpg",
+      "mask": "ISIC_0008256_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008280.jpg",
+      "mask": "ISIC_0008280_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008294.jpg",
+      "mask": "ISIC_0008294_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008347.jpg",
+      "mask": "ISIC_0008347_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008396.jpg",
+      "mask": "ISIC_0008396_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008403.jpg",
+      "mask": "ISIC_0008403_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008406.jpg",
+      "mask": "ISIC_0008406_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008507.jpg",
+      "mask": "ISIC_0008507_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008528.jpg",
+      "mask": "ISIC_0008528_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008541.jpg",
+      "mask": "ISIC_0008541_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008552.jpg",
+      "mask": "ISIC_0008552_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008600.jpg",
+      "mask": "ISIC_0008600_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008626.jpg",
+      "mask": "ISIC_0008626_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008659.jpg",
+      "mask": "ISIC_0008659_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008785.jpg",
+      "mask": "ISIC_0008785_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008807.jpg",
+      "mask": "ISIC_0008807_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008879.jpg",
+      "mask": "ISIC_0008879_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008992.jpg",
+      "mask": "ISIC_0008992_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008993.jpg",
+      "mask": "ISIC_0008993_segmentation.png"
+    },
+    {
+      "image": "ISIC_0008998.jpg",
+      "mask": "ISIC_0008998_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009035.jpg",
+      "mask": "ISIC_0009035_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009078.jpg",
+      "mask": "ISIC_0009078_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009083.jpg",
+      "mask": "ISIC_0009083_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009160.jpg",
+      "mask": "ISIC_0009160_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009165.jpg",
+      "mask": "ISIC_0009165_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009188.jpg",
+      "mask": "ISIC_0009188_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009252.jpg",
+      "mask": "ISIC_0009252_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009297.jpg",
+      "mask": "ISIC_0009297_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009298.jpg",
+      "mask": "ISIC_0009298_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009344.jpg",
+      "mask": "ISIC_0009344_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009430.jpg",
+      "mask": "ISIC_0009430_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009504.jpg",
+      "mask": "ISIC_0009504_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009533.jpg",
+      "mask": "ISIC_0009533_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009564.jpg",
+      "mask": "ISIC_0009564_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009583.jpg",
+      "mask": "ISIC_0009583_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009599.jpg",
+      "mask": "ISIC_0009599_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009758.jpg",
+      "mask": "ISIC_0009758_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009860.jpg",
+      "mask": "ISIC_0009860_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009868.jpg",
+      "mask": "ISIC_0009868_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009869.jpg",
+      "mask": "ISIC_0009869_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009870.jpg",
+      "mask": "ISIC_0009870_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009871.jpg",
+      "mask": "ISIC_0009871_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009872.jpg",
+      "mask": "ISIC_0009872_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009873.jpg",
+      "mask": "ISIC_0009873_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009874.jpg",
+      "mask": "ISIC_0009874_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009875.jpg",
+      "mask": "ISIC_0009875_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009877.jpg",
+      "mask": "ISIC_0009877_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009879.jpg",
+      "mask": "ISIC_0009879_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009880.jpg",
+      "mask": "ISIC_0009880_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009881.jpg",
+      "mask": "ISIC_0009881_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009882.jpg",
+      "mask": "ISIC_0009882_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009883.jpg",
+      "mask": "ISIC_0009883_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009884.jpg",
+      "mask": "ISIC_0009884_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009885.jpg",
+      "mask": "ISIC_0009885_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009888.jpg",
+      "mask": "ISIC_0009888_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009889.jpg",
+      "mask": "ISIC_0009889_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009891.jpg",
+      "mask": "ISIC_0009891_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009895.jpg",
+      "mask": "ISIC_0009895_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009896.jpg",
+      "mask": "ISIC_0009896_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009897.jpg",
+      "mask": "ISIC_0009897_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009898.jpg",
+      "mask": "ISIC_0009898_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009899.jpg",
+      "mask": "ISIC_0009899_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009901.jpg",
+      "mask": "ISIC_0009901_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009902.jpg",
+      "mask": "ISIC_0009902_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009905.jpg",
+      "mask": "ISIC_0009905_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009906.jpg",
+      "mask": "ISIC_0009906_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009909.jpg",
+      "mask": "ISIC_0009909_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009910.jpg",
+      "mask": "ISIC_0009910_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009911.jpg",
+      "mask": "ISIC_0009911_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009912.jpg",
+      "mask": "ISIC_0009912_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009914.jpg",
+      "mask": "ISIC_0009914_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009915.jpg",
+      "mask": "ISIC_0009915_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009917.jpg",
+      "mask": "ISIC_0009917_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009918.jpg",
+      "mask": "ISIC_0009918_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009919.jpg",
+      "mask": "ISIC_0009919_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009920.jpg",
+      "mask": "ISIC_0009920_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009921.jpg",
+      "mask": "ISIC_0009921_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009923.jpg",
+      "mask": "ISIC_0009923_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009925.jpg",
+      "mask": "ISIC_0009925_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009929.jpg",
+      "mask": "ISIC_0009929_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009930.jpg",
+      "mask": "ISIC_0009930_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009931.jpg",
+      "mask": "ISIC_0009931_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009932.jpg",
+      "mask": "ISIC_0009932_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009933.jpg",
+      "mask": "ISIC_0009933_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009935.jpg",
+      "mask": "ISIC_0009935_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009936.jpg",
+      "mask": "ISIC_0009936_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009937.jpg",
+      "mask": "ISIC_0009937_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009938.jpg",
+      "mask": "ISIC_0009938_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009939.jpg",
+      "mask": "ISIC_0009939_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009940.jpg",
+      "mask": "ISIC_0009940_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009941.jpg",
+      "mask": "ISIC_0009941_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009942.jpg",
+      "mask": "ISIC_0009942_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009943.jpg",
+      "mask": "ISIC_0009943_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009945.jpg",
+      "mask": "ISIC_0009945_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009946.jpg",
+      "mask": "ISIC_0009946_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009947.jpg",
+      "mask": "ISIC_0009947_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009949.jpg",
+      "mask": "ISIC_0009949_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009950.jpg",
+      "mask": "ISIC_0009950_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009951.jpg",
+      "mask": "ISIC_0009951_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009953.jpg",
+      "mask": "ISIC_0009953_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009954.jpg",
+      "mask": "ISIC_0009954_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009955.jpg",
+      "mask": "ISIC_0009955_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009956.jpg",
+      "mask": "ISIC_0009956_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009958.jpg",
+      "mask": "ISIC_0009958_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009960.jpg",
+      "mask": "ISIC_0009960_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009961.jpg",
+      "mask": "ISIC_0009961_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009962.jpg",
+      "mask": "ISIC_0009962_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009963.jpg",
+      "mask": "ISIC_0009963_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009964.jpg",
+      "mask": "ISIC_0009964_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009965.jpg",
+      "mask": "ISIC_0009965_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009966.jpg",
+      "mask": "ISIC_0009966_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009967.jpg",
+      "mask": "ISIC_0009967_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009968.jpg",
+      "mask": "ISIC_0009968_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009969.jpg",
+      "mask": "ISIC_0009969_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009971.jpg",
+      "mask": "ISIC_0009971_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009972.jpg",
+      "mask": "ISIC_0009972_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009973.jpg",
+      "mask": "ISIC_0009973_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009974.jpg",
+      "mask": "ISIC_0009974_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009975.jpg",
+      "mask": "ISIC_0009975_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009976.jpg",
+      "mask": "ISIC_0009976_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009977.jpg",
+      "mask": "ISIC_0009977_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009979.jpg",
+      "mask": "ISIC_0009979_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009981.jpg",
+      "mask": "ISIC_0009981_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009982.jpg",
+      "mask": "ISIC_0009982_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009987.jpg",
+      "mask": "ISIC_0009987_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009991.jpg",
+      "mask": "ISIC_0009991_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009993.jpg",
+      "mask": "ISIC_0009993_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009994.jpg",
+      "mask": "ISIC_0009994_segmentation.png"
+    },
+    {
+      "image": "ISIC_0009998.jpg",
+      "mask": "ISIC_0009998_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010000.jpg",
+      "mask": "ISIC_0010000_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010002.jpg",
+      "mask": "ISIC_0010002_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010003.jpg",
+      "mask": "ISIC_0010003_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010005.jpg",
+      "mask": "ISIC_0010005_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010006.jpg",
+      "mask": "ISIC_0010006_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010011.jpg",
+      "mask": "ISIC_0010011_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010013.jpg",
+      "mask": "ISIC_0010013_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010014.jpg",
+      "mask": "ISIC_0010014_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010015.jpg",
+      "mask": "ISIC_0010015_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010016.jpg",
+      "mask": "ISIC_0010016_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010017.jpg",
+      "mask": "ISIC_0010017_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010018.jpg",
+      "mask": "ISIC_0010018_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010019.jpg",
+      "mask": "ISIC_0010019_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010020.jpg",
+      "mask": "ISIC_0010020_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010021.jpg",
+      "mask": "ISIC_0010021_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010022.jpg",
+      "mask": "ISIC_0010022_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010024.jpg",
+      "mask": "ISIC_0010024_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010025.jpg",
+      "mask": "ISIC_0010025_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010028.jpg",
+      "mask": "ISIC_0010028_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010029.jpg",
+      "mask": "ISIC_0010029_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010032.jpg",
+      "mask": "ISIC_0010032_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010034.jpg",
+      "mask": "ISIC_0010034_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010036.jpg",
+      "mask": "ISIC_0010036_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010040.jpg",
+      "mask": "ISIC_0010040_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010042.jpg",
+      "mask": "ISIC_0010042_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010043.jpg",
+      "mask": "ISIC_0010043_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010044.jpg",
+      "mask": "ISIC_0010044_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010046.jpg",
+      "mask": "ISIC_0010046_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010047.jpg",
+      "mask": "ISIC_0010047_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010051.jpg",
+      "mask": "ISIC_0010051_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010053.jpg",
+      "mask": "ISIC_0010053_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010054.jpg",
+      "mask": "ISIC_0010054_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010055.jpg",
+      "mask": "ISIC_0010055_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010057.jpg",
+      "mask": "ISIC_0010057_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010058.jpg",
+      "mask": "ISIC_0010058_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010059.jpg",
+      "mask": "ISIC_0010059_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010060.jpg",
+      "mask": "ISIC_0010060_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010061.jpg",
+      "mask": "ISIC_0010061_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010062.jpg",
+      "mask": "ISIC_0010062_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010063.jpg",
+      "mask": "ISIC_0010063_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010064.jpg",
+      "mask": "ISIC_0010064_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010066.jpg",
+      "mask": "ISIC_0010066_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010067.jpg",
+      "mask": "ISIC_0010067_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010069.jpg",
+      "mask": "ISIC_0010069_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010070.jpg",
+      "mask": "ISIC_0010070_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010074.jpg",
+      "mask": "ISIC_0010074_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010075.jpg",
+      "mask": "ISIC_0010075_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010077.jpg",
+      "mask": "ISIC_0010077_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010078.jpg",
+      "mask": "ISIC_0010078_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010080.jpg",
+      "mask": "ISIC_0010080_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010081.jpg",
+      "mask": "ISIC_0010081_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010086.jpg",
+      "mask": "ISIC_0010086_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010087.jpg",
+      "mask": "ISIC_0010087_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010088.jpg",
+      "mask": "ISIC_0010088_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010089.jpg",
+      "mask": "ISIC_0010089_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010090.jpg",
+      "mask": "ISIC_0010090_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010092.jpg",
+      "mask": "ISIC_0010092_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010093.jpg",
+      "mask": "ISIC_0010093_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010094.jpg",
+      "mask": "ISIC_0010094_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010100.jpg",
+      "mask": "ISIC_0010100_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010102.jpg",
+      "mask": "ISIC_0010102_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010104.jpg",
+      "mask": "ISIC_0010104_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010105.jpg",
+      "mask": "ISIC_0010105_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010168.jpg",
+      "mask": "ISIC_0010168_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010170.jpg",
+      "mask": "ISIC_0010170_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010171.jpg",
+      "mask": "ISIC_0010171_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010173.jpg",
+      "mask": "ISIC_0010173_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010174.jpg",
+      "mask": "ISIC_0010174_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010176.jpg",
+      "mask": "ISIC_0010176_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010177.jpg",
+      "mask": "ISIC_0010177_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010178.jpg",
+      "mask": "ISIC_0010178_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010180.jpg",
+      "mask": "ISIC_0010180_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010182.jpg",
+      "mask": "ISIC_0010182_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010184.jpg",
+      "mask": "ISIC_0010184_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010185.jpg",
+      "mask": "ISIC_0010185_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010186.jpg",
+      "mask": "ISIC_0010186_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010187.jpg",
+      "mask": "ISIC_0010187_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010191.jpg",
+      "mask": "ISIC_0010191_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010192.jpg",
+      "mask": "ISIC_0010192_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010193.jpg",
+      "mask": "ISIC_0010193_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010194.jpg",
+      "mask": "ISIC_0010194_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010201.jpg",
+      "mask": "ISIC_0010201_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010202.jpg",
+      "mask": "ISIC_0010202_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010205.jpg",
+      "mask": "ISIC_0010205_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010206.jpg",
+      "mask": "ISIC_0010206_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010207.jpg",
+      "mask": "ISIC_0010207_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010212.jpg",
+      "mask": "ISIC_0010212_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010213.jpg",
+      "mask": "ISIC_0010213_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010215.jpg",
+      "mask": "ISIC_0010215_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010216.jpg",
+      "mask": "ISIC_0010216_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010219.jpg",
+      "mask": "ISIC_0010219_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010220.jpg",
+      "mask": "ISIC_0010220_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010222.jpg",
+      "mask": "ISIC_0010222_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010225.jpg",
+      "mask": "ISIC_0010225_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010227.jpg",
+      "mask": "ISIC_0010227_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010229.jpg",
+      "mask": "ISIC_0010229_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010231.jpg",
+      "mask": "ISIC_0010231_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010233.jpg",
+      "mask": "ISIC_0010233_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010234.jpg",
+      "mask": "ISIC_0010234_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010236.jpg",
+      "mask": "ISIC_0010236_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010237.jpg",
+      "mask": "ISIC_0010237_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010240.jpg",
+      "mask": "ISIC_0010240_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010241.jpg",
+      "mask": "ISIC_0010241_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010244.jpg",
+      "mask": "ISIC_0010244_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010246.jpg",
+      "mask": "ISIC_0010246_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010247.jpg",
+      "mask": "ISIC_0010247_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010248.jpg",
+      "mask": "ISIC_0010248_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010249.jpg",
+      "mask": "ISIC_0010249_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010251.jpg",
+      "mask": "ISIC_0010251_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010254.jpg",
+      "mask": "ISIC_0010254_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010255.jpg",
+      "mask": "ISIC_0010255_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010256.jpg",
+      "mask": "ISIC_0010256_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010257.jpg",
+      "mask": "ISIC_0010257_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010261.jpg",
+      "mask": "ISIC_0010261_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010262.jpg",
+      "mask": "ISIC_0010262_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010264.jpg",
+      "mask": "ISIC_0010264_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010265.jpg",
+      "mask": "ISIC_0010265_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010267.jpg",
+      "mask": "ISIC_0010267_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010317.jpg",
+      "mask": "ISIC_0010317_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010318.jpg",
+      "mask": "ISIC_0010318_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010320.jpg",
+      "mask": "ISIC_0010320_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010326.jpg",
+      "mask": "ISIC_0010326_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010327.jpg",
+      "mask": "ISIC_0010327_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010329.jpg",
+      "mask": "ISIC_0010329_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010330.jpg",
+      "mask": "ISIC_0010330_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010332.jpg",
+      "mask": "ISIC_0010332_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010333.jpg",
+      "mask": "ISIC_0010333_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010334.jpg",
+      "mask": "ISIC_0010334_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010336.jpg",
+      "mask": "ISIC_0010336_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010337.jpg",
+      "mask": "ISIC_0010337_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010339.jpg",
+      "mask": "ISIC_0010339_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010340.jpg",
+      "mask": "ISIC_0010340_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010341.jpg",
+      "mask": "ISIC_0010341_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010342.jpg",
+      "mask": "ISIC_0010342_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010344.jpg",
+      "mask": "ISIC_0010344_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010346.jpg",
+      "mask": "ISIC_0010346_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010348.jpg",
+      "mask": "ISIC_0010348_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010350.jpg",
+      "mask": "ISIC_0010350_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010351.jpg",
+      "mask": "ISIC_0010351_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010356.jpg",
+      "mask": "ISIC_0010356_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010357.jpg",
+      "mask": "ISIC_0010357_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010358.jpg",
+      "mask": "ISIC_0010358_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010360.jpg",
+      "mask": "ISIC_0010360_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010362.jpg",
+      "mask": "ISIC_0010362_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010364.jpg",
+      "mask": "ISIC_0010364_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010365.jpg",
+      "mask": "ISIC_0010365_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010367.jpg",
+      "mask": "ISIC_0010367_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010368.jpg",
+      "mask": "ISIC_0010368_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010370.jpg",
+      "mask": "ISIC_0010370_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010371.jpg",
+      "mask": "ISIC_0010371_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010372.jpg",
+      "mask": "ISIC_0010372_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010374.jpg",
+      "mask": "ISIC_0010374_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010379.jpg",
+      "mask": "ISIC_0010379_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010382.jpg",
+      "mask": "ISIC_0010382_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010435.jpg",
+      "mask": "ISIC_0010435_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010441.jpg",
+      "mask": "ISIC_0010441_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010442.jpg",
+      "mask": "ISIC_0010442_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010443.jpg",
+      "mask": "ISIC_0010443_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010444.jpg",
+      "mask": "ISIC_0010444_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010447.jpg",
+      "mask": "ISIC_0010447_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010448.jpg",
+      "mask": "ISIC_0010448_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010449.jpg",
+      "mask": "ISIC_0010449_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010452.jpg",
+      "mask": "ISIC_0010452_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010455.jpg",
+      "mask": "ISIC_0010455_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010456.jpg",
+      "mask": "ISIC_0010456_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010458.jpg",
+      "mask": "ISIC_0010458_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010460.jpg",
+      "mask": "ISIC_0010460_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010461.jpg",
+      "mask": "ISIC_0010461_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010463.jpg",
+      "mask": "ISIC_0010463_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010465.jpg",
+      "mask": "ISIC_0010465_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010466.jpg",
+      "mask": "ISIC_0010466_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010467.jpg",
+      "mask": "ISIC_0010467_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010468.jpg",
+      "mask": "ISIC_0010468_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010471.jpg",
+      "mask": "ISIC_0010471_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010472.jpg",
+      "mask": "ISIC_0010472_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010473.jpg",
+      "mask": "ISIC_0010473_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010474.jpg",
+      "mask": "ISIC_0010474_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010475.jpg",
+      "mask": "ISIC_0010475_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010476.jpg",
+      "mask": "ISIC_0010476_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010477.jpg",
+      "mask": "ISIC_0010477_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010479.jpg",
+      "mask": "ISIC_0010479_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010480.jpg",
+      "mask": "ISIC_0010480_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010481.jpg",
+      "mask": "ISIC_0010481_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010483.jpg",
+      "mask": "ISIC_0010483_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010487.jpg",
+      "mask": "ISIC_0010487_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010488.jpg",
+      "mask": "ISIC_0010488_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010490.jpg",
+      "mask": "ISIC_0010490_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010492.jpg",
+      "mask": "ISIC_0010492_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010493.jpg",
+      "mask": "ISIC_0010493_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010494.jpg",
+      "mask": "ISIC_0010494_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010497.jpg",
+      "mask": "ISIC_0010497_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010498.jpg",
+      "mask": "ISIC_0010498_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010552.jpg",
+      "mask": "ISIC_0010552_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010553.jpg",
+      "mask": "ISIC_0010553_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010554.jpg",
+      "mask": "ISIC_0010554_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010557.jpg",
+      "mask": "ISIC_0010557_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010558.jpg",
+      "mask": "ISIC_0010558_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010562.jpg",
+      "mask": "ISIC_0010562_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010565.jpg",
+      "mask": "ISIC_0010565_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010566.jpg",
+      "mask": "ISIC_0010566_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010567.jpg",
+      "mask": "ISIC_0010567_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010568.jpg",
+      "mask": "ISIC_0010568_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010569.jpg",
+      "mask": "ISIC_0010569_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010570.jpg",
+      "mask": "ISIC_0010570_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010571.jpg",
+      "mask": "ISIC_0010571_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010573.jpg",
+      "mask": "ISIC_0010573_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010574.jpg",
+      "mask": "ISIC_0010574_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010575.jpg",
+      "mask": "ISIC_0010575_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010581.jpg",
+      "mask": "ISIC_0010581_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010582.jpg",
+      "mask": "ISIC_0010582_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010584.jpg",
+      "mask": "ISIC_0010584_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010585.jpg",
+      "mask": "ISIC_0010585_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010586.jpg",
+      "mask": "ISIC_0010586_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010587.jpg",
+      "mask": "ISIC_0010587_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010588.jpg",
+      "mask": "ISIC_0010588_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010589.jpg",
+      "mask": "ISIC_0010589_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010590.jpg",
+      "mask": "ISIC_0010590_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010591.jpg",
+      "mask": "ISIC_0010591_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010592.jpg",
+      "mask": "ISIC_0010592_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010593.jpg",
+      "mask": "ISIC_0010593_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010595.jpg",
+      "mask": "ISIC_0010595_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010596.jpg",
+      "mask": "ISIC_0010596_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010597.jpg",
+      "mask": "ISIC_0010597_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010598.jpg",
+      "mask": "ISIC_0010598_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010599.jpg",
+      "mask": "ISIC_0010599_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010602.jpg",
+      "mask": "ISIC_0010602_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010603.jpg",
+      "mask": "ISIC_0010603_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010606.jpg",
+      "mask": "ISIC_0010606_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010607.jpg",
+      "mask": "ISIC_0010607_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010844.jpg",
+      "mask": "ISIC_0010844_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010846.jpg",
+      "mask": "ISIC_0010846_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010847.jpg",
+      "mask": "ISIC_0010847_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010848.jpg",
+      "mask": "ISIC_0010848_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010850.jpg",
+      "mask": "ISIC_0010850_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010851.jpg",
+      "mask": "ISIC_0010851_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010852.jpg",
+      "mask": "ISIC_0010852_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010853.jpg",
+      "mask": "ISIC_0010853_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010854.jpg",
+      "mask": "ISIC_0010854_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010856.jpg",
+      "mask": "ISIC_0010856_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010857.jpg",
+      "mask": "ISIC_0010857_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010858.jpg",
+      "mask": "ISIC_0010858_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010860.jpg",
+      "mask": "ISIC_0010860_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010861.jpg",
+      "mask": "ISIC_0010861_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010862.jpg",
+      "mask": "ISIC_0010862_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010863.jpg",
+      "mask": "ISIC_0010863_segmentation.png"
+    },
+    {
+      "image": "ISIC_0010864.jpg",
+      "mask": "ISIC_0010864_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011079.jpg",
+      "mask": "ISIC_0011079_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011082.jpg",
+      "mask": "ISIC_0011082_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011083.jpg",
+      "mask": "ISIC_0011083_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011085.jpg",
+      "mask": "ISIC_0011085_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011088.jpg",
+      "mask": "ISIC_0011088_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011089.jpg",
+      "mask": "ISIC_0011089_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011090.jpg",
+      "mask": "ISIC_0011090_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011095.jpg",
+      "mask": "ISIC_0011095_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011097.jpg",
+      "mask": "ISIC_0011097_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011098.jpg",
+      "mask": "ISIC_0011098_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011099.jpg",
+      "mask": "ISIC_0011099_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011101.jpg",
+      "mask": "ISIC_0011101_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011102.jpg",
+      "mask": "ISIC_0011102_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011107.jpg",
+      "mask": "ISIC_0011107_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011110.jpg",
+      "mask": "ISIC_0011110_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011112.jpg",
+      "mask": "ISIC_0011112_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011114.jpg",
+      "mask": "ISIC_0011114_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011115.jpg",
+      "mask": "ISIC_0011115_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011117.jpg",
+      "mask": "ISIC_0011117_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011118.jpg",
+      "mask": "ISIC_0011118_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011119.jpg",
+      "mask": "ISIC_0011119_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011121.jpg",
+      "mask": "ISIC_0011121_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011123.jpg",
+      "mask": "ISIC_0011123_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011124.jpg",
+      "mask": "ISIC_0011124_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011126.jpg",
+      "mask": "ISIC_0011126_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011127.jpg",
+      "mask": "ISIC_0011127_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011130.jpg",
+      "mask": "ISIC_0011130_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011131.jpg",
+      "mask": "ISIC_0011131_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011132.jpg",
+      "mask": "ISIC_0011132_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011135.jpg",
+      "mask": "ISIC_0011135_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011136.jpg",
+      "mask": "ISIC_0011136_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011137.jpg",
+      "mask": "ISIC_0011137_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011140.jpg",
+      "mask": "ISIC_0011140_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011143.jpg",
+      "mask": "ISIC_0011143_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011144.jpg",
+      "mask": "ISIC_0011144_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011145.jpg",
+      "mask": "ISIC_0011145_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011146.jpg",
+      "mask": "ISIC_0011146_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011155.jpg",
+      "mask": "ISIC_0011155_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011157.jpg",
+      "mask": "ISIC_0011157_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011158.jpg",
+      "mask": "ISIC_0011158_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011159.jpg",
+      "mask": "ISIC_0011159_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011161.jpg",
+      "mask": "ISIC_0011161_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011162.jpg",
+      "mask": "ISIC_0011162_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011163.jpg",
+      "mask": "ISIC_0011163_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011164.jpg",
+      "mask": "ISIC_0011164_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011165.jpg",
+      "mask": "ISIC_0011165_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011166.jpg",
+      "mask": "ISIC_0011166_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011167.jpg",
+      "mask": "ISIC_0011167_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011168.jpg",
+      "mask": "ISIC_0011168_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011169.jpg",
+      "mask": "ISIC_0011169_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011170.jpg",
+      "mask": "ISIC_0011170_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011171.jpg",
+      "mask": "ISIC_0011171_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011173.jpg",
+      "mask": "ISIC_0011173_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011176.jpg",
+      "mask": "ISIC_0011176_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011177.jpg",
+      "mask": "ISIC_0011177_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011199.jpg",
+      "mask": "ISIC_0011199_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011203.jpg",
+      "mask": "ISIC_0011203_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011204.jpg",
+      "mask": "ISIC_0011204_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011205.jpg",
+      "mask": "ISIC_0011205_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011207.jpg",
+      "mask": "ISIC_0011207_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011208.jpg",
+      "mask": "ISIC_0011208_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011210.jpg",
+      "mask": "ISIC_0011210_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011211.jpg",
+      "mask": "ISIC_0011211_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011212.jpg",
+      "mask": "ISIC_0011212_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011213.jpg",
+      "mask": "ISIC_0011213_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011214.jpg",
+      "mask": "ISIC_0011214_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011215.jpg",
+      "mask": "ISIC_0011215_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011217.jpg",
+      "mask": "ISIC_0011217_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011218.jpg",
+      "mask": "ISIC_0011218_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011219.jpg",
+      "mask": "ISIC_0011219_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011220.jpg",
+      "mask": "ISIC_0011220_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011223.jpg",
+      "mask": "ISIC_0011223_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011224.jpg",
+      "mask": "ISIC_0011224_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011225.jpg",
+      "mask": "ISIC_0011225_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011227.jpg",
+      "mask": "ISIC_0011227_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011229.jpg",
+      "mask": "ISIC_0011229_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011230.jpg",
+      "mask": "ISIC_0011230_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011292.jpg",
+      "mask": "ISIC_0011292_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011294.jpg",
+      "mask": "ISIC_0011294_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011296.jpg",
+      "mask": "ISIC_0011296_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011297.jpg",
+      "mask": "ISIC_0011297_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011298.jpg",
+      "mask": "ISIC_0011298_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011300.jpg",
+      "mask": "ISIC_0011300_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011303.jpg",
+      "mask": "ISIC_0011303_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011304.jpg",
+      "mask": "ISIC_0011304_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011305.jpg",
+      "mask": "ISIC_0011305_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011306.jpg",
+      "mask": "ISIC_0011306_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011310.jpg",
+      "mask": "ISIC_0011310_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011315.jpg",
+      "mask": "ISIC_0011315_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011317.jpg",
+      "mask": "ISIC_0011317_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011321.jpg",
+      "mask": "ISIC_0011321_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011322.jpg",
+      "mask": "ISIC_0011322_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011324.jpg",
+      "mask": "ISIC_0011324_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011326.jpg",
+      "mask": "ISIC_0011326_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011327.jpg",
+      "mask": "ISIC_0011327_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011328.jpg",
+      "mask": "ISIC_0011328_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011330.jpg",
+      "mask": "ISIC_0011330_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011333.jpg",
+      "mask": "ISIC_0011333_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011336.jpg",
+      "mask": "ISIC_0011336_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011338.jpg",
+      "mask": "ISIC_0011338_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011339.jpg",
+      "mask": "ISIC_0011339_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011343.jpg",
+      "mask": "ISIC_0011343_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011344.jpg",
+      "mask": "ISIC_0011344_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011345.jpg",
+      "mask": "ISIC_0011345_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011347.jpg",
+      "mask": "ISIC_0011347_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011348.jpg",
+      "mask": "ISIC_0011348_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011349.jpg",
+      "mask": "ISIC_0011349_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011352.jpg",
+      "mask": "ISIC_0011352_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011353.jpg",
+      "mask": "ISIC_0011353_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011358.jpg",
+      "mask": "ISIC_0011358_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011359.jpg",
+      "mask": "ISIC_0011359_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011361.jpg",
+      "mask": "ISIC_0011361_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011362.jpg",
+      "mask": "ISIC_0011362_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011363.jpg",
+      "mask": "ISIC_0011363_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011366.jpg",
+      "mask": "ISIC_0011366_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011367.jpg",
+      "mask": "ISIC_0011367_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011372.jpg",
+      "mask": "ISIC_0011372_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011382.jpg",
+      "mask": "ISIC_0011382_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011384.jpg",
+      "mask": "ISIC_0011384_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011386.jpg",
+      "mask": "ISIC_0011386_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011387.jpg",
+      "mask": "ISIC_0011387_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011393.jpg",
+      "mask": "ISIC_0011393_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011397.jpg",
+      "mask": "ISIC_0011397_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011398.jpg",
+      "mask": "ISIC_0011398_segmentation.png"
+    },
+    {
+      "image": "ISIC_0011402.jpg",
+      "mask": "ISIC_0011402_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012089.jpg",
+      "mask": "ISIC_0012089_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012090.jpg",
+      "mask": "ISIC_0012090_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012094.jpg",
+      "mask": "ISIC_0012094_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012097.jpg",
+      "mask": "ISIC_0012097_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012102.jpg",
+      "mask": "ISIC_0012102_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012103.jpg",
+      "mask": "ISIC_0012103_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012105.jpg",
+      "mask": "ISIC_0012105_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012107.jpg",
+      "mask": "ISIC_0012107_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012108.jpg",
+      "mask": "ISIC_0012108_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012116.jpg",
+      "mask": "ISIC_0012116_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012117.jpg",
+      "mask": "ISIC_0012117_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012118.jpg",
+      "mask": "ISIC_0012118_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012135.jpg",
+      "mask": "ISIC_0012135_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012137.jpg",
+      "mask": "ISIC_0012137_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012141.jpg",
+      "mask": "ISIC_0012141_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012148.jpg",
+      "mask": "ISIC_0012148_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012150.jpg",
+      "mask": "ISIC_0012150_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012155.jpg",
+      "mask": "ISIC_0012155_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012156.jpg",
+      "mask": "ISIC_0012156_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012164.jpg",
+      "mask": "ISIC_0012164_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012167.jpg",
+      "mask": "ISIC_0012167_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012170.jpg",
+      "mask": "ISIC_0012170_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012172.jpg",
+      "mask": "ISIC_0012172_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012173.jpg",
+      "mask": "ISIC_0012173_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012175.jpg",
+      "mask": "ISIC_0012175_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012177.jpg",
+      "mask": "ISIC_0012177_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012179.jpg",
+      "mask": "ISIC_0012179_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012182.jpg",
+      "mask": "ISIC_0012182_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012183.jpg",
+      "mask": "ISIC_0012183_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012187.jpg",
+      "mask": "ISIC_0012187_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012203.jpg",
+      "mask": "ISIC_0012203_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012205.jpg",
+      "mask": "ISIC_0012205_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012208.jpg",
+      "mask": "ISIC_0012208_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012209.jpg",
+      "mask": "ISIC_0012209_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012211.jpg",
+      "mask": "ISIC_0012211_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012212.jpg",
+      "mask": "ISIC_0012212_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012213.jpg",
+      "mask": "ISIC_0012213_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012214.jpg",
+      "mask": "ISIC_0012214_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012217.jpg",
+      "mask": "ISIC_0012217_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012224.jpg",
+      "mask": "ISIC_0012224_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012227.jpg",
+      "mask": "ISIC_0012227_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012228.jpg",
+      "mask": "ISIC_0012228_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012230.jpg",
+      "mask": "ISIC_0012230_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012232.jpg",
+      "mask": "ISIC_0012232_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012233.jpg",
+      "mask": "ISIC_0012233_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012235.jpg",
+      "mask": "ISIC_0012235_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012237.jpg",
+      "mask": "ISIC_0012237_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012238.jpg",
+      "mask": "ISIC_0012238_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012245.jpg",
+      "mask": "ISIC_0012245_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012246.jpg",
+      "mask": "ISIC_0012246_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012250.jpg",
+      "mask": "ISIC_0012250_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012253.jpg",
+      "mask": "ISIC_0012253_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012257.jpg",
+      "mask": "ISIC_0012257_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012259.jpg",
+      "mask": "ISIC_0012259_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012260.jpg",
+      "mask": "ISIC_0012260_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012261.jpg",
+      "mask": "ISIC_0012261_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012263.jpg",
+      "mask": "ISIC_0012263_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012268.jpg",
+      "mask": "ISIC_0012268_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012271.jpg",
+      "mask": "ISIC_0012271_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012274.jpg",
+      "mask": "ISIC_0012274_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012278.jpg",
+      "mask": "ISIC_0012278_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012281.jpg",
+      "mask": "ISIC_0012281_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012282.jpg",
+      "mask": "ISIC_0012282_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012284.jpg",
+      "mask": "ISIC_0012284_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012285.jpg",
+      "mask": "ISIC_0012285_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012290.jpg",
+      "mask": "ISIC_0012290_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012291.jpg",
+      "mask": "ISIC_0012291_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012294.jpg",
+      "mask": "ISIC_0012294_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012298.jpg",
+      "mask": "ISIC_0012298_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012299.jpg",
+      "mask": "ISIC_0012299_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012303.jpg",
+      "mask": "ISIC_0012303_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012309.jpg",
+      "mask": "ISIC_0012309_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012311.jpg",
+      "mask": "ISIC_0012311_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012318.jpg",
+      "mask": "ISIC_0012318_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012320.jpg",
+      "mask": "ISIC_0012320_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012322.jpg",
+      "mask": "ISIC_0012322_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012324.jpg",
+      "mask": "ISIC_0012324_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012325.jpg",
+      "mask": "ISIC_0012325_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012329.jpg",
+      "mask": "ISIC_0012329_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012332.jpg",
+      "mask": "ISIC_0012332_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012333.jpg",
+      "mask": "ISIC_0012333_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012334.jpg",
+      "mask": "ISIC_0012334_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012338.jpg",
+      "mask": "ISIC_0012338_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012339.jpg",
+      "mask": "ISIC_0012339_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012342.jpg",
+      "mask": "ISIC_0012342_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012348.jpg",
+      "mask": "ISIC_0012348_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012351.jpg",
+      "mask": "ISIC_0012351_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012359.jpg",
+      "mask": "ISIC_0012359_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012360.jpg",
+      "mask": "ISIC_0012360_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012363.jpg",
+      "mask": "ISIC_0012363_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012374.jpg",
+      "mask": "ISIC_0012374_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012376.jpg",
+      "mask": "ISIC_0012376_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012377.jpg",
+      "mask": "ISIC_0012377_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012378.jpg",
+      "mask": "ISIC_0012378_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012379.jpg",
+      "mask": "ISIC_0012379_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012381.jpg",
+      "mask": "ISIC_0012381_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012382.jpg",
+      "mask": "ISIC_0012382_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012384.jpg",
+      "mask": "ISIC_0012384_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012386.jpg",
+      "mask": "ISIC_0012386_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012390.jpg",
+      "mask": "ISIC_0012390_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012391.jpg",
+      "mask": "ISIC_0012391_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012397.jpg",
+      "mask": "ISIC_0012397_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012406.jpg",
+      "mask": "ISIC_0012406_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012413.jpg",
+      "mask": "ISIC_0012413_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012415.jpg",
+      "mask": "ISIC_0012415_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012416.jpg",
+      "mask": "ISIC_0012416_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012433.jpg",
+      "mask": "ISIC_0012433_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012435.jpg",
+      "mask": "ISIC_0012435_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012442.jpg",
+      "mask": "ISIC_0012442_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012445.jpg",
+      "mask": "ISIC_0012445_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012450.jpg",
+      "mask": "ISIC_0012450_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012452.jpg",
+      "mask": "ISIC_0012452_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012453.jpg",
+      "mask": "ISIC_0012453_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012455.jpg",
+      "mask": "ISIC_0012455_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012459.jpg",
+      "mask": "ISIC_0012459_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012460.jpg",
+      "mask": "ISIC_0012460_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012464.jpg",
+      "mask": "ISIC_0012464_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012469.jpg",
+      "mask": "ISIC_0012469_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012473.jpg",
+      "mask": "ISIC_0012473_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012475.jpg",
+      "mask": "ISIC_0012475_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012478.jpg",
+      "mask": "ISIC_0012478_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012481.jpg",
+      "mask": "ISIC_0012481_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012487.jpg",
+      "mask": "ISIC_0012487_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012489.jpg",
+      "mask": "ISIC_0012489_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012494.jpg",
+      "mask": "ISIC_0012494_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012495.jpg",
+      "mask": "ISIC_0012495_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012496.jpg",
+      "mask": "ISIC_0012496_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012501.jpg",
+      "mask": "ISIC_0012501_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012503.jpg",
+      "mask": "ISIC_0012503_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012506.jpg",
+      "mask": "ISIC_0012506_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012508.jpg",
+      "mask": "ISIC_0012508_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012511.jpg",
+      "mask": "ISIC_0012511_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012512.jpg",
+      "mask": "ISIC_0012512_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012516.jpg",
+      "mask": "ISIC_0012516_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012517.jpg",
+      "mask": "ISIC_0012517_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012518.jpg",
+      "mask": "ISIC_0012518_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012520.jpg",
+      "mask": "ISIC_0012520_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012521.jpg",
+      "mask": "ISIC_0012521_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012523.jpg",
+      "mask": "ISIC_0012523_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012526.jpg",
+      "mask": "ISIC_0012526_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012527.jpg",
+      "mask": "ISIC_0012527_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012529.jpg",
+      "mask": "ISIC_0012529_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012539.jpg",
+      "mask": "ISIC_0012539_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012543.jpg",
+      "mask": "ISIC_0012543_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012544.jpg",
+      "mask": "ISIC_0012544_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012549.jpg",
+      "mask": "ISIC_0012549_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012550.jpg",
+      "mask": "ISIC_0012550_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012653.jpg",
+      "mask": "ISIC_0012653_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012655.jpg",
+      "mask": "ISIC_0012655_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012657.jpg",
+      "mask": "ISIC_0012657_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012658.jpg",
+      "mask": "ISIC_0012658_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012659.jpg",
+      "mask": "ISIC_0012659_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012661.jpg",
+      "mask": "ISIC_0012661_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012662.jpg",
+      "mask": "ISIC_0012662_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012663.jpg",
+      "mask": "ISIC_0012663_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012664.jpg",
+      "mask": "ISIC_0012664_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012665.jpg",
+      "mask": "ISIC_0012665_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012666.jpg",
+      "mask": "ISIC_0012666_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012669.jpg",
+      "mask": "ISIC_0012669_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012670.jpg",
+      "mask": "ISIC_0012670_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012671.jpg",
+      "mask": "ISIC_0012671_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012672.jpg",
+      "mask": "ISIC_0012672_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012673.jpg",
+      "mask": "ISIC_0012673_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012674.jpg",
+      "mask": "ISIC_0012674_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012675.jpg",
+      "mask": "ISIC_0012675_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012676.jpg",
+      "mask": "ISIC_0012676_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012677.jpg",
+      "mask": "ISIC_0012677_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012678.jpg",
+      "mask": "ISIC_0012678_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012679.jpg",
+      "mask": "ISIC_0012679_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012680.jpg",
+      "mask": "ISIC_0012680_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012681.jpg",
+      "mask": "ISIC_0012681_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012682.jpg",
+      "mask": "ISIC_0012682_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012683.jpg",
+      "mask": "ISIC_0012683_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012685.jpg",
+      "mask": "ISIC_0012685_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012690.jpg",
+      "mask": "ISIC_0012690_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012692.jpg",
+      "mask": "ISIC_0012692_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012693.jpg",
+      "mask": "ISIC_0012693_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012696.jpg",
+      "mask": "ISIC_0012696_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012697.jpg",
+      "mask": "ISIC_0012697_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012699.jpg",
+      "mask": "ISIC_0012699_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012700.jpg",
+      "mask": "ISIC_0012700_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012701.jpg",
+      "mask": "ISIC_0012701_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012702.jpg",
+      "mask": "ISIC_0012702_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012704.jpg",
+      "mask": "ISIC_0012704_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012706.jpg",
+      "mask": "ISIC_0012706_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012709.jpg",
+      "mask": "ISIC_0012709_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012710.jpg",
+      "mask": "ISIC_0012710_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012711.jpg",
+      "mask": "ISIC_0012711_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012713.jpg",
+      "mask": "ISIC_0012713_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012715.jpg",
+      "mask": "ISIC_0012715_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012719.jpg",
+      "mask": "ISIC_0012719_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012721.jpg",
+      "mask": "ISIC_0012721_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012725.jpg",
+      "mask": "ISIC_0012725_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012726.jpg",
+      "mask": "ISIC_0012726_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012735.jpg",
+      "mask": "ISIC_0012735_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012737.jpg",
+      "mask": "ISIC_0012737_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012739.jpg",
+      "mask": "ISIC_0012739_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012740.jpg",
+      "mask": "ISIC_0012740_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012741.jpg",
+      "mask": "ISIC_0012741_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012742.jpg",
+      "mask": "ISIC_0012742_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012744.jpg",
+      "mask": "ISIC_0012744_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012749.jpg",
+      "mask": "ISIC_0012749_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012756.jpg",
+      "mask": "ISIC_0012756_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012768.jpg",
+      "mask": "ISIC_0012768_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012770.jpg",
+      "mask": "ISIC_0012770_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012772.jpg",
+      "mask": "ISIC_0012772_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012773.jpg",
+      "mask": "ISIC_0012773_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012777.jpg",
+      "mask": "ISIC_0012777_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012785.jpg",
+      "mask": "ISIC_0012785_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012787.jpg",
+      "mask": "ISIC_0012787_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012788.jpg",
+      "mask": "ISIC_0012788_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012789.jpg",
+      "mask": "ISIC_0012789_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012790.jpg",
+      "mask": "ISIC_0012790_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012792.jpg",
+      "mask": "ISIC_0012792_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012793.jpg",
+      "mask": "ISIC_0012793_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012800.jpg",
+      "mask": "ISIC_0012800_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012804.jpg",
+      "mask": "ISIC_0012804_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012806.jpg",
+      "mask": "ISIC_0012806_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012810.jpg",
+      "mask": "ISIC_0012810_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012811.jpg",
+      "mask": "ISIC_0012811_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012813.jpg",
+      "mask": "ISIC_0012813_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012814.jpg",
+      "mask": "ISIC_0012814_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012823.jpg",
+      "mask": "ISIC_0012823_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012826.jpg",
+      "mask": "ISIC_0012826_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012827.jpg",
+      "mask": "ISIC_0012827_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012828.jpg",
+      "mask": "ISIC_0012828_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012833.jpg",
+      "mask": "ISIC_0012833_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012835.jpg",
+      "mask": "ISIC_0012835_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012840.jpg",
+      "mask": "ISIC_0012840_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012844.jpg",
+      "mask": "ISIC_0012844_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012845.jpg",
+      "mask": "ISIC_0012845_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012851.jpg",
+      "mask": "ISIC_0012851_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012854.jpg",
+      "mask": "ISIC_0012854_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012855.jpg",
+      "mask": "ISIC_0012855_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012856.jpg",
+      "mask": "ISIC_0012856_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012865.jpg",
+      "mask": "ISIC_0012865_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012871.jpg",
+      "mask": "ISIC_0012871_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012873.jpg",
+      "mask": "ISIC_0012873_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012877.jpg",
+      "mask": "ISIC_0012877_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012878.jpg",
+      "mask": "ISIC_0012878_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012879.jpg",
+      "mask": "ISIC_0012879_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012880.jpg",
+      "mask": "ISIC_0012880_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012883.jpg",
+      "mask": "ISIC_0012883_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012884.jpg",
+      "mask": "ISIC_0012884_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012887.jpg",
+      "mask": "ISIC_0012887_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012888.jpg",
+      "mask": "ISIC_0012888_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012889.jpg",
+      "mask": "ISIC_0012889_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012891.jpg",
+      "mask": "ISIC_0012891_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012897.jpg",
+      "mask": "ISIC_0012897_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012898.jpg",
+      "mask": "ISIC_0012898_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012901.jpg",
+      "mask": "ISIC_0012901_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012902.jpg",
+      "mask": "ISIC_0012902_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012905.jpg",
+      "mask": "ISIC_0012905_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012907.jpg",
+      "mask": "ISIC_0012907_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012911.jpg",
+      "mask": "ISIC_0012911_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012930.jpg",
+      "mask": "ISIC_0012930_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012932.jpg",
+      "mask": "ISIC_0012932_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012939.jpg",
+      "mask": "ISIC_0012939_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012940.jpg",
+      "mask": "ISIC_0012940_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012944.jpg",
+      "mask": "ISIC_0012944_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012945.jpg",
+      "mask": "ISIC_0012945_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012949.jpg",
+      "mask": "ISIC_0012949_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012950.jpg",
+      "mask": "ISIC_0012950_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012952.jpg",
+      "mask": "ISIC_0012952_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012957.jpg",
+      "mask": "ISIC_0012957_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012961.jpg",
+      "mask": "ISIC_0012961_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012962.jpg",
+      "mask": "ISIC_0012962_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012966.jpg",
+      "mask": "ISIC_0012966_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012969.jpg",
+      "mask": "ISIC_0012969_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012970.jpg",
+      "mask": "ISIC_0012970_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012976.jpg",
+      "mask": "ISIC_0012976_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012981.jpg",
+      "mask": "ISIC_0012981_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012982.jpg",
+      "mask": "ISIC_0012982_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012986.jpg",
+      "mask": "ISIC_0012986_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012987.jpg",
+      "mask": "ISIC_0012987_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012988.jpg",
+      "mask": "ISIC_0012988_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012990.jpg",
+      "mask": "ISIC_0012990_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012998.jpg",
+      "mask": "ISIC_0012998_segmentation.png"
+    },
+    {
+      "image": "ISIC_0012999.jpg",
+      "mask": "ISIC_0012999_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013000.jpg",
+      "mask": "ISIC_0013000_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013001.jpg",
+      "mask": "ISIC_0013001_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013007.jpg",
+      "mask": "ISIC_0013007_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013012.jpg",
+      "mask": "ISIC_0013012_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013014.jpg",
+      "mask": "ISIC_0013014_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013015.jpg",
+      "mask": "ISIC_0013015_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013023.jpg",
+      "mask": "ISIC_0013023_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013024.jpg",
+      "mask": "ISIC_0013024_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013025.jpg",
+      "mask": "ISIC_0013025_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013026.jpg",
+      "mask": "ISIC_0013026_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013027.jpg",
+      "mask": "ISIC_0013027_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013031.jpg",
+      "mask": "ISIC_0013031_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013032.jpg",
+      "mask": "ISIC_0013032_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013033.jpg",
+      "mask": "ISIC_0013033_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013034.jpg",
+      "mask": "ISIC_0013034_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013037.jpg",
+      "mask": "ISIC_0013037_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013039.jpg",
+      "mask": "ISIC_0013039_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013040.jpg",
+      "mask": "ISIC_0013040_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013044.jpg",
+      "mask": "ISIC_0013044_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013047.jpg",
+      "mask": "ISIC_0013047_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013048.jpg",
+      "mask": "ISIC_0013048_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013052.jpg",
+      "mask": "ISIC_0013052_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013053.jpg",
+      "mask": "ISIC_0013053_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013054.jpg",
+      "mask": "ISIC_0013054_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013055.jpg",
+      "mask": "ISIC_0013055_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013056.jpg",
+      "mask": "ISIC_0013056_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013059.jpg",
+      "mask": "ISIC_0013059_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013063.jpg",
+      "mask": "ISIC_0013063_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013065.jpg",
+      "mask": "ISIC_0013065_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013071.jpg",
+      "mask": "ISIC_0013071_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013075.jpg",
+      "mask": "ISIC_0013075_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013079.jpg",
+      "mask": "ISIC_0013079_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013080.jpg",
+      "mask": "ISIC_0013080_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013084.jpg",
+      "mask": "ISIC_0013084_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013086.jpg",
+      "mask": "ISIC_0013086_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013087.jpg",
+      "mask": "ISIC_0013087_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013088.jpg",
+      "mask": "ISIC_0013088_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013089.jpg",
+      "mask": "ISIC_0013089_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013090.jpg",
+      "mask": "ISIC_0013090_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013092.jpg",
+      "mask": "ISIC_0013092_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013094.jpg",
+      "mask": "ISIC_0013094_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013096.jpg",
+      "mask": "ISIC_0013096_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013097.jpg",
+      "mask": "ISIC_0013097_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013106.jpg",
+      "mask": "ISIC_0013106_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013112.jpg",
+      "mask": "ISIC_0013112_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013114.jpg",
+      "mask": "ISIC_0013114_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013118.jpg",
+      "mask": "ISIC_0013118_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013120.jpg",
+      "mask": "ISIC_0013120_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013121.jpg",
+      "mask": "ISIC_0013121_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013124.jpg",
+      "mask": "ISIC_0013124_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013126.jpg",
+      "mask": "ISIC_0013126_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013129.jpg",
+      "mask": "ISIC_0013129_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013134.jpg",
+      "mask": "ISIC_0013134_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013136.jpg",
+      "mask": "ISIC_0013136_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013140.jpg",
+      "mask": "ISIC_0013140_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013141.jpg",
+      "mask": "ISIC_0013141_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013146.jpg",
+      "mask": "ISIC_0013146_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013147.jpg",
+      "mask": "ISIC_0013147_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013150.jpg",
+      "mask": "ISIC_0013150_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013155.jpg",
+      "mask": "ISIC_0013155_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013160.jpg",
+      "mask": "ISIC_0013160_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013163.jpg",
+      "mask": "ISIC_0013163_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013165.jpg",
+      "mask": "ISIC_0013165_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013166.jpg",
+      "mask": "ISIC_0013166_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013167.jpg",
+      "mask": "ISIC_0013167_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013172.jpg",
+      "mask": "ISIC_0013172_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013173.jpg",
+      "mask": "ISIC_0013173_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013174.jpg",
+      "mask": "ISIC_0013174_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013177.jpg",
+      "mask": "ISIC_0013177_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013178.jpg",
+      "mask": "ISIC_0013178_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013181.jpg",
+      "mask": "ISIC_0013181_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013184.jpg",
+      "mask": "ISIC_0013184_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013187.jpg",
+      "mask": "ISIC_0013187_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013189.jpg",
+      "mask": "ISIC_0013189_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013190.jpg",
+      "mask": "ISIC_0013190_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013192.jpg",
+      "mask": "ISIC_0013192_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013193.jpg",
+      "mask": "ISIC_0013193_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013196.jpg",
+      "mask": "ISIC_0013196_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013197.jpg",
+      "mask": "ISIC_0013197_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013198.jpg",
+      "mask": "ISIC_0013198_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013200.jpg",
+      "mask": "ISIC_0013200_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013201.jpg",
+      "mask": "ISIC_0013201_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013204.jpg",
+      "mask": "ISIC_0013204_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013205.jpg",
+      "mask": "ISIC_0013205_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013207.jpg",
+      "mask": "ISIC_0013207_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013208.jpg",
+      "mask": "ISIC_0013208_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013212.jpg",
+      "mask": "ISIC_0013212_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013213.jpg",
+      "mask": "ISIC_0013213_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013217.jpg",
+      "mask": "ISIC_0013217_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013219.jpg",
+      "mask": "ISIC_0013219_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013220.jpg",
+      "mask": "ISIC_0013220_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013222.jpg",
+      "mask": "ISIC_0013222_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013223.jpg",
+      "mask": "ISIC_0013223_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013224.jpg",
+      "mask": "ISIC_0013224_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013227.jpg",
+      "mask": "ISIC_0013227_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013229.jpg",
+      "mask": "ISIC_0013229_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013233.jpg",
+      "mask": "ISIC_0013233_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013235.jpg",
+      "mask": "ISIC_0013235_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013236.jpg",
+      "mask": "ISIC_0013236_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013238.jpg",
+      "mask": "ISIC_0013238_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013243.jpg",
+      "mask": "ISIC_0013243_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013244.jpg",
+      "mask": "ISIC_0013244_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013248.jpg",
+      "mask": "ISIC_0013248_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013249.jpg",
+      "mask": "ISIC_0013249_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013257.jpg",
+      "mask": "ISIC_0013257_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013258.jpg",
+      "mask": "ISIC_0013258_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013268.jpg",
+      "mask": "ISIC_0013268_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013274.jpg",
+      "mask": "ISIC_0013274_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013275.jpg",
+      "mask": "ISIC_0013275_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013287.jpg",
+      "mask": "ISIC_0013287_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013288.jpg",
+      "mask": "ISIC_0013288_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013294.jpg",
+      "mask": "ISIC_0013294_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013302.jpg",
+      "mask": "ISIC_0013302_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013304.jpg",
+      "mask": "ISIC_0013304_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013306.jpg",
+      "mask": "ISIC_0013306_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013310.jpg",
+      "mask": "ISIC_0013310_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013311.jpg",
+      "mask": "ISIC_0013311_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013314.jpg",
+      "mask": "ISIC_0013314_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013315.jpg",
+      "mask": "ISIC_0013315_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013316.jpg",
+      "mask": "ISIC_0013316_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013320.jpg",
+      "mask": "ISIC_0013320_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013326.jpg",
+      "mask": "ISIC_0013326_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013329.jpg",
+      "mask": "ISIC_0013329_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013330.jpg",
+      "mask": "ISIC_0013330_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013333.jpg",
+      "mask": "ISIC_0013333_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013334.jpg",
+      "mask": "ISIC_0013334_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013335.jpg",
+      "mask": "ISIC_0013335_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013340.jpg",
+      "mask": "ISIC_0013340_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013341.jpg",
+      "mask": "ISIC_0013341_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013342.jpg",
+      "mask": "ISIC_0013342_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013346.jpg",
+      "mask": "ISIC_0013346_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013355.jpg",
+      "mask": "ISIC_0013355_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013356.jpg",
+      "mask": "ISIC_0013356_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013359.jpg",
+      "mask": "ISIC_0013359_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013360.jpg",
+      "mask": "ISIC_0013360_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013364.jpg",
+      "mask": "ISIC_0013364_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013365.jpg",
+      "mask": "ISIC_0013365_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013369.jpg",
+      "mask": "ISIC_0013369_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013370.jpg",
+      "mask": "ISIC_0013370_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013371.jpg",
+      "mask": "ISIC_0013371_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013378.jpg",
+      "mask": "ISIC_0013378_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013383.jpg",
+      "mask": "ISIC_0013383_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013385.jpg",
+      "mask": "ISIC_0013385_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013390.jpg",
+      "mask": "ISIC_0013390_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013394.jpg",
+      "mask": "ISIC_0013394_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013395.jpg",
+      "mask": "ISIC_0013395_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013397.jpg",
+      "mask": "ISIC_0013397_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013398.jpg",
+      "mask": "ISIC_0013398_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013400.jpg",
+      "mask": "ISIC_0013400_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013403.jpg",
+      "mask": "ISIC_0013403_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013405.jpg",
+      "mask": "ISIC_0013405_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013409.jpg",
+      "mask": "ISIC_0013409_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013410.jpg",
+      "mask": "ISIC_0013410_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013417.jpg",
+      "mask": "ISIC_0013417_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013423.jpg",
+      "mask": "ISIC_0013423_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013424.jpg",
+      "mask": "ISIC_0013424_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013425.jpg",
+      "mask": "ISIC_0013425_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013427.jpg",
+      "mask": "ISIC_0013427_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013428.jpg",
+      "mask": "ISIC_0013428_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013429.jpg",
+      "mask": "ISIC_0013429_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013430.jpg",
+      "mask": "ISIC_0013430_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013432.jpg",
+      "mask": "ISIC_0013432_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013433.jpg",
+      "mask": "ISIC_0013433_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013434.jpg",
+      "mask": "ISIC_0013434_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013437.jpg",
+      "mask": "ISIC_0013437_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013438.jpg",
+      "mask": "ISIC_0013438_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013443.jpg",
+      "mask": "ISIC_0013443_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013456.jpg",
+      "mask": "ISIC_0013456_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013458.jpg",
+      "mask": "ISIC_0013458_segmentation.png"
+    },
+    {
+      "image": "ISIC_0013461.jpg",
+      "mask": "ISIC_0013461_segmentation.png"
+    }
+  ]
+}
