@@ -52,11 +52,35 @@ def main(config):
 
     print('#----------Preparing dataset----------#')
     train_dataset = NPY_datasets(config.data_path, config, train=True)
+    train_generator = torch.Generator()
+    train_generator.manual_seed(config.seed)
     train_loader = DataLoader(train_dataset,
-                                batch_size=config.batch_size, 
+                                batch_size=config.batch_size,
                                 shuffle=True,
+                                generator=train_generator,
                                 pin_memory=True,
                                 num_workers=config.num_workers)
+    if train_dataset.uses_augmentation_plan:
+        plan_hash = train_dataset.manifest.get('plan_sha256', 'unknown')
+        plan_info = (
+            f"augmentation plan: {config.augmentation_plan_path}, "
+            f"samples: {len(train_dataset)}, epochs: "
+            f"{train_dataset.manifest.get('epochs')}, "
+            f"seed: {train_dataset.manifest.get('seed')}, "
+            f"angle_mode: {train_dataset.manifest.get('rotation_angle_mode')}, "
+            f"angle_range: {train_dataset.manifest.get('rotation_degree')}, "
+            f"sha256: {plan_hash}"
+        )
+        print(plan_info)
+        logger.info(plan_info)
+    elif train_dataset.precomputed:
+        snapshot_hash = train_dataset.manifest.get('content_sha256', 'unknown')
+        snapshot_info = (
+            f"fixed training augmentation: {config.fixed_train_data_path}, "
+            f"samples: {len(train_dataset)}, sha256: {snapshot_hash}"
+        )
+        print(snapshot_info)
+        logger.info(snapshot_info)
     val_dataset = NPY_datasets(config.data_path, config, train=False)
     val_loader = DataLoader(val_dataset,
                                 batch_size=1,
@@ -124,6 +148,10 @@ def main(config):
     for epoch in range(start_epoch, config.epochs + 1):
 
         torch.cuda.empty_cache()
+        train_dataset.set_epoch(epoch)
+        # Epoch-derived shuffling makes fresh and resumed runs use the exact
+        # same sample order without depending on model RNG consumption.
+        train_generator.manual_seed(config.seed + epoch)
 
         step = train_one_epoch(
             train_loader,

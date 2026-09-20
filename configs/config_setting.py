@@ -43,6 +43,18 @@ class setting_config:
     batch_size = 8
     epochs = 300
 
+    # Generate once with scripts/generate_augmentation_plan.py. The plan fixes
+    # augmentation decisions per (epoch, sample), while preserving diversity
+    # across epochs for a paired baseline/hypothesis comparison.
+    augmentation_seed = 42
+    augmentation_plan_path = (
+        './data/augmentation_plans/' + datasets
+        + f'_seed{augmentation_seed}_epochs{epochs}_random_angles_v2/'
+    )
+    # Backward-compatible escape hatch for old one-variant snapshots. Keep this
+    # disabled when augmentation_plan_path is configured.
+    fixed_train_data_path = None
+
     work_dir = 'results/' + network + '_' + datasets + '_' + datetime.now().strftime('%A_%d_%B_%Y_%Hh_%Mm_%Ss') + '/'
 
     print_interval = 20
@@ -50,13 +62,25 @@ class setting_config:
     save_interval = 100
     threshold = 0.5
 
+    horizontal_flip_p = 0.5
+    vertical_flip_p = 0.5
+    rotation_p = 0.5
+    rotation_degree = (0, 360)
+
     train_transformer = transforms.Compose([
         myNormalize(datasets, train=True),
         myToTensor(),
-        myRandomHorizontalFlip(p=0.5),
-        myRandomVerticalFlip(p=0.5),
-        myRandomRotation(p=0.5, degree=[0, 360]),
+        myRandomHorizontalFlip(p=horizontal_flip_p),
+        myRandomVerticalFlip(p=vertical_flip_p),
+        myRandomRotation(p=rotation_p, degree=rotation_degree),
         myResize(input_size_h, input_size_w)
+    ])
+    planned_train_pre_transformer = transforms.Compose([
+        myNormalize(datasets, train=True),
+        myToTensor(),
+    ])
+    planned_train_post_transformer = transforms.Compose([
+        myResize(input_size_h, input_size_w),
     ])
     test_transformer = transforms.Compose([
         myNormalize(datasets, train=False),
