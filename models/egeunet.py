@@ -153,17 +153,129 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
         return x
 
 
+class LiteSelectiveSSM(nn.Module):
+    """A minimal input-selective diagonal state-space sequence operator.
 
-    
-    
+    This keeps one state per feature and deliberately omits the hidden
+    expansion, convolution and output projection used by full Mamba blocks.
+    B, C and delta are generated from every input token, so the recurrence is
+    selective rather than a fixed linear time-invariant filter.
+    """
+
+    def __init__(self, dim):
+        super().__init__()
+        self.norm = nn.LayerNorm(dim)
+        self.selective_projection = nn.Linear(dim, 3 * dim)
+        self.A_log = nn.Parameter(torch.zeros(dim))
+        self.skip = nn.Parameter(torch.ones(dim))
+
+    def forward(self, sequence):
+        """Process a sequence with shape (batch, length, dim)."""
+        projected = self.selective_projection(self.norm(sequence))
+        delta, selective_b, selective_c = projected.chunk(3, dim=-1)
+        delta = F.softplus(delta)
+
+        # A is negative for a stable exponential discretization. Keep the
+        # recurrence in the input dtype so AMP does not unexpectedly promote
+        # all spatial states to float32.
+        a = -torch.exp(self.A_log).to(dtype=sequence.dtype)
+        state = sequence.new_zeros(sequence.shape[0], sequence.shape[2])
+        outputs = []
+        for x_t, delta_t, b_t, c_t in zip(
+                sequence.unbind(dim=1),
+                delta.unbind(dim=1),
+                selective_b.unbind(dim=1),
+                selective_c.unbind(dim=1)):
+            decay = torch.exp(delta_t * a)
+            state = decay * state + delta_t * b_t * x_t
+            outputs.append(c_t * state + self.skip * x_t)
+
+        return torch.stack(outputs, dim=1)
+
+
+class AxialLiteMamba(nn.Module):
+    """Partial bottleneck Mamba-style processing over the H and W axes."""
+
+    def __init__(self, dim, bottleneck_ratio=0.5):
+        super().__init__()
+        hidden_dim = max(1, int(round(dim * bottleneck_ratio)))
+        hidden_dim = min(dim, hidden_dim)
+
+        self.dim = dim
+        self.hidden_dim = hidden_dim
+        self.reduce = nn.Conv2d(dim, hidden_dim, kernel_size=1)
+        # The same selective SSM is shared by horizontal and vertical scans.
+        self.ssm = LiteSelectiveSSM(hidden_dim)
+        self.expand = nn.Conv2d(hidden_dim, dim, kernel_size=1)
+
+    def forward(self, x):
+        residual = x
+        x = self.reduce(x)
+        batch, channels, height, width = x.shape
+
+        horizontal = x.permute(0, 2, 3, 1).reshape(
+            batch * height, width, channels)
+        horizontal = self.ssm(horizontal)
+        horizontal = horizontal.reshape(batch, height, width, channels)
+        horizontal = horizontal.permute(0, 3, 1, 2).contiguous()
+
+        vertical = x.permute(0, 3, 2, 1).reshape(
+            batch * width, height, channels)
+        vertical = self.ssm(vertical)
+        vertical = vertical.reshape(batch, width, height, channels)
+        vertical = vertical.permute(0, 3, 2, 1).contiguous()
+
+        correction = self.expand(horizontal + vertical)
+        return residual + correction
+
+
+class MambaGHPA(Grouped_multi_axis_Hadamard_Product_Attention):
+    """GHPA variant replacing only the H-W learned-prior branch with Mamba."""
+
+    def __init__(self, dim_in, dim_out, x=8, y=8, bottleneck_ratio=0.5):
+        super().__init__(dim_in, dim_out, x=x, y=y)
+
+        # The original H-W branch is removed, while inherited C-H, C-W, local
+        # and final fusion modules remain exactly the same as baseline GHPA.
+        del self.params_xy
+        del self.conv_xy
+        self.hw_mamba = AxialLiteMamba(
+            dim_in // 4, bottleneck_ratio=bottleneck_ratio)
+
+    def forward(self, x):
+        x = self.norm1(x)
+        x1, x2, x3, x4 = torch.chunk(x, 4, dim=1)
+
+        #----------xy / H-W Mamba----------#
+        x1 = self.hw_mamba(x1)
+        #----------zx / C-H (original)----------#
+        x2 = x2.permute(0, 3, 1, 2)
+        params_zx = self.params_zx
+        x2 = x2 * self.conv_zx(F.interpolate(params_zx, size=x2.shape[2:4],mode='bilinear', align_corners=True).squeeze(0)).unsqueeze(0)
+        x2 = x2.permute(0, 2, 3, 1)
+        #----------zy / C-W (original)----------#
+        x3 = x3.permute(0, 2, 1, 3)
+        params_zy = self.params_zy
+        x3 = x3 * self.conv_zy(F.interpolate(params_zy, size=x3.shape[2:4],mode='bilinear', align_corners=True).squeeze(0)).unsqueeze(0)
+        x3 = x3.permute(0, 2, 1, 3)
+        #----------dw / local (original)----------#
+        x4 = self.dw(x4)
+        #----------concat + fusion (original)----------#
+        x = torch.cat([x1,x2,x3,x4],dim=1)
+        x = self.norm2(x)
+        x = self.ldw(x)
+        return x
+
 
 class EGEUNet(nn.Module):
-    
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True, use_mamba_ghpa=False):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.use_mamba_ghpa = use_mamba_ghpa
+        encoder_ghpa = MambaGHPA if use_mamba_ghpa else Grouped_multi_axis_Hadamard_Product_Attention
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -175,13 +287,13 @@ class EGEUNet(nn.Module):
             nn.Conv2d(c_list[1], c_list[2], 3, stride=1, padding=1),
         )
         self.encoder4 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[2], c_list[3]),
+            encoder_ghpa(c_list[2], c_list[3]),
         )
         self.encoder5 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[4]),
+            encoder_ghpa(c_list[3], c_list[4]),
         )
         self.encoder6 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
+            encoder_ghpa(c_list[4], c_list[5]),
         )
 
         if bridge: 
