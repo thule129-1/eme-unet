@@ -51,19 +51,35 @@ def main(config):
 
 
     print('#----------Preparing dataset----------#')
-    train_dataset = NPY_datasets(config.data_path, config, train=True)
+    train_dataset = NPY_datasets(
+        config.data_path, config, split=config.train_split
+    )
     train_loader = DataLoader(train_dataset,
-                                batch_size=config.batch_size, 
+                                batch_size=config.batch_size,
                                 shuffle=True,
                                 pin_memory=True,
                                 num_workers=config.num_workers)
-    val_dataset = NPY_datasets(config.data_path, config, train=False)
+    val_dataset = NPY_datasets(
+        config.data_path, config, split=config.val_split
+    )
     val_loader = DataLoader(val_dataset,
                                 batch_size=1,
                                 shuffle=False,
-                                pin_memory=True, 
+                                pin_memory=True,
                                 num_workers=config.num_workers,
-                                drop_last=True)
+                                drop_last=False)
+    test_dataset = NPY_datasets(
+        config.data_path,
+        config,
+        split=config.test_split,
+        return_id=True,
+    )
+    test_loader = DataLoader(test_dataset,
+                                batch_size=1,
+                                shuffle=False,
+                                pin_memory=True,
+                                num_workers=config.num_workers,
+                                drop_last=False)
 
 
 
@@ -168,11 +184,14 @@ def main(config):
         best_weight = torch.load(config.work_dir + 'checkpoints/best.pth', map_location=torch.device('cpu'))
         model.load_state_dict(best_weight)
         loss = test_one_epoch(
-                val_loader,
+                test_loader,
                 model,
                 criterion,
                 logger,
                 config,
+                metrics_path=os.path.join(
+                    config.work_dir, config.test_metrics_filename
+                ),
             )
         os.rename(
             os.path.join(checkpoint_dir, 'best.pth'),

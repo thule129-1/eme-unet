@@ -25,6 +25,11 @@ class setting_config:
     else:
         raise Exception('datasets in not right!')
 
+    train_split = 'train'
+    val_split = 'val'
+    test_split = 'test'
+    test_metrics_filename = 'test_per_image_metrics.csv'
+
     criterion = GT_BceDiceLoss(wb=1, wd=1)
 
     pretrained_path = './pre_trained/'

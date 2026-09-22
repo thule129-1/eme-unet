@@ -1,9 +1,55 @@
+import csv
 import numpy as np
+from pathlib import Path
 from tqdm import tqdm
 import torch
 from torch.cuda.amp import autocast as autocast
 from sklearn.metrics import confusion_matrix
 from utils import save_imgs
+
+
+def binary_segmentation_metrics(prediction, target, threshold=0.5):
+    """Calculate metrics for one image or one flattened collection of pixels."""
+    predicted = np.asarray(prediction) >= threshold
+    expected = np.asarray(target) >= 0.5
+
+    tp = int(np.logical_and(predicted, expected).sum())
+    tn = int(np.logical_and(~predicted, ~expected).sum())
+    fp = int(np.logical_and(predicted, ~expected).sum())
+    fn = int(np.logical_and(~predicted, expected).sum())
+
+    dice_denominator = 2 * tp + fp + fn
+    iou_denominator = tp + fp + fn
+    positive_count = tp + fn
+    negative_count = tn + fp
+    pixel_count = tp + tn + fp + fn
+
+    return {
+        'dice': 1.0 if dice_denominator == 0 else (2 * tp) / dice_denominator,
+        'iou': 1.0 if iou_denominator == 0 else tp / iou_denominator,
+        'accuracy': 0.0 if pixel_count == 0 else (tp + tn) / pixel_count,
+        'sensitivity': 1.0 if positive_count == 0 else tp / positive_count,
+        'specificity': 1.0 if negative_count == 0 else tn / negative_count,
+        'tp': tp,
+        'tn': tn,
+        'fp': fp,
+        'fn': fn,
+    }
+
+
+def write_per_image_metrics(rows, output_path):
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        'image_id', 'dice', 'iou', 'accuracy', 'sensitivity', 'specificity'
+    ]
+    with output_path.open('w', newline='', encoding='utf-8') as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(
+            {field: row[field] for field in fieldnames}
+            for row in rows
+        )
 
 
 def train_one_epoch(train_loader,
@@ -110,15 +156,21 @@ def test_one_epoch(test_loader,
                     criterion,
                     logger,
                     config,
-                    test_data_name=None):
+                    test_data_name=None,
+                    metrics_path=None):
     # switch to evaluate mode
     model.eval()
     preds = []
     gts = []
     loss_list = []
+    per_image_rows = []
     with torch.no_grad():
         for i, data in enumerate(tqdm(test_loader)):
-            img, msk = data
+            if len(data) == 3:
+                img, msk, image_ids = data
+            else:
+                img, msk = data
+                image_ids = [f'image_{i:06d}']
             img, msk = img.cuda(non_blocking=True).float(), msk.cuda(non_blocking=True).float()
 
             gt_pre, out = model(img)
@@ -130,7 +182,14 @@ def test_one_epoch(test_loader,
             if type(out) is tuple:
                 out = out[0]
             out = out.squeeze(1).cpu().detach().numpy()
-            preds.append(out) 
+            preds.append(out)
+            if len(image_ids) != len(out):
+                raise ValueError('Number of image IDs does not match test batch size')
+            for image_id, prediction, target in zip(image_ids, out, msk):
+                metrics = binary_segmentation_metrics(
+                    prediction, target, threshold=config.threshold
+                )
+                per_image_rows.append({'image_id': image_id, **metrics})
             if i % config.save_interval == 0:
                 save_imgs(img, msk, out, i, config.work_dir + 'outputs/', config.datasets, config.threshold, test_data_name=test_data_name)
 
@@ -157,5 +216,16 @@ def test_one_epoch(test_loader,
                 specificity: {specificity}, sensitivity: {sensitivity}, confusion_matrix: {confusion}'
         print(log_info)
         logger.info(log_info)
+
+        mean_image_dice = np.mean([row['dice'] for row in per_image_rows])
+        log_info = f'mean per-image dice: {mean_image_dice:.6f}'
+        print(log_info)
+        logger.info(log_info)
+
+        if metrics_path is not None:
+            write_per_image_metrics(per_image_rows, metrics_path)
+            log_info = f'per-image test metrics saved to: {metrics_path}'
+            print(log_info)
+            logger.info(log_info)
 
     return np.mean(loss_list)
