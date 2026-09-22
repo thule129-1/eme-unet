@@ -1,3 +1,4 @@
+import argparse
 import torch
 from torch.utils.data import DataLoader
 import timm
@@ -14,6 +15,29 @@ from configs.config_setting import setting_config
 
 import warnings
 warnings.filterwarnings("ignore")
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description='Train and evaluate EGE-UNet')
+    parser.add_argument(
+        '--variant',
+        choices=('baseline', 'ega-lite'),
+        help='Override use_ega_lite from the config for this run.',
+    )
+    parser.add_argument(
+        '--work-dir',
+        help='Explicit result directory. Useful for automated comparisons.',
+    )
+    return parser.parse_args()
+
+
+def apply_cli_overrides(config, args):
+    config.model_config = dict(config.model_config)
+    if args.variant is not None:
+        config.model_config['use_ega_lite'] = args.variant == 'ega-lite'
+    if args.work_dir is not None:
+        config.work_dir = os.path.join(args.work_dir, '')
+    return config
 
 
 
@@ -201,5 +225,5 @@ def main(config):
 
 
 if __name__ == '__main__':
-    config = setting_config
+    config = apply_cli_overrides(setting_config, parse_args())
     main(config)
