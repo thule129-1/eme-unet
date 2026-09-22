@@ -135,7 +135,9 @@ def test_ega_lite_normalization_shape_and_parameter_count():
     assert module.fusion.out_channels == 24
     assert module.fusion.groups == 1
     assert module.fusion.bias is not None
-    assert sum(parameter.numel() for parameter in module.parameters()) == 2 * 24 * 24 + 24
+    assert sum(parameter.numel() for parameter in module.parameters()) == 2 * 24 * 24 + 24 + 1
+    assert module.alpha.ndim == 0
+    torch.testing.assert_close(module.alpha.detach(), torch.tensor(1.))
     assert torch.equal(output, x)
     assert torch.count_nonzero(module.fusion.weight) == 0
     assert torch.count_nonzero(module.fusion.bias) == 0
@@ -155,6 +157,33 @@ def test_ega_lite_uses_edge_boundary_residual_without_channel_split():
         egeunet.EGALite(0)
     with pytest.raises(ValueError, match='eps must be positive'):
         egeunet.EGALite(8, eps=0)
+
+
+def test_ega_lite_alpha_scales_the_complete_residual():
+    module = egeunet.EGALite(1)
+    with torch.no_grad():
+        module.fusion.weight.fill_(1.)
+        module.fusion.bias.zero_()
+
+    x = torch.ones(1, 1, 4, 4)
+    edge_feature = torch.tensor(
+        [[[[0., 1., 2., 3.],
+           [0., 1., 2., 3.],
+           [0., 1., 2., 3.],
+           [0., 1., 2., 3.]]]]
+    )
+    pred = torch.zeros(1, 1, 4, 4)
+
+    with torch.no_grad():
+        module.alpha.fill_(0.)
+        identity_output = module(x, edge_feature, pred)
+        module.alpha.fill_(0.5)
+        half_output = module(x, edge_feature, pred)
+        module.alpha.fill_(1.)
+        full_output = module(x, edge_feature, pred)
+
+    torch.testing.assert_close(identity_output, x)
+    torch.testing.assert_close(half_output - x, 0.5 * (full_output - x))
 
 
 def test_ega_lite_detaches_prediction_guidance():
@@ -323,19 +352,23 @@ def test_baseline_skips_laplacian_and_learnable_fusion_adds_expected_parameters(
 
     baseline_parameters = sum(parameter.numel() for parameter in baseline.parameters())
     enhanced_parameters = sum(parameter.numel() for parameter in enhanced.parameters())
-    assert enhanced_parameters - baseline_parameters == 664
+    assert enhanced_parameters - baseline_parameters == 666
 
     extra_state_keys = set(enhanced.state_dict()) - set(baseline.state_dict())
-    assert extra_state_keys == {
+    expected_fusion_keys = {
         f'ega_lite{stage}.fusion.{name}'
         for stage in range(1, 3)
         for name in ('weight', 'bias')
     }
+    expected_alpha_keys = {f'ega_lite{stage}.alpha' for stage in range(1, 3)}
+    assert extra_state_keys == expected_fusion_keys | expected_alpha_keys
     assert not any(key.startswith('ega_lite3.') for key in enhanced.state_dict())
     assert not any(key.startswith('ega_lite4.') for key in enhanced.state_dict())
     assert not any(key.startswith('ega_lite5.') for key in enhanced.state_dict())
     for stage in range(1, 3):
-        fusion = getattr(enhanced, f'ega_lite{stage}').fusion
+        ega_lite = getattr(enhanced, f'ega_lite{stage}')
+        fusion = ega_lite.fusion
+        torch.testing.assert_close(ega_lite.alpha.detach(), torch.tensor(1.))
         assert torch.count_nonzero(fusion.weight) == 0
         assert torch.count_nonzero(fusion.bias) == 0
     for key, baseline_value in baseline.state_dict().items():

@@ -4,7 +4,7 @@ from torch.utils.data import DataLoader
 import timm
 from datasets.dataset import NPY_datasets
 from tensorboardX import SummaryWriter
-from models.egeunet import EGEUNet
+from models.egeunet import EGALite, EGEUNet
 
 from engine import *
 import os
@@ -208,6 +208,18 @@ def main(config):
         print('#----------Testing----------#')
         best_weight = torch.load(config.work_dir + 'checkpoints/best.pth', map_location=torch.device('cpu'))
         model.load_state_dict(best_weight)
+        learned_alphas = {
+            name: module.alpha.detach().cpu().item()
+            for name, module in model.named_modules()
+            if isinstance(module, EGALite)
+        }
+        if learned_alphas:
+            alpha_info = ', '.join(
+                f'{name}.alpha={value:.6f}'
+                for name, value in learned_alphas.items()
+            )
+            print(f'learned EGA residual scales: {alpha_info}')
+            logger.info(f'learned EGA residual scales: {alpha_info}')
         loss = test_one_epoch(
                 test_loader,
                 model,

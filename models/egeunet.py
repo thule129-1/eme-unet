@@ -81,6 +81,10 @@ class EGALite(nn.Module):
         if eps <= 0:
             raise ValueError("EGALite eps must be positive")
         self.eps = eps
+        # Scale the complete edge-guided residual with one learnable scalar.
+        # Alpha starts at one because the fusion below is zero-initialized;
+        # initializing both to zero would block gradients to both parameters.
+        self.alpha = nn.Parameter(torch.tensor(1.0))
         self.fusion = nn.Conv2d(
             channels * 2,
             channels,
@@ -142,7 +146,7 @@ class EGALite(nn.Module):
 
         guided = torch.cat((x * edge_att, x * boundary_att), dim=1)
         delta = self.fusion(guided)
-        return x + delta
+        return x + self.alpha * delta
 
 
 class DepthWiseConv2d(nn.Module):
