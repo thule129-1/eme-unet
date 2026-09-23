@@ -100,7 +100,7 @@ echo "Running paired significance test..."
     --candidate "$ega_csv" \
     --metric dice \
     --test ttest \
-    --alternative greater \
+    --alternative two-sided \
     2>&1 | tee "$run_root/significance.txt"
 
 echo "All steps completed successfully."

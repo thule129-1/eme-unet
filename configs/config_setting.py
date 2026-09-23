@@ -16,6 +16,7 @@ class setting_config:
         'bridge': True,
         'gt_ds': True,
         'use_ega_lite': True,
+        'ega_stage': None,
     }
 
     datasets = 'isic18' 
@@ -29,6 +30,7 @@ class setting_config:
     train_split = 'train'
     val_split = 'val'
     test_split = 'test'
+    eval_split = 'test'
     test_metrics_filename = 'test_per_image_metrics.csv'
 
     criterion = GT_BceDiceLoss(wb=1, wd=1)

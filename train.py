@@ -28,6 +28,23 @@ def parse_args():
         '--work-dir',
         help='Explicit result directory. Useful for automated comparisons.',
     )
+    parser.add_argument(
+        '--ega-stage',
+        choices=('e1', 'e2', 'e3', 'e4', 'd3'),
+        help=(
+            'Enable EGA-Lite at exactly one stage. Without this option, the '
+            'ega-lite variant keeps the original E1+E2 placement.'
+        ),
+    )
+    parser.add_argument(
+        '--eval-split',
+        choices=('val', 'test'),
+        default='test',
+        help=(
+            'Split used to evaluate the best checkpoint after training. Use '
+            'val for stage screening and reserve test for the final model.'
+        ),
+    )
     return parser.parse_args()
 
 
@@ -35,8 +52,16 @@ def apply_cli_overrides(config, args):
     config.model_config = dict(config.model_config)
     if args.variant is not None:
         config.model_config['use_ega_lite'] = args.variant == 'ega-lite'
+        if args.variant == 'baseline':
+            config.model_config['ega_stage'] = None
+    if args.ega_stage is not None:
+        if args.variant == 'baseline':
+            raise ValueError('--ega-stage cannot be combined with --variant baseline')
+        config.model_config['use_ega_lite'] = True
+        config.model_config['ega_stage'] = args.ega_stage
     if args.work_dir is not None:
         config.work_dir = os.path.join(args.work_dir, '')
+    config.eval_split = args.eval_split
     return config
 
 
@@ -92,18 +117,21 @@ def main(config):
                                 pin_memory=True,
                                 num_workers=config.num_workers,
                                 drop_last=False)
-    test_dataset = NPY_datasets(
-        config.data_path,
-        config,
-        split=config.test_split,
-        return_id=True,
-    )
-    test_loader = DataLoader(test_dataset,
-                                batch_size=1,
-                                shuffle=False,
-                                pin_memory=True,
-                                num_workers=config.num_workers,
-                                drop_last=False)
+    if config.eval_split == 'test':
+        eval_dataset = NPY_datasets(
+            config.data_path,
+            config,
+            split=config.test_split,
+            return_id=True,
+        )
+        eval_loader = DataLoader(eval_dataset,
+                                    batch_size=1,
+                                    shuffle=False,
+                                    pin_memory=True,
+                                    num_workers=config.num_workers,
+                                    drop_last=False)
+    else:
+        eval_loader = val_loader
 
 
 
@@ -118,6 +146,7 @@ def main(config):
                         bridge=model_cfg['bridge'],
                         gt_ds=model_cfg['gt_ds'],
                         use_ega_lite=model_cfg.get('use_ega_lite', False),
+                        ega_stage=model_cfg.get('ega_stage'),
                         )
     else: raise Exception('network in not right!')
     model = model.cuda()
@@ -205,7 +234,7 @@ def main(config):
             }, os.path.join(checkpoint_dir, 'latest.pth')) 
 
     if os.path.exists(os.path.join(checkpoint_dir, 'best.pth')):
-        print('#----------Testing----------#')
+        print(f'#----------Evaluating best checkpoint on {config.eval_split}----------#')
         best_weight = torch.load(config.work_dir + 'checkpoints/best.pth', map_location=torch.device('cpu'))
         model.load_state_dict(best_weight)
         learned_alphas = {
@@ -221,13 +250,15 @@ def main(config):
             print(f'learned EGA residual scales: {alpha_info}')
             logger.info(f'learned EGA residual scales: {alpha_info}')
         loss = test_one_epoch(
-                test_loader,
+                eval_loader,
                 model,
                 criterion,
                 logger,
                 config,
+                test_data_name=config.eval_split,
                 metrics_path=os.path.join(
-                    config.work_dir, config.test_metrics_filename
+                    config.work_dir,
+                    f'{config.eval_split}_per_image_metrics.csv',
                 ),
             )
         os.rename(

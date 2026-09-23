@@ -375,6 +375,60 @@ def test_baseline_skips_laplacian_and_learnable_fusion_adds_expected_parameters(
         assert torch.equal(baseline_value, enhanced.state_dict()[key])
 
 
+@pytest.mark.parametrize(
+    ('stage', 'module_name', 'channels', 'spatial_size', 'pyramid_level'),
+    [
+        ('e3', 'ega_lite3', 24, 8, 4),
+        ('e4', 'ega_lite4', 32, 4, 5),
+        ('d3', 'ega_lite_d3', 24, 8, 4),
+    ],
+)
+def test_model_enables_exactly_one_scale_matched_ablation_stage(
+    monkeypatch, stage, module_name, channels, spatial_size, pyramid_level
+):
+    model = _build_model(ega_stage=stage).eval()
+    ega_modules = {
+        name: module
+        for name, module in model.named_modules()
+        if isinstance(module, egeunet.EGALite)
+    }
+    assert set(ega_modules) == {module_name}
+    assert model.ega_stages == (stage,)
+
+    recorded_levels = []
+    recorded_inputs = []
+    original_pyramid = egeunet.make_laplace_pyramid
+
+    def record_pyramid(*args, **kwargs):
+        recorded_levels.append(args[1])
+        return original_pyramid(*args, **kwargs)
+
+    def record_ega(module, inputs, output):
+        recorded_inputs.append((tuple(inputs[0].shape), tuple(inputs[1].shape)))
+
+    monkeypatch.setattr(egeunet, 'make_laplace_pyramid', record_pyramid)
+    handle = ega_modules[module_name].register_forward_hook(record_ega)
+    try:
+        with torch.inference_mode():
+            model(torch.randn(1, 3, 64, 64))
+    finally:
+        handle.remove()
+
+    assert recorded_levels == [pyramid_level]
+    expected_shape = (1, channels, spatial_size, spatial_size)
+    expected_edge_shape = (1, 1, spatial_size, spatial_size)
+    assert recorded_inputs == [(expected_shape, expected_edge_shape)]
+
+
+def test_model_rejects_invalid_or_disabled_ega_ablation_stage():
+    with pytest.raises(ValueError, match='Unsupported ega_stage'):
+        _build_model(ega_stage='e5')
+    with pytest.raises(ValueError, match='string or None'):
+        _build_model(ega_stage=3)
+    with pytest.raises(ValueError, match='requires use_ega_lite=True'):
+        _build_model(use_ega_lite=False, ega_stage='e3')
+
+
 def test_configured_loss_backward_is_finite():
     model = _build_model().train()
     images = torch.randn(1, 3, 64, 64, requires_grad=True)

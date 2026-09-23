@@ -60,7 +60,7 @@ def confidence_interval(differences, confidence=0.95):
     )
 
 
-def paired_test(baseline, candidate, test='ttest', alternative='greater'):
+def paired_test(baseline, candidate, test='ttest', alternative='two-sided'):
     differences = candidate - baseline
     if test == 'ttest':
         result = stats.ttest_rel(candidate, baseline, alternative=alternative)
@@ -90,8 +90,11 @@ def parse_args():
     parser.add_argument(
         '--alternative',
         choices=('greater', 'two-sided', 'less'),
-        default='greater',
-        help="'greater' tests whether candidate > baseline",
+        default='two-sided',
+        help=(
+            "Defaults to the notebook's two-sided paired test. "
+            "Use 'greater' only for a pre-specified directional hypothesis."
+        ),
     )
     parser.add_argument('--alpha', type=float, default=0.05)
     return parser.parse_args()
@@ -119,18 +122,19 @@ def main():
     print(f'{args.test} statistic: {statistic:.6f}')
     print(f'p-value ({args.alternative}): {p_value:.6g}')
 
-    supports_claim = (
-        p_value < args.alpha
-        and (
-            args.alternative == 'two-sided'
-            or (args.alternative == 'greater' and improvement > 0)
-            or (args.alternative == 'less' and improvement < 0)
-        )
-    )
-    if supports_claim:
+    if p_value < args.alpha:
         print(f'Conclusion: statistically significant at alpha={args.alpha}.')
+        if improvement > 0:
+            print('Direction: candidate has a significantly higher mean score.')
+        elif improvement < 0:
+            print('Direction: baseline has a significantly higher mean score.')
+        else:
+            print('Direction: the paired mean scores are equal.')
     else:
-        print(f'Conclusion: not statistically significant at alpha={args.alpha}.')
+        print(
+            'Conclusion: there is no statistically significant difference '
+            f'at alpha={args.alpha}.'
+        )
 
 
 if __name__ == '__main__':

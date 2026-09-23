@@ -369,6 +369,14 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 
 class EGEUNet(nn.Module):
 
+    _EGA_STAGE_SPECS = {
+        "e1": ("ega_lite1", 0, 1),
+        "e2": ("ega_lite2", 1, 2),
+        "e3": ("ega_lite3", 2, 3),
+        "e4": ("ega_lite4", 3, 4),
+        "d3": ("ega_lite_d3", 2, 3),
+    }
+
     def __init__(
         self,
         num_classes=1,
@@ -377,12 +385,32 @@ class EGEUNet(nn.Module):
         bridge=True,
         gt_ds=True,
         use_ega_lite=False,
+        ega_stage=None,
     ):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
         self.use_ega_lite = use_ega_lite
+        if ega_stage is not None:
+            if not isinstance(ega_stage, str):
+                raise ValueError("ega_stage must be a string or None")
+            ega_stage = ega_stage.lower()
+            if ega_stage not in self._EGA_STAGE_SPECS:
+                choices = ", ".join(self._EGA_STAGE_SPECS)
+                raise ValueError(
+                    f"Unsupported ega_stage '{ega_stage}'. Choose one of: {choices}"
+                )
+            if not use_ega_lite:
+                raise ValueError("ega_stage requires use_ega_lite=True")
+        # None preserves the original EGA-Lite experiment at E1 + E2. An
+        # explicit stage enables exactly one gate for stage-wise ablation.
+        self.ega_stage = ega_stage
+        self.ega_stages = (
+            ("e1", "e2")
+            if use_ega_lite and ega_stage is None
+            else ((ega_stage,) if use_ega_lite else ())
+        )
         if use_ega_lite:
             if not bridge:
                 raise ValueError("use_ega_lite=True requires bridge=True")
@@ -459,11 +487,14 @@ class EGEUNet(nn.Module):
         self.apply(self._init_weights)
 
         # Build EGA-Lite only after initializing the original architecture so
-        # common weights stay identical to the baseline for a fixed seed. Edge
-        # refinement is restricted to the two high-resolution skip features.
-        if use_ega_lite:
-            self.ega_lite1 = EGALite(c_list[0])
-            self.ega_lite2 = EGALite(c_list[1])
+        # common weights stay identical to the baseline for a fixed seed.
+        for stage in self.ega_stages:
+            module_name, channel_index, _ = self._EGA_STAGE_SPECS[stage]
+            setattr(self, module_name, EGALite(c_list[channel_index]))
+        self.ega_pyramid_level = max(
+            (self._EGA_STAGE_SPECS[stage][2] + 1 for stage in self.ega_stages),
+            default=0,
+        )
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -500,9 +531,12 @@ class EGEUNet(nn.Module):
         if self.use_ega_lite:
             self._validate_ega_lite_input(x)
             grayscale_img = rgb_to_grayscale(x)
-            # Three levels are sufficient to produce the H/2 and H/4 bands
-            # consumed by EGA-Lite, avoiding unused deep pyramid computation.
-            edge_pyramid = make_laplace_pyramid(grayscale_img, 3, 1)
+            # Build only as deep as the selected stage requires. The extra
+            # level ensures the selected index is a Laplacian band rather than
+            # the final low-pass image returned by make_laplace_pyramid.
+            edge_pyramid = make_laplace_pyramid(
+                grayscale_img, self.ega_pyramid_level, 1
+            )
 
         out = F.gelu(F.max_pool2d(self.ebn1(self.encoder1(x)), 2, 2))
         t1 = out  # b, c0, H/2, W/2
@@ -543,6 +577,8 @@ class EGEUNet(nn.Module):
         )  # b, c3, H/16, W/16
         if self.gt_ds:
             gt_pre4 = self.gt_conv2(out4)
+            if "e4" in self.ega_stages:
+                t4 = self.ega_lite4(t4, edge_pyramid[4], gt_pre4)
             t4 = self.GAB4(t5, t4, gt_pre4)
             gt_pre4 = F.interpolate(
                 gt_pre4, scale_factor=16, mode="bilinear", align_corners=True
@@ -561,6 +597,10 @@ class EGEUNet(nn.Module):
         )  # b, c2, H/8, W/8
         if self.gt_ds:
             gt_pre3 = self.gt_conv3(out3)
+            if "d3" in self.ega_stages:
+                out3 = self.ega_lite_d3(out3, edge_pyramid[3], gt_pre3)
+            if "e3" in self.ega_stages:
+                t3 = self.ega_lite3(t3, edge_pyramid[3], gt_pre3)
             t3 = self.GAB3(t4, t3, gt_pre3)
             gt_pre3 = F.interpolate(
                 gt_pre3, scale_factor=8, mode="bilinear", align_corners=True
@@ -579,7 +619,7 @@ class EGEUNet(nn.Module):
         )  # b, c1, H/4, W/4
         if self.gt_ds:
             gt_pre2 = self.gt_conv4(out2)
-            if self.use_ega_lite:
+            if "e2" in self.ega_stages:
                 t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2)
             t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(
@@ -599,7 +639,7 @@ class EGEUNet(nn.Module):
         )  # b, c0, H/2, W/2
         if self.gt_ds:
             gt_pre1 = self.gt_conv5(out1)
-            if self.use_ega_lite:
+            if "e1" in self.ega_stages:
                 t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1)
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(
