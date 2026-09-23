@@ -107,27 +107,86 @@ def test_backward_reaches_all_learnable_components(use_test_mamba):
     assert block.proj.weight.grad is not None
 
 
-def test_egeunet_replaces_exactly_six_ghpa_call_sites(use_test_mamba):
-    model = egeunet.EGEUNet()
-    expected = {
-        "encoder4": (24, 32),
-        "encoder5": (32, 48),
+def test_original_pvm_processes_all_four_groups_with_one_mamba(use_test_mamba):
+    block = egeunet.PVMLayer(48, 64)
+    output = block(torch.randn(2, 48, 5, 7))
+
+    assert output.shape == (2, 64, 5, 7)
+    assert block.mamba.calls == 4
+    assert block.mamba.d_model == 12
+    assert block.mamba.d_state == 16
+    assert block.mamba.d_conv == 4
+    assert block.mamba.expand == 2
+    assert not hasattr(block, "pxy")
+    assert not hasattr(block, "alpha")
+
+
+def test_original_pvm_matches_paper_equations(use_test_mamba):
+    block = egeunet.PVMLayer(48, 64)
+    image = torch.randn(2, 48, 5, 7)
+
+    batch, channels, height, width = image.shape
+    sequence = image.reshape(batch, channels, height * width).transpose(-1, -2)
+    normalized = block.norm(sequence)
+    groups = torch.chunk(normalized, 4, dim=2)
+    processed = [
+        block.mamba(group) + block.skip_scale * group
+        for group in groups
+    ]
+    expected = block.proj(block.norm(torch.cat(processed, dim=2)))
+    expected = expected.transpose(-1, -2).reshape(
+        batch, block.output_dim, height, width
+    )
+
+    actual = block(image)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_egeunet_uses_original_pvm_only_at_bottleneck_pair(use_test_mamba):
+    model = egeunet.EGEUNet(use_bottleneck_pvm=True)
+    blocks = dict(model.named_children())
+
+    for name in ("encoder4", "encoder5", "decoder2", "decoder3"):
+        assert isinstance(
+            blocks[name][0],
+            egeunet.Grouped_multi_axis_Hadamard_Product_Attention,
+        )
+
+    expected_pvm = {
         "encoder6": (48, 64),
         "decoder1": (64, 48),
-        "decoder2": (48, 32),
-        "decoder3": (32, 24),
     }
-
-    blocks = dict(model.named_children())
-    for name, dimensions in expected.items():
+    for name, dimensions in expected_pvm.items():
         block = blocks[name][0]
-        assert isinstance(block, egeunet.SharedSpiralMambaPxy)
+        assert isinstance(block, egeunet.PVMLayer)
         assert (block.input_dim, block.output_dim) == dimensions
 
     assert sum(
+        isinstance(module, egeunet.PVMLayer) for module in model.modules()
+    ) == 2
+    assert not any(
         isinstance(module, egeunet.SharedSpiralMambaPxy)
         for module in model.modules()
-    ) == 6
+    )
+
+
+def test_egeunet_can_disable_bottleneck_pvm_for_baseline():
+    model = egeunet.EGEUNet(use_bottleneck_pvm=False)
+
+    for block in (
+        model.encoder4[0],
+        model.encoder5[0],
+        model.encoder6[0],
+        model.decoder1[0],
+        model.decoder2[0],
+        model.decoder3[0],
+    ):
+        assert isinstance(
+            block,
+            egeunet.Grouped_multi_axis_Hadamard_Product_Attention,
+        )
+
+    assert not any(isinstance(module, egeunet.PVMLayer) for module in model.modules())
 
 
 def test_ege_initializer_preserves_mamba_internal_initialization(monkeypatch):
@@ -144,7 +203,7 @@ def test_ege_initializer_preserves_mamba_internal_initialization(monkeypatch):
             return self.dt_proj(sequence)
 
     monkeypatch.setattr(egeunet, "Mamba", InitializationProbeMamba)
-    model = egeunet.EGEUNet()
+    model = egeunet.EGEUNet(use_bottleneck_pvm=True)
 
     for module in model.modules():
         if isinstance(module, InitializationProbeMamba):

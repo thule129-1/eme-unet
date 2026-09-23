@@ -298,15 +298,67 @@ class SharedSpiralMambaPxy(nn.Module):
         )
 
 
+class PVMLayer(nn.Module):
+    """Original four-way Parallel Vision Mamba layer from UltraLight VM-UNet."""
+
+    def __init__(self, input_dim, output_dim, d_state=16, d_conv=4, expand=2):
+        super().__init__()
+        if input_dim % 4 != 0:
+            raise ValueError(f"input_dim must be divisible by 4, got {input_dim}")
+        if Mamba is None:
+            raise ImportError(
+                "PVMLayer requires mamba_ssm. Install the mamba-ssm package "
+                "built for the active PyTorch/CUDA environment."
+            ) from _MAMBA_IMPORT_ERROR
+
+        self.input_dim = input_dim
+        self.output_dim = output_dim
+        self.norm = nn.LayerNorm(input_dim)
+        self.mamba = Mamba(
+            d_model=input_dim // 4,
+            d_state=d_state,
+            d_conv=d_conv,
+            expand=expand,
+        )
+        self.proj = nn.Linear(input_dim, output_dim)
+        self.skip_scale = nn.Parameter(torch.ones(1))
+
+    def forward(self, x):
+        if x.dtype == torch.float16:
+            x = x.float()
+
+        batch, channels = x.shape[:2]
+        if channels != self.input_dim:
+            raise ValueError(
+                f"expected {self.input_dim} input channels, got {channels}"
+            )
+
+        image_dims = x.shape[2:]
+        token_count = image_dims.numel()
+        sequence = x.reshape(batch, channels, token_count).transpose(-1, -2)
+        normalized = self.norm(sequence)
+        groups = torch.chunk(normalized, 4, dim=2)
+        processed = [
+            self.mamba(group) + self.skip_scale * group
+            for group in groups
+        ]
+        fused = self.norm(torch.cat(processed, dim=2))
+        projected = self.proj(fused)
+        return projected.transpose(-1, -2).reshape(
+            batch, self.output_dim, *image_dims
+        )
 
 
 class EGEUNet(nn.Module):
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3,
+                 c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True,
+                 use_bottleneck_pvm=False):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.use_bottleneck_pvm = use_bottleneck_pvm
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -318,13 +370,15 @@ class EGEUNet(nn.Module):
             nn.Conv2d(c_list[1], c_list[2], 3, stride=1, padding=1),
         )
         self.encoder4 = nn.Sequential(
-            SharedSpiralMambaPxy(c_list[2], c_list[3]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[2], c_list[3]),
         )
         self.encoder5 = nn.Sequential(
-            SharedSpiralMambaPxy(c_list[3], c_list[4]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[4]),
         )
         self.encoder6 = nn.Sequential(
-            SharedSpiralMambaPxy(c_list[4], c_list[5]),
+            PVMLayer(c_list[4], c_list[5])
+            if use_bottleneck_pvm else
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
         )
 
         if bridge: 
@@ -343,14 +397,18 @@ class EGEUNet(nn.Module):
             print('gt deep supervision was used')
         
         self.decoder1 = nn.Sequential(
-            SharedSpiralMambaPxy(c_list[5], c_list[4]),
+            PVMLayer(c_list[5], c_list[4])
+            if use_bottleneck_pvm else
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[5], c_list[4]),
         )
         self.decoder2 = nn.Sequential(
-            SharedSpiralMambaPxy(c_list[4], c_list[3]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[3]),
         )
         self.decoder3 = nn.Sequential(
-            SharedSpiralMambaPxy(c_list[3], c_list[2]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[2]),
         )
+        if use_bottleneck_pvm:
+            print('original PVM was used at encoder6 and decoder1')
         self.decoder4 = nn.Sequential(
             nn.Conv2d(c_list[2], c_list[1], 3, stride=1, padding=1),
         )  
@@ -371,8 +429,21 @@ class EGEUNet(nn.Module):
         self.final = nn.Conv2d(c_list[0], num_classes, kernel_size=1)
 
         # Preserve Mamba's specialized internal initialization (notably dt_proj).
+        # mamba-ssm 2.x sets these values internally, so applying EGE-UNet's
+        # generic Linear/Conv initializer inside Mamba would corrupt them.
+        mamba_prefixes = ()
+        if Mamba is not None:
+            mamba_prefixes = tuple(
+                module_name
+                for module_name, module in self.named_modules()
+                if isinstance(module, Mamba)
+            )
         for module_name, module in self.named_modules():
-            if 'shared_mamba' not in module_name:
+            inside_mamba = any(
+                module_name == prefix or module_name.startswith(prefix + '.')
+                for prefix in mamba_prefixes
+            )
+            if not inside_mamba:
                 self._init_weights(module)
 
     def _init_weights(self, m):
