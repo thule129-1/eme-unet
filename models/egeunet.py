@@ -6,6 +6,12 @@ from einops import rearrange
 from timm.models.layers import trunc_normal_
 import math
 
+try:
+    from mamba_ssm import Mamba
+except ImportError as error:
+    Mamba = None
+    _MAMBA_IMPORT_ERROR = error
+
 
 class DepthWiseConv2d(nn.Module):
     def __init__(self, dim_in, dim_out, kernel_size=3, padding=1, stride=1, dilation=1):
@@ -153,9 +159,146 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
         return x
 
 
+def clockwise_spiral_indices(height, width, device=None):
+    """Return flat row-major indices in clockwise, outside-to-inside order."""
+    if height <= 0 or width <= 0:
+        raise ValueError("height and width must both be positive")
 
-    
-    
+    indices = []
+    top, bottom = 0, height - 1
+    left, right = 0, width - 1
+    while top <= bottom and left <= right:
+        for column in range(left, right + 1):
+            indices.append(top * width + column)
+        top += 1
+
+        for row in range(top, bottom + 1):
+            indices.append(row * width + right)
+        right -= 1
+
+        if top <= bottom:
+            for column in range(right, left - 1, -1):
+                indices.append(bottom * width + column)
+            bottom -= 1
+
+        if left <= right:
+            for row in range(bottom, top - 1, -1):
+                indices.append(row * width + left)
+            left += 1
+
+    return torch.tensor(indices, dtype=torch.long, device=device)
+
+
+class SharedSpiralMambaPxy(nn.Module):
+    def __init__(self, dim_in, dim_out, p_h=8, p_w=8,
+                 d_state=16, d_conv=4, expand=2):
+        super().__init__()
+        if dim_in % 4 != 0:
+            raise ValueError(f"dim_in must be divisible by 4, got {dim_in}")
+        if Mamba is None:
+            raise ImportError(
+                "SharedSpiralMambaPxy requires mamba_ssm. Install the "
+                "mamba-ssm package built for the active PyTorch/CUDA environment."
+            ) from _MAMBA_IMPORT_ERROR
+
+        self.input_dim = dim_in
+        self.output_dim = dim_out
+        self.group_dim = dim_in // 4
+
+        # As in PVMLayer, this LayerNorm is shared by the pre- and post-group stages.
+        self.norm = nn.LayerNorm(dim_in)
+        self.shared_mamba = Mamba(
+            d_model=self.group_dim,
+            d_state=d_state,
+            d_conv=d_conv,
+            expand=expand,
+        )
+        self.skip_scale = nn.Parameter(torch.ones(1))
+
+        self.pxy = nn.Parameter(torch.ones(1, self.group_dim, p_h, p_w))
+        self.alpha = nn.Parameter(torch.zeros(1))
+        self.proj = nn.Linear(dim_in, dim_out)
+
+        # Dynamic, non-persistent buffers avoid rebuilding/copying indices every forward.
+        self.register_buffer("_spiral_order", torch.empty(0, dtype=torch.long), persistent=False)
+        self.register_buffer("_inverse_spiral_order", torch.empty(0, dtype=torch.long), persistent=False)
+        self._spiral_size = None
+
+    def _get_spiral_orders(self, height, width, device):
+        spatial_size = (height, width)
+        if (self._spiral_size != spatial_size
+                or self._spiral_order.device != device):
+            order = clockwise_spiral_indices(height, width, device=device)
+            inverse_order = torch.empty_like(order)
+            inverse_order[order] = torch.arange(order.numel(), device=device)
+            self._spiral_order = order
+            self._inverse_spiral_order = inverse_order
+            self._spiral_size = spatial_size
+        return self._spiral_order, self._inverse_spiral_order
+
+    @staticmethod
+    def _spiral_serialize(group, order):
+        batch, channels, height, width = group.shape
+        return group.reshape(batch, channels, height * width).index_select(
+            2, order
+        ).transpose(1, 2)
+
+    @staticmethod
+    def _inverse_spiral(sequence, inverse_order, height, width):
+        batch, _, channels = sequence.shape
+        return sequence.index_select(1, inverse_order).transpose(1, 2).reshape(
+            batch, channels, height, width
+        )
+
+    def forward(self, x):
+        if x.dtype == torch.float16:
+            x = x.float()
+
+        batch, channels, height, width = x.shape
+        if channels != self.input_dim:
+            raise ValueError(
+                f"expected {self.input_dim} input channels, got {channels}"
+            )
+
+        # LayerNorm operates on Cin in the channels-last [B, HW, Cin] layout.
+        x_sequence = x.reshape(batch, channels, height * width).transpose(1, 2)
+        x_normalized = self.norm(x_sequence)
+        x_normalized = x_normalized.transpose(1, 2).reshape(
+            batch, channels, height, width
+        )
+        groups = torch.chunk(x_normalized, 4, dim=1)
+        order, inverse_order = self._get_spiral_orders(height, width, x.device)
+
+        mamba_groups = []
+        for group in groups[:3]:
+            spiral_sequence = self._spiral_serialize(group, order)
+            # All three calls use this module's one shared Mamba parameter set.
+            output_sequence = (
+                self.shared_mamba(spiral_sequence)
+                + self.skip_scale * spiral_sequence
+            )
+            mamba_groups.append(
+                self._inverse_spiral(output_sequence, inverse_order, height, width)
+            )
+
+        spatial_prior = F.interpolate(
+            self.pxy,
+            size=(height, width),
+            mode='bilinear',
+            align_corners=True,
+        )
+        spatial_group = groups[3] + self.alpha * (groups[3] * spatial_prior)
+
+        fused = torch.cat([*mamba_groups, spatial_group], dim=1)
+        fused = fused.reshape(batch, channels, height * width).transpose(1, 2)
+        fused = self.norm(fused)
+        fused = self.proj(fused)
+        return fused.transpose(1, 2).reshape(
+            batch, self.output_dim, height, width
+        )
+
+
+
 
 class EGEUNet(nn.Module):
     
@@ -175,13 +318,13 @@ class EGEUNet(nn.Module):
             nn.Conv2d(c_list[1], c_list[2], 3, stride=1, padding=1),
         )
         self.encoder4 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[2], c_list[3]),
+            SharedSpiralMambaPxy(c_list[2], c_list[3]),
         )
         self.encoder5 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[4]),
+            SharedSpiralMambaPxy(c_list[3], c_list[4]),
         )
         self.encoder6 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
+            SharedSpiralMambaPxy(c_list[4], c_list[5]),
         )
 
         if bridge: 
@@ -200,14 +343,14 @@ class EGEUNet(nn.Module):
             print('gt deep supervision was used')
         
         self.decoder1 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[5], c_list[4]),
-        ) 
+            SharedSpiralMambaPxy(c_list[5], c_list[4]),
+        )
         self.decoder2 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[3]),
-        ) 
+            SharedSpiralMambaPxy(c_list[4], c_list[3]),
+        )
         self.decoder3 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[2]),
-        )  
+            SharedSpiralMambaPxy(c_list[3], c_list[2]),
+        )
         self.decoder4 = nn.Sequential(
             nn.Conv2d(c_list[2], c_list[1], 3, stride=1, padding=1),
         )  
@@ -227,7 +370,10 @@ class EGEUNet(nn.Module):
 
         self.final = nn.Conv2d(c_list[0], num_classes, kernel_size=1)
 
-        self.apply(self._init_weights)
+        # Preserve Mamba's specialized internal initialization (notably dt_proj).
+        for module_name, module in self.named_modules():
+            if 'shared_mamba' not in module_name:
+                self._init_weights(module)
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
