@@ -71,22 +71,244 @@ def make_laplace_pyramid(img, level, channels):
     return pyramid
 
 
+def _normalize_image_range(image):
+    """Convert the current pipeline's image tensor to the [0, 1] range."""
+    image_max = image.amax(dim=(1, 2, 3), keepdim=True)
+    scale = torch.where(
+        image_max > 1.5,
+        image.new_tensor(255.0),
+        image.new_tensor(1.0),
+    )
+    return (image / scale).clamp(0.0, 1.0)
+
+
+def _directional_extreme(x, radius, dy, dx, take_max):
+    """Apply flat grayscale morphology along one discrete line direction."""
+    padded = F.pad(x, (radius, radius, radius, radius), mode="replicate")
+    height, width = x.shape[2:]
+    samples = []
+    for offset in range(-radius, radius + 1):
+        y_start = radius + offset * dy
+        x_start = radius + offset * dx
+        samples.append(
+            padded[
+                :,
+                :,
+                y_start : y_start + height,
+                x_start : x_start + width,
+            ]
+        )
+    samples = torch.stack(samples, dim=0)
+    return samples.amax(dim=0) if take_max else samples.amin(dim=0)
+
+
+def _zero_based_soft_threshold(x, threshold, temperature):
+    """Sigmoid threshold whose response is exactly zero when x is zero."""
+    baseline = torch.sigmoid(x.new_tensor(-threshold / temperature))
+    response = torch.sigmoid((x - threshold) / temperature)
+    return ((response - baseline) / (1.0 - baseline)).clamp(0.0, 1.0)
+
+
+def make_directional_dark_hair_mask(
+    image,
+    kernel_size=7,
+    threshold=0.08,
+    temperature=0.02,
+    density_kernel_size=9,
+    density_threshold=0.5,
+    density_temperature=0.15,
+    min_length=17,
+):
+    """Detect long, thin dark lines while rejecting compact dark regions."""
+    if image.ndim != 4 or image.shape[1] not in (1, 3):
+        raise ValueError("Hair-mask input must be BCHW with one or three channels")
+    if kernel_size < 3 or kernel_size % 2 == 0:
+        raise ValueError("Hair-mask kernel_size must be an odd integer at least 3")
+    if not 0.0 < threshold < 1.0:
+        raise ValueError("Hair-mask threshold must be between zero and one")
+    if temperature <= 0.0:
+        raise ValueError("Hair-mask temperature must be positive")
+    if density_kernel_size < 3 or density_kernel_size % 2 == 0:
+        raise ValueError(
+            "Hair-mask density_kernel_size must be an odd integer at least 3"
+        )
+    if not 0.0 < density_threshold < 1.0:
+        raise ValueError("Hair-mask density_threshold must be between zero and one")
+    if density_temperature <= 0.0:
+        raise ValueError("Hair-mask density_temperature must be positive")
+    if min_length < 3 or min_length % 2 == 0:
+        raise ValueError("Hair-mask min_length must be an odd integer at least 3")
+
+    image = _normalize_image_range(image)
+    gray = rgb_to_grayscale(image) if image.shape[1] == 3 else image
+    radius = kernel_size // 2
+    responses = []
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        dilated = _directional_extreme(gray, radius, dy, dx, take_max=True)
+        closed = _directional_extreme(
+            dilated, radius, dy, dx, take_max=False
+        )
+        responses.append((closed - gray).clamp_min(0.0))
+
+    black_hat = torch.stack(responses, dim=0).amax(dim=0)
+    mask = _zero_based_soft_threshold(black_hat, threshold, temperature)
+
+    # A black-hat response alone also fires on small, dark lesions. Reject
+    # locally dense candidates, then require support along a long line. This
+    # preserves hair/ruler-like structures and removes compact dark blobs.
+    density = F.avg_pool2d(
+        (mask > 0.5).to(mask.dtype),
+        kernel_size=density_kernel_size,
+        stride=1,
+        padding=density_kernel_size // 2,
+    )
+    thinness = (
+        (density_threshold - density) / density_temperature + 0.5
+    ).clamp(0.0, 1.0)
+    mask = mask * thinness
+
+    line_radius = min_length // 2
+    opened = []
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        eroded = _directional_extreme(
+            mask, line_radius, dy, dx, take_max=False
+        )
+        opened.append(
+            _directional_extreme(
+                eroded, line_radius, dy, dx, take_max=True
+            )
+        )
+    mask = torch.stack(opened, dim=0).amax(dim=0)
+    # Cover the immediate edge halo produced around a detected dark line.
+    return F.max_pool2d(mask, kernel_size=3, stride=1, padding=1)
+
+
+def make_dark_corner_mask(
+    image,
+    threshold=0.12,
+    temperature=0.02,
+    margin_ratio=0.25,
+):
+    """Detect dark pixels near image corners without masking central lesions."""
+    if image.ndim != 4 or image.shape[1] not in (1, 3):
+        raise ValueError("Dark-corner input must be BCHW with one or three channels")
+    if not 0.0 < threshold < 1.0:
+        raise ValueError("Dark-corner threshold must be between zero and one")
+    if temperature <= 0.0:
+        raise ValueError("Dark-corner temperature must be positive")
+    if not 0.0 < margin_ratio <= 0.5:
+        raise ValueError("Dark-corner margin_ratio must be in (0, 0.5]")
+
+    image = _normalize_image_range(image)
+    gray = rgb_to_grayscale(image) if image.shape[1] == 3 else image
+    height, width = gray.shape[2:]
+    y = torch.arange(height, device=image.device, dtype=image.dtype)
+    x = torch.arange(width, device=image.device, dtype=image.dtype)
+    distances = torch.stack(
+        (
+            torch.sqrt(y[:, None].square() + x[None, :].square()),
+            torch.sqrt(y[:, None].square() + (width - 1 - x)[None, :].square()),
+            torch.sqrt((height - 1 - y)[:, None].square() + x[None, :].square()),
+            torch.sqrt(
+                (height - 1 - y)[:, None].square()
+                + (width - 1 - x)[None, :].square()
+            ),
+        ),
+        dim=0,
+    ).amin(dim=0)
+    margin = min(height, width) * margin_ratio
+    corner_prior = (1.0 - distances / margin).clamp(0.0, 1.0)[None, None]
+
+    darkest = torch.sigmoid(gray.new_tensor(threshold / temperature))
+    brightest = torch.sigmoid(
+        gray.new_tensor((threshold - 1.0) / temperature)
+    )
+    dark_score = (
+        (torch.sigmoid((threshold - gray) / temperature) - brightest)
+        / (darkest - brightest)
+    ).clamp(0.0, 1.0)
+    mask = dark_score * corner_prior
+    mask = F.max_pool2d(mask, kernel_size=5, stride=1, padding=2)
+    mask = F.avg_pool2d(
+        F.pad(mask, (4, 4, 4, 4), mode="replicate"),
+        kernel_size=9,
+        stride=1,
+    )
+    return mask.clamp(0.0, 1.0)
+
+
+def make_artifact_mask(
+    image,
+    output_size,
+    hair_kernel_size=7,
+    hair_threshold=0.08,
+    hair_temperature=0.02,
+    hair_density_kernel_size=9,
+    hair_density_threshold=0.5,
+    hair_density_temperature=0.15,
+    hair_min_length=17,
+    corner_threshold=0.12,
+    corner_temperature=0.02,
+    corner_margin_ratio=0.25,
+):
+    """Union of directional dark-hair and dark-corner masks."""
+    image = F.interpolate(
+        image,
+        size=output_size,
+        mode="bilinear",
+        align_corners=False,
+        antialias=True,
+    )
+    hair_mask = make_directional_dark_hair_mask(
+        image,
+        kernel_size=hair_kernel_size,
+        threshold=hair_threshold,
+        temperature=hair_temperature,
+        density_kernel_size=hair_density_kernel_size,
+        density_threshold=hair_density_threshold,
+        density_temperature=hair_density_temperature,
+        min_length=hair_min_length,
+    )
+    corner_mask = make_dark_corner_mask(
+        image,
+        threshold=corner_threshold,
+        temperature=corner_temperature,
+        margin_ratio=corner_margin_ratio,
+    )
+    return 1.0 - (1.0 - hair_mask) * (1.0 - corner_mask)
+
+
 class EGALite(nn.Module):
     """Add a learned edge-boundary residual to an encoder feature."""
 
-    def __init__(self, channels, eps=1e-6):
+    def __init__(
+        self,
+        channels,
+        eps=1e-6,
+        use_artifact_mask=False,
+        use_region_attention=False,
+        region_kernel_size=3,
+    ):
         super().__init__()
         if channels <= 0:
             raise ValueError("EGALite channels must be positive")
         if eps <= 0:
             raise ValueError("EGALite eps must be positive")
+        if region_kernel_size < 1 or region_kernel_size % 2 == 0:
+            raise ValueError("region_kernel_size must be a positive odd integer")
         self.eps = eps
+        self.use_artifact_mask = use_artifact_mask
+        self.use_region_attention = use_region_attention
+        self.region_kernel_size = region_kernel_size
+        self.branch_names = ["edge", "boundary"]
+        if use_region_attention:
+            self.branch_names.append("region")
         # Scale the complete edge-guided residual with one learnable scalar.
         # Alpha starts at one because the fusion below is zero-initialized;
         # initializing both to zero would block gradients to both parameters.
         self.alpha = nn.Parameter(torch.tensor(1.0))
         self.fusion = nn.Conv2d(
-            channels * 2,
+            channels * len(self.branch_names),
             channels,
             kernel_size=1,
             groups=1,
@@ -102,7 +324,7 @@ class EGALite(nn.Module):
         x_max = x.amax(dim=(2, 3), keepdim=True)
         return (x - x_min) / (x_max - x_min + self.eps)
 
-    def forward(self, x, edge_feature, pred):
+    def forward(self, x, edge_feature, pred, artifact_mask=None):
         tensors = {"x": x, "edge_feature": edge_feature, "pred": pred}
         for name, tensor in tensors.items():
             if tensor.ndim != 4:
@@ -131,6 +353,15 @@ class EGALite(nn.Module):
             raise ValueError("EGALite inputs must be on the same device")
         if x.dtype != edge_feature.dtype or x.dtype != pred.dtype:
             raise ValueError("EGALite inputs must have the same dtype")
+        if self.use_artifact_mask:
+            if artifact_mask is None:
+                raise ValueError("Artifact-aware EGALite requires artifact_mask")
+            if artifact_mask.ndim != 4 or artifact_mask.shape[1] != 1:
+                raise ValueError("artifact_mask must be BCHW with one channel")
+            if artifact_mask.shape[0] != x.shape[0]:
+                raise ValueError("artifact_mask and x must have the same batch size")
+            if artifact_mask.device != x.device or artifact_mask.dtype != x.dtype:
+                raise ValueError("artifact_mask and x must share device and dtype")
 
         # Prediction heads are already trained by deep supervision. Detaching
         # here avoids an extra feedback path through a still-uncertain gate.
@@ -144,7 +375,26 @@ class EGALite(nn.Module):
         edge_att = self._normalize_spatial(torch.abs(edge_map))
         boundary_att = self._normalize_spatial(torch.abs(boundary_map))
 
-        guided = torch.cat((x * edge_att, x * boundary_att), dim=1)
+        if self.use_artifact_mask:
+            artifact_mask = F.interpolate(
+                artifact_mask,
+                size=x.shape[2:],
+                mode="bilinear",
+                align_corners=False,
+            ).clamp(0.0, 1.0)
+            edge_att = edge_att * (1.0 - artifact_mask)
+
+        guided_features = [x * edge_att, x * boundary_att]
+        if self.use_region_attention:
+            region_att = F.max_pool2d(
+                pred_prob,
+                kernel_size=self.region_kernel_size,
+                stride=1,
+                padding=self.region_kernel_size // 2,
+            )
+            guided_features.append(x * region_att)
+
+        guided = torch.cat(guided_features, dim=1)
         delta = self.fusion(guided)
         return x + self.alpha * delta
 
@@ -386,12 +636,88 @@ class EGEUNet(nn.Module):
         gt_ds=True,
         use_ega_lite=False,
         ega_stage=None,
+        ega_enhancement="none",
+        artifact_hair_kernel_size=7,
+        artifact_hair_threshold=0.08,
+        artifact_hair_temperature=0.02,
+        artifact_hair_density_kernel_size=9,
+        artifact_hair_density_threshold=0.5,
+        artifact_hair_density_temperature=0.15,
+        artifact_hair_min_length=17,
+        artifact_corner_threshold=0.12,
+        artifact_corner_temperature=0.02,
+        artifact_corner_margin_ratio=0.25,
     ):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
         self.use_ega_lite = use_ega_lite
+        if not isinstance(ega_enhancement, str):
+            raise ValueError("ega_enhancement must be a string")
+        ega_enhancement = ega_enhancement.lower()
+        supported_enhancements = {"none", "artifact", "region", "combined"}
+        if ega_enhancement not in supported_enhancements:
+            choices = ", ".join(sorted(supported_enhancements))
+            raise ValueError(
+                f"Unsupported ega_enhancement '{ega_enhancement}'. "
+                f"Choose one of: {choices}"
+            )
+        if ega_enhancement != "none" and not use_ega_lite:
+            raise ValueError("ega_enhancement requires use_ega_lite=True")
+        if ega_enhancement != "none" and ega_stage is not None:
+            raise ValueError(
+                "ega_enhancement is defined for the E1+E2 placement; "
+                "do not combine it with ega_stage"
+            )
+        self.ega_enhancement = ega_enhancement
+        self.use_artifact_mask = ega_enhancement in {"artifact", "combined"}
+        self.use_region_attention = ega_enhancement in {"region", "combined"}
+        if artifact_hair_kernel_size < 3 or artifact_hair_kernel_size % 2 == 0:
+            raise ValueError(
+                "artifact_hair_kernel_size must be an odd integer at least 3"
+            )
+        if (
+            artifact_hair_density_kernel_size < 3
+            or artifact_hair_density_kernel_size % 2 == 0
+        ):
+            raise ValueError(
+                "artifact_hair_density_kernel_size must be an odd integer at least 3"
+            )
+        if artifact_hair_min_length < 3 or artifact_hair_min_length % 2 == 0:
+            raise ValueError(
+                "artifact_hair_min_length must be an odd integer at least 3"
+            )
+        for name, value in (
+            ("artifact_hair_threshold", artifact_hair_threshold),
+            ("artifact_hair_density_threshold", artifact_hair_density_threshold),
+            ("artifact_corner_threshold", artifact_corner_threshold),
+        ):
+            if not 0.0 < value < 1.0:
+                raise ValueError(f"{name} must be between zero and one")
+        for name, value in (
+            ("artifact_hair_temperature", artifact_hair_temperature),
+            ("artifact_hair_density_temperature", artifact_hair_density_temperature),
+            ("artifact_corner_temperature", artifact_corner_temperature),
+        ):
+            if value <= 0.0:
+                raise ValueError(f"{name} must be positive")
+        if not 0.0 < artifact_corner_margin_ratio <= 0.5:
+            raise ValueError(
+                "artifact_corner_margin_ratio must be in (0, 0.5]"
+            )
+        self.artifact_mask_config = {
+            "hair_kernel_size": artifact_hair_kernel_size,
+            "hair_threshold": artifact_hair_threshold,
+            "hair_temperature": artifact_hair_temperature,
+            "hair_density_kernel_size": artifact_hair_density_kernel_size,
+            "hair_density_threshold": artifact_hair_density_threshold,
+            "hair_density_temperature": artifact_hair_density_temperature,
+            "hair_min_length": artifact_hair_min_length,
+            "corner_threshold": artifact_corner_threshold,
+            "corner_temperature": artifact_corner_temperature,
+            "corner_margin_ratio": artifact_corner_margin_ratio,
+        }
         if ega_stage is not None:
             if not isinstance(ega_stage, str):
                 raise ValueError("ega_stage must be a string or None")
@@ -488,9 +814,23 @@ class EGEUNet(nn.Module):
 
         # Build EGA-Lite only after initializing the original architecture so
         # common weights stay identical to the baseline for a fixed seed.
-        for stage in self.ega_stages:
-            module_name, channel_index, _ = self._EGA_STAGE_SPECS[stage]
-            setattr(self, module_name, EGALite(c_list[channel_index]))
+        # Conv2d construction consumes random numbers before its weights are
+        # zeroed, so fork/restore RNG as well; otherwise architecture choice
+        # would change the subsequent DataLoader shuffle for the same seed.
+        with torch.random.fork_rng(devices=[]):
+            for stage in self.ega_stages:
+                module_name, channel_index, _ = self._EGA_STAGE_SPECS[stage]
+                region_kernel_size = 5 if stage == "e1" else 3
+                setattr(
+                    self,
+                    module_name,
+                    EGALite(
+                        c_list[channel_index],
+                        use_artifact_mask=self.use_artifact_mask,
+                        use_region_attention=self.use_region_attention,
+                        region_kernel_size=region_kernel_size,
+                    ),
+                )
         self.ega_pyramid_level = max(
             (self._EGA_STAGE_SPECS[stage][2] + 1 for stage in self.ega_stages),
             default=0,
@@ -540,6 +880,15 @@ class EGEUNet(nn.Module):
 
         out = F.gelu(F.max_pool2d(self.ebn1(self.encoder1(x)), 2, 2))
         t1 = out  # b, c0, H/2, W/2
+
+        artifact_mask = None
+        if self.use_artifact_mask:
+            with torch.no_grad():
+                artifact_mask = make_artifact_mask(
+                    x,
+                    output_size=t1.shape[2:],
+                    **self.artifact_mask_config,
+                )
 
         out = F.gelu(F.max_pool2d(self.ebn2(self.encoder2(out)), 2, 2))
         t2 = out  # b, c1, H/4, W/4
@@ -620,7 +969,9 @@ class EGEUNet(nn.Module):
         if self.gt_ds:
             gt_pre2 = self.gt_conv4(out2)
             if "e2" in self.ega_stages:
-                t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2)
+                t2 = self.ega_lite2(
+                    t2, edge_pyramid[2], gt_pre2, artifact_mask=artifact_mask
+                )
             t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(
                 gt_pre2, scale_factor=4, mode="bilinear", align_corners=True
@@ -640,7 +991,9 @@ class EGEUNet(nn.Module):
         if self.gt_ds:
             gt_pre1 = self.gt_conv5(out1)
             if "e1" in self.ega_stages:
-                t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1)
+                t1 = self.ega_lite1(
+                    t1, edge_pyramid[1], gt_pre1, artifact_mask=artifact_mask
+                )
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(
                 gt_pre1, scale_factor=2, mode="bilinear", align_corners=True

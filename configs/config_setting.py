@@ -17,6 +17,17 @@ class setting_config:
         'gt_ds': True,
         'use_ega_lite': True,
         'ega_stage': None,
+        'ega_enhancement': 'none',
+        'artifact_hair_kernel_size': 7,
+        'artifact_hair_threshold': 0.08,
+        'artifact_hair_temperature': 0.02,
+        'artifact_hair_density_kernel_size': 9,
+        'artifact_hair_density_threshold': 0.5,
+        'artifact_hair_density_temperature': 0.15,
+        'artifact_hair_min_length': 17,
+        'artifact_corner_threshold': 0.12,
+        'artifact_corner_temperature': 0.02,
+        'artifact_corner_margin_ratio': 0.25,
     }
 
     datasets = 'isic18' 

@@ -201,6 +201,86 @@ def test_ega_lite_detaches_prediction_guidance():
     assert pred.grad is None
 
 
+def test_artifact_masks_detect_dark_lines_and_corners_without_masking_center():
+    hair_image = torch.ones(1, 3, 64, 64)
+    hair_image[:, :, :, 31:33] = 0.
+    hair_mask = egeunet.make_directional_dark_hair_mask(hair_image)
+
+    assert hair_mask.shape == (1, 1, 64, 64)
+    assert hair_mask[:, :, :, 30:34].mean() > 0.9
+    assert torch.equal(hair_mask[:, :, :, :10], torch.zeros_like(hair_mask[:, :, :, :10]))
+
+    compact_image = torch.ones(1, 3, 64, 64)
+    compact_image[:, :, 28:36, 28:36] = 0.
+    compact_mask = egeunet.make_directional_dark_hair_mask(compact_image)
+    assert compact_mask.max() < 0.05
+
+    corner_image = torch.ones(1, 3, 64, 64)
+    corner_image[:, :, :8, :8] = 0.
+    corner_image[:, :, 28:36, 28:36] = 0.
+    corner_mask = egeunet.make_dark_corner_mask(corner_image)
+
+    assert corner_mask.shape == (1, 1, 64, 64)
+    assert corner_mask[:, :, :8, :8].mean() > 0.5
+    assert torch.equal(
+        corner_mask[:, :, 28:36, 28:36],
+        torch.zeros_like(corner_mask[:, :, 28:36, 28:36]),
+    )
+    assert torch.isfinite(hair_mask).all()
+    assert torch.isfinite(compact_mask).all()
+    assert torch.isfinite(corner_mask).all()
+
+
+def test_artifact_mask_suppresses_only_the_edge_branch():
+    module = egeunet.EGALite(1, use_artifact_mask=True)
+    with torch.no_grad():
+        module.fusion.weight.zero_()
+        module.fusion.weight[:, 0].fill_(1.)
+        module.fusion.bias.zero_()
+
+    x = torch.ones(1, 1, 8, 8)
+    edge_feature = torch.arange(64, dtype=torch.float32).reshape(1, 1, 8, 8)
+    pred = torch.zeros(1, 1, 8, 8)
+    clear_mask = torch.zeros(1, 1, 8, 8)
+    full_mask = torch.ones(1, 1, 8, 8)
+
+    clear_output = module(x, edge_feature, pred, clear_mask)
+    masked_output = module(x, edge_feature, pred, full_mask)
+
+    assert torch.count_nonzero(clear_output - x) > 0
+    torch.testing.assert_close(masked_output, x)
+    with pytest.raises(ValueError, match='requires artifact_mask'):
+        module(x, edge_feature, pred)
+
+
+def test_region_attention_is_soft_dilated_and_prediction_is_detached():
+    module = egeunet.EGALite(
+        1,
+        use_region_attention=True,
+        region_kernel_size=3,
+    )
+    with torch.no_grad():
+        module.fusion.weight.zero_()
+        module.fusion.weight[:, 2].fill_(1.)
+        module.fusion.bias.zero_()
+
+    x = torch.ones(1, 1, 5, 5, requires_grad=True)
+    edge_feature = torch.zeros(1, 1, 5, 5)
+    pred = torch.full((1, 1, 5, 5), -4., requires_grad=True)
+    with torch.no_grad():
+        pred[:, :, 2, 2] = 4.
+
+    output = module(x, edge_feature, pred)
+    expected_attention = F.max_pool2d(torch.sigmoid(pred.detach()), 3, 1, 1)
+
+    torch.testing.assert_close(output - x, expected_attention)
+    output.sum().backward()
+    assert x.grad is not None
+    assert pred.grad is None
+    assert module.branch_names == ['edge', 'boundary', 'region']
+    assert module.fusion.in_channels == 3
+
+
 def test_ega_lite_validates_tensor_contract():
     module = egeunet.EGALite(8)
     x = torch.randn(2, 8, 8, 8)
@@ -375,6 +455,41 @@ def test_baseline_skips_laplacian_and_learnable_fusion_adds_expected_parameters(
         assert torch.equal(baseline_value, enhanced.state_dict()[key])
 
 
+@pytest.mark.parametrize('enhancement', ['none', 'artifact', 'region', 'combined'])
+def test_all_ega_enhancements_start_as_the_exact_baseline(enhancement):
+    torch.manual_seed(42)
+    baseline = _build_model(use_ega_lite=False).eval()
+    torch.manual_seed(42)
+    enhanced = _build_model(
+        use_ega_lite=True,
+        ega_enhancement=enhancement,
+    ).eval()
+    sample = torch.rand(1, 3, 64, 64) * 255.
+
+    with torch.inference_mode():
+        baseline_deep, baseline_output = baseline(sample)
+        enhanced_deep, enhanced_output = enhanced(sample)
+
+    assert torch.equal(baseline_output, enhanced_output)
+    assert all(
+        torch.equal(baseline_item, enhanced_item)
+        for baseline_item, enhanced_item in zip(baseline_deep, enhanced_deep)
+    )
+
+
+@pytest.mark.parametrize('enhancement', ['none', 'artifact', 'region', 'combined'])
+def test_ega_construction_preserves_baseline_rng_state(enhancement):
+    torch.manual_seed(42)
+    _build_model(use_ega_lite=False)
+    expected_next_random_value = torch.rand(16)
+
+    torch.manual_seed(42)
+    _build_model(use_ega_lite=True, ega_enhancement=enhancement)
+    actual_next_random_value = torch.rand(16)
+
+    assert torch.equal(actual_next_random_value, expected_next_random_value)
+
+
 @pytest.mark.parametrize(
     ('stage', 'module_name', 'channels', 'spatial_size', 'pyramid_level'),
     [
@@ -427,6 +542,45 @@ def test_model_rejects_invalid_or_disabled_ega_ablation_stage():
         _build_model(ega_stage=3)
     with pytest.raises(ValueError, match='requires use_ega_lite=True'):
         _build_model(use_ega_lite=False, ega_stage='e3')
+
+
+@pytest.mark.parametrize(
+    ('enhancement', 'expected_in_channels'),
+    [
+        ('artifact', (16, 32)),
+        ('region', (24, 48)),
+        ('combined', (24, 48)),
+    ],
+)
+def test_model_supports_e1_e2_enhancement_modes(
+    enhancement, expected_in_channels
+):
+    model = _build_model(ega_enhancement=enhancement).eval()
+    sample = torch.rand(1, 3, 64, 64) * 255.
+
+    with torch.inference_mode():
+        deep_outputs, final_output = model(sample)
+
+    assert model.ega_stages == ('e1', 'e2')
+    assert model.ega_lite1.fusion.in_channels == expected_in_channels[0]
+    assert model.ega_lite2.fusion.in_channels == expected_in_channels[1]
+    assert all(output.shape == (1, 1, 64, 64) for output in deep_outputs)
+    assert final_output.shape == (1, 1, 64, 64)
+    assert torch.isfinite(final_output).all()
+
+
+def test_model_rejects_invalid_enhancement_configuration():
+    with pytest.raises(ValueError, match='Unsupported ega_enhancement'):
+        _build_model(ega_enhancement='unknown')
+    with pytest.raises(ValueError, match='requires use_ega_lite=True'):
+        _build_model(use_ega_lite=False, ega_enhancement='region')
+    with pytest.raises(ValueError, match=r'E1\+E2 placement'):
+        _build_model(ega_stage='e3', ega_enhancement='artifact')
+    with pytest.raises(ValueError, match='odd integer'):
+        _build_model(
+            ega_enhancement='artifact',
+            artifact_hair_kernel_size=4,
+        )
 
 
 def test_configured_loss_backward_is_finite():

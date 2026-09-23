@@ -37,6 +37,14 @@ def parse_args():
         ),
     )
     parser.add_argument(
+        '--ega-enhancement',
+        choices=('none', 'artifact', 'region', 'combined'),
+        help=(
+            'Enhance the default E1+E2 EGA-Lite placement with artifact-mask '
+            'edge suppression, soft region attention, or both.'
+        ),
+    )
+    parser.add_argument(
         '--eval-split',
         choices=('val', 'test'),
         default='test',
@@ -54,11 +62,22 @@ def apply_cli_overrides(config, args):
         config.model_config['use_ega_lite'] = args.variant == 'ega-lite'
         if args.variant == 'baseline':
             config.model_config['ega_stage'] = None
+            config.model_config['ega_enhancement'] = 'none'
     if args.ega_stage is not None:
         if args.variant == 'baseline':
             raise ValueError('--ega-stage cannot be combined with --variant baseline')
         config.model_config['use_ega_lite'] = True
         config.model_config['ega_stage'] = args.ega_stage
+    if args.ega_enhancement is not None:
+        if args.variant == 'baseline':
+            raise ValueError(
+                '--ega-enhancement cannot be combined with --variant baseline'
+            )
+        if args.ega_stage is not None:
+            raise ValueError('--ega-enhancement cannot be combined with --ega-stage')
+        config.model_config['use_ega_lite'] = True
+        config.model_config['ega_stage'] = None
+        config.model_config['ega_enhancement'] = args.ega_enhancement
     if args.work_dir is not None:
         config.work_dir = os.path.join(args.work_dir, '')
     config.eval_split = args.eval_split
@@ -147,6 +166,37 @@ def main(config):
                         gt_ds=model_cfg['gt_ds'],
                         use_ega_lite=model_cfg.get('use_ega_lite', False),
                         ega_stage=model_cfg.get('ega_stage'),
+                        ega_enhancement=model_cfg.get('ega_enhancement', 'none'),
+                        artifact_hair_kernel_size=model_cfg.get(
+                            'artifact_hair_kernel_size', 7
+                        ),
+                        artifact_hair_threshold=model_cfg.get(
+                            'artifact_hair_threshold', 0.08
+                        ),
+                        artifact_hair_temperature=model_cfg.get(
+                            'artifact_hair_temperature', 0.02
+                        ),
+                        artifact_hair_density_kernel_size=model_cfg.get(
+                            'artifact_hair_density_kernel_size', 9
+                        ),
+                        artifact_hair_density_threshold=model_cfg.get(
+                            'artifact_hair_density_threshold', 0.5
+                        ),
+                        artifact_hair_density_temperature=model_cfg.get(
+                            'artifact_hair_density_temperature', 0.15
+                        ),
+                        artifact_hair_min_length=model_cfg.get(
+                            'artifact_hair_min_length', 17
+                        ),
+                        artifact_corner_threshold=model_cfg.get(
+                            'artifact_corner_threshold', 0.12
+                        ),
+                        artifact_corner_temperature=model_cfg.get(
+                            'artifact_corner_temperature', 0.02
+                        ),
+                        artifact_corner_margin_ratio=model_cfg.get(
+                            'artifact_corner_margin_ratio', 0.25
+                        ),
                         )
     else: raise Exception('network in not right!')
     model = model.cuda()
@@ -249,6 +299,21 @@ def main(config):
             )
             print(f'learned EGA residual scales: {alpha_info}')
             logger.info(f'learned EGA residual scales: {alpha_info}')
+            branch_norms = []
+            for name, module in model.named_modules():
+                if not isinstance(module, EGALite):
+                    continue
+                channels = module.fusion.out_channels
+                for branch_index, branch_name in enumerate(module.branch_names):
+                    branch_weight = module.fusion.weight[
+                        :, branch_index * channels : (branch_index + 1) * channels
+                    ]
+                    branch_norms.append(
+                        f'{name}.{branch_name}={branch_weight.norm().item():.6f}'
+                    )
+            branch_info = ', '.join(branch_norms)
+            print(f'EGA fusion branch weight norms: {branch_info}')
+            logger.info(f'EGA fusion branch weight norms: {branch_info}')
         loss = test_one_epoch(
                 eval_loader,
                 model,
