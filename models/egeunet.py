@@ -287,6 +287,7 @@ class EGALite(nn.Module):
         eps=1e-6,
         use_artifact_mask=False,
         use_region_attention=False,
+        use_attention_mask=False,
         region_kernel_size=3,
     ):
         super().__init__()
@@ -299,14 +300,18 @@ class EGALite(nn.Module):
         self.eps = eps
         self.use_artifact_mask = use_artifact_mask
         self.use_region_attention = use_region_attention
+        self.use_attention_mask = use_attention_mask
         self.region_kernel_size = region_kernel_size
         self.branch_names = ["edge", "boundary"]
         if use_region_attention:
             self.branch_names.append("region")
-        # Scale the complete edge-guided residual with one learnable scalar.
-        # Alpha starts at one because the fusion below is zero-initialized;
-        # initializing both to zero would block gradients to both parameters.
-        self.alpha = nn.Parameter(torch.tensor(1.0))
+        # The original EGA-style attention-mask variant uses its spatial mask
+        # as the residual scale. Keep alpha only for the pre-existing Lite v2
+        # variants so their architecture and checkpoints remain unchanged.
+        if not use_attention_mask:
+            # Alpha starts at one because the fusion below is zero-initialized;
+            # initializing both to zero would block gradients to both parameters.
+            self.alpha = nn.Parameter(torch.tensor(1.0))
         self.fusion = nn.Conv2d(
             channels * len(self.branch_names),
             channels,
@@ -318,6 +323,13 @@ class EGALite(nn.Module):
         # signed correction without perturbing the baseline at initialization.
         nn.init.zeros_(self.fusion.weight)
         nn.init.zeros_(self.fusion.bias)
+        if use_attention_mask:
+            # This is the spatial attention mask from the original EGA block.
+            # It gates the fused correction, rather than independently gating
+            # the handcrafted edge and boundary maps.
+            self.attention_mask = nn.Conv2d(
+                channels, 1, kernel_size=3, padding=1, bias=True
+            )
 
     def _normalize_spatial(self, x):
         x_min = x.amin(dim=(2, 3), keepdim=True)
@@ -396,6 +408,9 @@ class EGALite(nn.Module):
 
         guided = torch.cat(guided_features, dim=1)
         delta = self.fusion(guided)
+        if self.use_attention_mask:
+            attention_mask = torch.sigmoid(self.attention_mask(delta))
+            return x + delta * attention_mask
         return x + self.alpha * delta
 
 
@@ -656,7 +671,9 @@ class EGEUNet(nn.Module):
         if not isinstance(ega_enhancement, str):
             raise ValueError("ega_enhancement must be a string")
         ega_enhancement = ega_enhancement.lower()
-        supported_enhancements = {"none", "artifact", "region", "combined"}
+        supported_enhancements = {
+            "none", "artifact", "region", "combined", "attention"
+        }
         if ega_enhancement not in supported_enhancements:
             choices = ", ".join(sorted(supported_enhancements))
             raise ValueError(
@@ -673,6 +690,7 @@ class EGEUNet(nn.Module):
         self.ega_enhancement = ega_enhancement
         self.use_artifact_mask = ega_enhancement in {"artifact", "combined"}
         self.use_region_attention = ega_enhancement in {"region", "combined"}
+        self.use_attention_mask = ega_enhancement == "attention"
         if artifact_hair_kernel_size < 3 or artifact_hair_kernel_size % 2 == 0:
             raise ValueError(
                 "artifact_hair_kernel_size must be an odd integer at least 3"
@@ -828,6 +846,7 @@ class EGEUNet(nn.Module):
                         c_list[channel_index],
                         use_artifact_mask=self.use_artifact_mask,
                         use_region_attention=self.use_region_attention,
+                        use_attention_mask=self.use_attention_mask,
                         region_kernel_size=region_kernel_size,
                     ),
                 )

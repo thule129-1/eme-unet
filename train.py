@@ -38,10 +38,11 @@ def parse_args():
     )
     parser.add_argument(
         '--ega-enhancement',
-        choices=('none', 'artifact', 'region', 'combined'),
+        choices=('none', 'artifact', 'region', 'combined', 'attention'),
         help=(
             'Enhance the default E1+E2 EGA-Lite placement with artifact-mask '
-            'edge suppression, soft region attention, or both.'
+            'edge suppression, soft region attention, their combination, or '
+            'the original EGA-style fused spatial attention mask.'
         ),
     )
     parser.add_argument(

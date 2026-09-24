@@ -186,6 +186,54 @@ def test_ega_lite_alpha_scales_the_complete_residual():
     torch.testing.assert_close(half_output - x, 0.5 * (full_output - x))
 
 
+def test_ega_lite_attention_mask_gates_the_fused_correction():
+    module = egeunet.EGALite(1, use_attention_mask=True)
+    assert not hasattr(module, 'alpha')
+    with torch.no_grad():
+        module.fusion.weight.fill_(1.)
+        module.fusion.bias.zero_()
+        module.attention_mask.weight.zero_()
+        module.attention_mask.bias.zero_()  # sigmoid(0) = 0.5 everywhere
+
+    x = torch.ones(1, 1, 4, 4)
+    edge_feature = torch.tensor(
+        [[[[0., 1., 2., 3.],
+           [0., 1., 2., 3.],
+           [0., 1., 2., 3.],
+           [0., 1., 2., 3.]]]]
+    )
+    pred = torch.zeros(1, 1, 4, 4)
+
+    without_mask = egeunet.EGALite(1)
+    with torch.no_grad():
+        without_mask.fusion.weight.fill_(1.)
+        without_mask.fusion.bias.zero_()
+
+    masked_correction = module(x, edge_feature, pred) - x
+    unmasked_correction = without_mask(x, edge_feature, pred) - x
+    torch.testing.assert_close(masked_correction, 0.5 * unmasked_correction)
+
+
+def test_ega_lite_attention_mask_receives_gradients_after_fusion_updates():
+    torch.manual_seed(3)
+    module = egeunet.EGALite(2, use_attention_mask=True).train()
+    optimizer = torch.optim.SGD(module.parameters(), lr=0.1)
+    x = torch.randn(1, 2, 8, 8)
+    edge_feature = torch.randn(1, 1, 8, 8)
+    pred = torch.randn(1, 1, 8, 8)
+
+    # Fusion starts at zero, so the first update teaches the correction branch.
+    module(x, edge_feature, pred).sum().backward()
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+
+    module(x, edge_feature, pred).sum().backward()
+    attention_gradient = module.attention_mask.weight.grad
+    assert attention_gradient is not None
+    assert torch.isfinite(attention_gradient).all()
+    assert torch.count_nonzero(attention_gradient) > 0
+
+
 def test_ega_lite_detaches_prediction_guidance():
     module = egeunet.EGALite(8)
     with torch.no_grad():
@@ -455,7 +503,9 @@ def test_baseline_skips_laplacian_and_learnable_fusion_adds_expected_parameters(
         assert torch.equal(baseline_value, enhanced.state_dict()[key])
 
 
-@pytest.mark.parametrize('enhancement', ['none', 'artifact', 'region', 'combined'])
+@pytest.mark.parametrize(
+    'enhancement', ['none', 'artifact', 'region', 'combined', 'attention']
+)
 def test_all_ega_enhancements_start_as_the_exact_baseline(enhancement):
     torch.manual_seed(42)
     baseline = _build_model(use_ega_lite=False).eval()
@@ -477,7 +527,9 @@ def test_all_ega_enhancements_start_as_the_exact_baseline(enhancement):
     )
 
 
-@pytest.mark.parametrize('enhancement', ['none', 'artifact', 'region', 'combined'])
+@pytest.mark.parametrize(
+    'enhancement', ['none', 'artifact', 'region', 'combined', 'attention']
+)
 def test_ega_construction_preserves_baseline_rng_state(enhancement):
     torch.manual_seed(42)
     _build_model(use_ega_lite=False)
@@ -550,6 +602,7 @@ def test_model_rejects_invalid_or_disabled_ega_ablation_stage():
         ('artifact', (16, 32)),
         ('region', (24, 48)),
         ('combined', (24, 48)),
+        ('attention', (16, 32)),
     ],
 )
 def test_model_supports_e1_e2_enhancement_modes(
@@ -564,6 +617,9 @@ def test_model_supports_e1_e2_enhancement_modes(
     assert model.ega_stages == ('e1', 'e2')
     assert model.ega_lite1.fusion.in_channels == expected_in_channels[0]
     assert model.ega_lite2.fusion.in_channels == expected_in_channels[1]
+    if enhancement == 'attention':
+        assert model.ega_lite1.attention_mask.in_channels == 8
+        assert model.ega_lite2.attention_mask.in_channels == 16
     assert all(output.shape == (1, 1, 64, 64) for output in deep_outputs)
     assert final_output.shape == (1, 1, 64, 64)
     assert torch.isfinite(final_output).all()
