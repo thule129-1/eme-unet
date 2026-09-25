@@ -226,7 +226,13 @@ def main(config):
 
     if os.path.exists(resume_model):
         print('#----------Resume Model and Other params----------#')
-        checkpoint = torch.load(resume_model, map_location=torch.device('cpu'))
+        checkpoint = torch.load(
+            resume_model,
+            map_location=torch.device('cpu'),
+            # latest.pth is a locally created training checkpoint containing
+            # optimizer/scheduler state, not a weights-only state dict.
+            weights_only=False,
+        )
         model.load_state_dict(checkpoint['model_state_dict'])
         optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
         scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
@@ -286,7 +292,11 @@ def main(config):
 
     if os.path.exists(os.path.join(checkpoint_dir, 'best.pth')):
         print(f'#----------Evaluating best checkpoint on {config.eval_split}----------#')
-        best_weight = torch.load(config.work_dir + 'checkpoints/best.pth', map_location=torch.device('cpu'))
+        best_weight = torch.load(
+            config.work_dir + 'checkpoints/best.pth',
+            map_location=torch.device('cpu'),
+            weights_only=False,
+        )
         model.load_state_dict(best_weight)
         learned_alphas = {
             name: module.alpha.detach().cpu().item()
