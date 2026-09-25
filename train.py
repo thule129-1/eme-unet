@@ -291,7 +291,7 @@ def main(config):
         learned_alphas = {
             name: module.alpha.detach().cpu().item()
             for name, module in model.named_modules()
-            if isinstance(module, EGALite)
+            if isinstance(module, EGALite) and hasattr(module, 'alpha')
         }
         if learned_alphas:
             alpha_info = ', '.join(
@@ -300,18 +300,19 @@ def main(config):
             )
             print(f'learned EGA residual scales: {alpha_info}')
             logger.info(f'learned EGA residual scales: {alpha_info}')
-            branch_norms = []
-            for name, module in model.named_modules():
-                if not isinstance(module, EGALite):
-                    continue
-                channels = module.fusion.out_channels
-                for branch_index, branch_name in enumerate(module.branch_names):
-                    branch_weight = module.fusion.weight[
-                        :, branch_index * channels : (branch_index + 1) * channels
-                    ]
-                    branch_norms.append(
-                        f'{name}.{branch_name}={branch_weight.norm().item():.6f}'
-                    )
+        branch_norms = []
+        for name, module in model.named_modules():
+            if not isinstance(module, EGALite):
+                continue
+            channels = module.fusion.out_channels
+            for branch_index, branch_name in enumerate(module.branch_names):
+                branch_weight = module.fusion.weight[
+                    :, branch_index * channels : (branch_index + 1) * channels
+                ]
+                branch_norms.append(
+                    f'{name}.{branch_name}={branch_weight.norm().item():.6f}'
+                )
+        if branch_norms:
             branch_info = ', '.join(branch_norms)
             print(f'EGA fusion branch weight norms: {branch_info}')
             logger.info(f'EGA fusion branch weight norms: {branch_info}')
