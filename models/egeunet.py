@@ -288,6 +288,7 @@ class EGALite(nn.Module):
         use_artifact_mask=False,
         use_region_attention=False,
         use_attention_mask=False,
+        use_reverse_attention=False,
         region_kernel_size=3,
     ):
         super().__init__()
@@ -301,10 +302,13 @@ class EGALite(nn.Module):
         self.use_artifact_mask = use_artifact_mask
         self.use_region_attention = use_region_attention
         self.use_attention_mask = use_attention_mask
+        self.use_reverse_attention = use_reverse_attention
         self.region_kernel_size = region_kernel_size
         self.branch_names = ["edge", "boundary"]
         if use_region_attention:
             self.branch_names.append("region")
+        if use_reverse_attention:
+            self.branch_names.append("reverse")
         # The original EGA-style attention-mask variant uses its spatial mask
         # as the residual scale. Keep alpha only for the pre-existing Lite v2
         # variants so their architecture and checkpoints remain unchanged.
@@ -405,6 +409,8 @@ class EGALite(nn.Module):
                 padding=self.region_kernel_size // 2,
             )
             guided_features.append(x * region_att)
+        if self.use_reverse_attention:
+            guided_features.append(x * (1.0 - pred_prob))
 
         guided = torch.cat(guided_features, dim=1)
         delta = self.fusion(guided)
@@ -412,6 +418,57 @@ class EGALite(nn.Module):
             attention_mask = torch.sigmoid(self.attention_mask(delta))
             return x + delta * attention_mask
         return x + self.alpha * delta
+
+
+class EdgeRegionBridge(nn.Module):
+    """Fuse encoder edge detail with decoder region context without GAB."""
+
+    def __init__(self, channels):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError("EdgeRegionBridge channels must be positive")
+        self.reverse_fusion = nn.Conv2d(channels, channels, kernel_size=1)
+        self.reverse_mask = nn.Conv2d(
+            channels, 1, kernel_size=3, padding=1, bias=True
+        )
+        self.fusion = nn.Conv2d(2 * channels, channels, kernel_size=1)
+        self.fusion_mask = nn.Conv2d(
+            channels, 1, kernel_size=3, padding=1, bias=True
+        )
+        # Both paths begin as identity mappings of the decoder feature. This
+        # lets the model learn reverse and edge corrections progressively.
+        nn.init.zeros_(self.reverse_fusion.weight)
+        nn.init.zeros_(self.reverse_fusion.bias)
+        nn.init.zeros_(self.fusion.weight)
+        nn.init.zeros_(self.fusion.bias)
+
+    def forward(self, encoder_feature, decoder_feature, higher_prediction):
+        if encoder_feature.shape != decoder_feature.shape:
+            raise ValueError(
+                "EdgeRegionBridge encoder and decoder features must have the same shape"
+            )
+        if (
+            higher_prediction.ndim != 4
+            or higher_prediction.shape[0] != decoder_feature.shape[0]
+            or higher_prediction.shape[1] != 1
+            or higher_prediction.shape[2:] != decoder_feature.shape[2:]
+        ):
+            raise ValueError(
+                "EdgeRegionBridge higher_prediction must be a single-channel "
+                "map matching the decoder feature size"
+            )
+
+        reverse_att = 1.0 - torch.sigmoid(higher_prediction.detach())
+        reverse_delta = self.reverse_fusion(decoder_feature * reverse_att)
+        decoder_feature = decoder_feature + reverse_delta * torch.sigmoid(
+            self.reverse_mask(reverse_delta)
+        )
+        fusion_delta = self.fusion(
+            torch.cat([encoder_feature, decoder_feature], dim=1)
+        )
+        return decoder_feature + fusion_delta * torch.sigmoid(
+            self.fusion_mask(fusion_delta)
+        )
 
 
 class DepthWiseConv2d(nn.Module):
@@ -672,7 +729,7 @@ class EGEUNet(nn.Module):
             raise ValueError("ega_enhancement must be a string")
         ega_enhancement = ega_enhancement.lower()
         supported_enhancements = {
-            "none", "artifact", "region", "combined", "attention"
+            "none", "artifact", "region", "combined", "attention", "mega_bridge"
         }
         if ega_enhancement not in supported_enhancements:
             choices = ", ".join(sorted(supported_enhancements))
@@ -684,13 +741,15 @@ class EGEUNet(nn.Module):
             raise ValueError("ega_enhancement requires use_ega_lite=True")
         if ega_enhancement != "none" and ega_stage is not None:
             raise ValueError(
-                "ega_enhancement is defined for the E1+E2 placement; "
+                "ega_enhancement selects its own EGA placement; "
                 "do not combine it with ega_stage"
             )
         self.ega_enhancement = ega_enhancement
+        self.use_mega_bridge = ega_enhancement == "mega_bridge"
         self.use_artifact_mask = ega_enhancement in {"artifact", "combined"}
         self.use_region_attention = ega_enhancement in {"region", "combined"}
-        self.use_attention_mask = ega_enhancement == "attention"
+        self.use_attention_mask = ega_enhancement in {"attention", "mega_bridge"}
+        self.use_reverse_attention = False
         if artifact_hair_kernel_size < 3 or artifact_hair_kernel_size % 2 == 0:
             raise ValueError(
                 "artifact_hair_kernel_size must be an odd integer at least 3"
@@ -750,13 +809,14 @@ class EGEUNet(nn.Module):
         # None preserves the original EGA-Lite experiment at E1 + E2. An
         # explicit stage enables exactly one gate for stage-wise ablation.
         self.ega_stage = ega_stage
-        self.ega_stages = (
-            ("e1", "e2")
-            if use_ega_lite and ega_stage is None
-            else ((ega_stage,) if use_ega_lite else ())
-        )
+        if use_ega_lite and self.use_mega_bridge:
+            self.ega_stages = ("e1", "e2", "e3", "e4")
+        elif use_ega_lite and ega_stage is None:
+            self.ega_stages = ("e1", "e2")
+        else:
+            self.ega_stages = (ega_stage,) if use_ega_lite else ()
         if use_ega_lite:
-            if not bridge:
+            if not bridge and not self.use_mega_bridge:
                 raise ValueError("use_ega_lite=True requires bridge=True")
             if not gt_ds:
                 raise ValueError(
@@ -785,7 +845,7 @@ class EGEUNet(nn.Module):
             Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
         )
 
-        if bridge:
+        if bridge and not self.use_mega_bridge:
             self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
             self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
             self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
@@ -847,9 +907,18 @@ class EGEUNet(nn.Module):
                         use_artifact_mask=self.use_artifact_mask,
                         use_region_attention=self.use_region_attention,
                         use_attention_mask=self.use_attention_mask,
+                        use_reverse_attention=self.use_reverse_attention,
                         region_kernel_size=region_kernel_size,
                     ),
                 )
+                if self.use_mega_bridge:
+                    setattr(
+                        self,
+                        f"edge_region_bridge{stage[-1]}",
+                        EdgeRegionBridge(c_list[channel_index]),
+                    )
+            if self.use_mega_bridge:
+                self.edge_region_bridge5 = EdgeRegionBridge(c_list[4])
         self.ega_pyramid_level = max(
             (self._EGA_STAGE_SPECS[stage][2] + 1 for stage in self.ega_stages),
             default=0,
@@ -923,6 +992,90 @@ class EGEUNet(nn.Module):
 
         out = F.gelu(self.encoder6(out))  # b, c5, H/32, W/32
         t6 = out
+
+        if self.use_mega_bridge:
+            # Decoder region features are refined by reverse attention, then
+            # fused with EGA-enhanced encoder detail. GAB is absent.
+            out5 = F.gelu(self.dbn1(self.decoder1(t6)))
+            gt_pre5 = self.gt_conv1(out5)
+            # E5 has no deeper decoder prediction for EGA. It uses its own
+            # coarse prediction only for reverse refinement, then fuses the
+            # unmodified encoder skip with the refined decoder feature.
+            out5 = self.edge_region_bridge5(t5, out5, gt_pre5)
+            gt_pre5 = self.gt_conv1(out5)
+
+            pred4 = F.interpolate(
+                gt_pre5, size=t4.shape[2:], mode="bilinear", align_corners=True
+            )
+            decoder4 = F.gelu(
+                F.interpolate(
+                    self.dbn2(self.decoder2(out5)), scale_factor=(2, 2),
+                    mode="bilinear", align_corners=True,
+                )
+            )
+            encoder4 = self.ega_lite4(t4, edge_pyramid[4], pred4)
+            out4 = self.edge_region_bridge4(encoder4, decoder4, pred4)
+            gt_pre4 = self.gt_conv2(out4)
+
+            pred3 = F.interpolate(
+                gt_pre4, size=t3.shape[2:], mode="bilinear", align_corners=True
+            )
+            decoder3 = F.gelu(
+                F.interpolate(
+                    self.dbn3(self.decoder3(out4)), scale_factor=(2, 2),
+                    mode="bilinear", align_corners=True,
+                )
+            )
+            encoder3 = self.ega_lite3(t3, edge_pyramid[3], pred3)
+            out3 = self.edge_region_bridge3(encoder3, decoder3, pred3)
+            gt_pre3 = self.gt_conv3(out3)
+
+            pred2 = F.interpolate(
+                gt_pre3, size=t2.shape[2:], mode="bilinear", align_corners=True
+            )
+            decoder2 = F.gelu(
+                F.interpolate(
+                    self.dbn4(self.decoder4(out3)), scale_factor=(2, 2),
+                    mode="bilinear", align_corners=True,
+                )
+            )
+            encoder2 = self.ega_lite2(t2, edge_pyramid[2], pred2)
+            out2 = self.edge_region_bridge2(encoder2, decoder2, pred2)
+            gt_pre2 = self.gt_conv4(out2)
+
+            pred1 = F.interpolate(
+                gt_pre2, size=t1.shape[2:], mode="bilinear", align_corners=True
+            )
+            decoder1 = F.gelu(
+                F.interpolate(
+                    self.dbn5(self.decoder5(out2)), scale_factor=(2, 2),
+                    mode="bilinear", align_corners=True,
+                )
+            )
+            encoder1 = self.ega_lite1(t1, edge_pyramid[1], pred1)
+            out1 = self.edge_region_bridge1(encoder1, decoder1, pred1)
+            gt_pre1 = self.gt_conv5(out1)
+            out0 = F.interpolate(
+                self.final(out1), scale_factor=(2, 2),
+                mode="bilinear", align_corners=True,
+            )
+            return (
+                torch.sigmoid(
+                    F.interpolate(gt_pre5, scale_factor=32, mode="bilinear", align_corners=True)
+                ),
+                torch.sigmoid(
+                    F.interpolate(gt_pre4, scale_factor=16, mode="bilinear", align_corners=True)
+                ),
+                torch.sigmoid(
+                    F.interpolate(gt_pre3, scale_factor=8, mode="bilinear", align_corners=True)
+                ),
+                torch.sigmoid(
+                    F.interpolate(gt_pre2, scale_factor=4, mode="bilinear", align_corners=True)
+                ),
+                torch.sigmoid(
+                    F.interpolate(gt_pre1, scale_factor=2, mode="bilinear", align_corners=True)
+                ),
+            ), torch.sigmoid(out0)
 
         out5 = F.gelu(self.dbn1(self.decoder1(out)))  # b, c4, H/32, W/32
         if self.gt_ds:

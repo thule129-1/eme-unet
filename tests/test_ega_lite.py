@@ -625,12 +625,43 @@ def test_model_supports_e1_e2_enhancement_modes(
     assert torch.isfinite(final_output).all()
 
 
+def test_mega_bridge_replaces_gab_with_all_scale_reverse_attention_ega():
+    model = _build_model(ega_enhancement='mega_bridge').eval()
+    sample = torch.rand(1, 3, 64, 64) * 255.
+
+    assert model.ega_stages == ('e1', 'e2', 'e3', 'e4')
+    assert not hasattr(model, 'GAB1')
+    assert not hasattr(model, 'GAB2')
+    assert not hasattr(model, 'GAB3')
+    assert not hasattr(model, 'GAB4')
+    assert not hasattr(model, 'GAB5')
+    assert isinstance(model.edge_region_bridge5, egeunet.EdgeRegionBridge)
+    assert model.edge_region_bridge5.reverse_fusion.in_channels == 48
+    assert model.edge_region_bridge5.fusion.in_channels == 96
+    for stage, channels in ((1, 8), (2, 16), (3, 24), (4, 32)):
+        module = getattr(model, f'ega_lite{stage}')
+        assert module.use_attention_mask
+        assert not hasattr(module, 'alpha')
+        assert module.fusion.in_channels == 2 * channels
+        bridge = getattr(model, f'edge_region_bridge{stage}')
+        assert isinstance(bridge, egeunet.EdgeRegionBridge)
+        assert bridge.reverse_fusion.in_channels == channels
+        assert bridge.fusion.in_channels == 2 * channels
+
+    with torch.inference_mode():
+        deep_outputs, final_output = model(sample)
+
+    assert all(output.shape == (1, 1, 64, 64) for output in deep_outputs)
+    assert final_output.shape == (1, 1, 64, 64)
+    assert torch.isfinite(final_output).all()
+
+
 def test_model_rejects_invalid_enhancement_configuration():
     with pytest.raises(ValueError, match='Unsupported ega_enhancement'):
         _build_model(ega_enhancement='unknown')
     with pytest.raises(ValueError, match='requires use_ega_lite=True'):
         _build_model(use_ega_lite=False, ega_enhancement='region')
-    with pytest.raises(ValueError, match=r'E1\+E2 placement'):
+    with pytest.raises(ValueError, match='do not combine'):
         _build_model(ega_stage='e3', ega_enhancement='artifact')
     with pytest.raises(ValueError, match='odd integer'):
         _build_model(
