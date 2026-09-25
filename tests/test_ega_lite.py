@@ -656,6 +656,112 @@ def test_ega_v3_replaces_gab_with_all_scale_reverse_attention_ega():
     assert torch.isfinite(final_output).all()
 
 
+def test_ega_v3_1_adds_encoder_refined_residual_at_every_bridge():
+    model = _build_model(ega_enhancement='ega_v3_1').eval()
+    sample = torch.rand(1, 3, 64, 64) * 255.
+
+    assert model.ega_stages == ('e1', 'e2', 'e3', 'e4')
+    assert not hasattr(model, 'GAB1')
+    for stage in range(1, 6):
+        bridge = getattr(model, f'edge_region_bridge{stage}')
+        assert bridge.fusion_mode == 'encoder_residual'
+        assert bridge.grouped_dilated_fusion is None
+
+    with torch.inference_mode():
+        deep_outputs, final_output = model(sample)
+
+    assert all(output.shape == (1, 1, 64, 64) for output in deep_outputs)
+    assert final_output.shape == (1, 1, 64, 64)
+    assert torch.isfinite(final_output).all()
+
+
+@pytest.mark.parametrize(
+    ('enhancement', 'fusion_mode'),
+    [
+        ('ega_v3_1_weighted', 'weighted_residual'),
+        ('ega_v3_2', 'weighted_sum'),
+        ('ega_v3_2_projected', 'projected'),
+    ],
+)
+def test_ega_v3_fusion_ablations_have_the_expected_bridge_modes(
+    enhancement, fusion_mode
+):
+    model = _build_model(ega_enhancement=enhancement).eval()
+    sample = torch.rand(1, 3, 64, 64) * 255.
+
+    assert model.ega_stages == ('e1', 'e2', 'e3', 'e4')
+    assert not hasattr(model, 'GAB1')
+    for stage in range(1, 6):
+        bridge = getattr(model, f'edge_region_bridge{stage}')
+        assert bridge.fusion_mode == fusion_mode
+        assert bridge.grouped_dilated_fusion is None
+        if fusion_mode == 'weighted_residual':
+            assert bridge.encoder_scale.item() == 1.0
+            assert bridge.decoder_scale.item() == 1.0
+            assert bridge.fusion_scale.item() == 1.0
+        elif fusion_mode == 'weighted_sum':
+            assert bridge.fusion is None
+            assert bridge.fusion_mask is None
+            assert bridge.encoder_scale.item() == 1.0
+            assert bridge.decoder_scale.item() == 1.0
+        else:
+            assert bridge.fusion is None
+            assert bridge.fusion_mask is None
+
+    with torch.inference_mode():
+        deep_outputs, final_output = model(sample)
+
+    assert all(output.shape == (1, 1, 64, 64) for output in deep_outputs)
+    assert final_output.shape == (1, 1, 64, 64)
+    assert torch.isfinite(final_output).all()
+
+
+@pytest.mark.parametrize(
+    ('fusion_mode', 'expects_encoder_residual'),
+    [
+        ('residual', False),
+        ('encoder_residual', True),
+        ('weighted_residual', True),
+        ('weighted_sum', True),
+        ('projected', True),
+    ],
+)
+def test_edge_region_bridge_fusion_modes_have_expected_initial_outputs(
+    fusion_mode, expects_encoder_residual
+):
+    bridge = egeunet.EdgeRegionBridge(8, fusion_mode=fusion_mode).eval()
+    encoder = torch.randn(2, 8, 16, 16)
+    decoder = torch.randn(2, 8, 16, 16)
+    prediction = torch.randn(2, 1, 16, 16)
+
+    with torch.inference_mode():
+        output = bridge(encoder, decoder, prediction)
+
+    expected = decoder + encoder if expects_encoder_residual else decoder
+    torch.testing.assert_close(output, expected)
+
+
+@pytest.mark.parametrize(
+    'enhancement', ['ega_v3_1_weighted', 'ega_v3_2', 'ega_v3_2_projected']
+)
+def test_ega_v3_fusion_ablations_match_ega_v3_1_at_initialization(enhancement):
+    torch.manual_seed(42)
+    ega_v3_1 = _build_model(ega_enhancement='ega_v3_1').eval()
+    torch.manual_seed(42)
+    ablation = _build_model(ega_enhancement=enhancement).eval()
+    sample = torch.rand(1, 3, 64, 64) * 255.
+
+    with torch.inference_mode():
+        ega_v3_1_deep, ega_v3_1_output = ega_v3_1(sample)
+        ablation_deep, ablation_output = ablation(sample)
+
+    assert torch.equal(ablation_output, ega_v3_1_output)
+    assert all(
+        torch.equal(ablation_item, ega_v3_1_item)
+        for ablation_item, ega_v3_1_item in zip(ablation_deep, ega_v3_1_deep)
+    )
+
+
 def test_ega_v3_dilated_fusion_uses_gab_dilation_rates():
     model = _build_model(ega_enhancement='ega_v3_dilated_fusion').eval()
     sample = torch.rand(1, 3, 64, 64) * 255.

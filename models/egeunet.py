@@ -459,31 +459,77 @@ class GroupedDilatedFusion(nn.Module):
 class EdgeRegionBridge(nn.Module):
     """Fuse encoder edge detail with decoder region context without GAB."""
 
-    def __init__(self, channels, use_grouped_dilated_fusion=False):
+    def __init__(
+        self,
+        channels,
+        use_grouped_dilated_fusion=False,
+        dilated_fusion_rates=(1, 2, 5, 7),
+        fusion_mode="residual",
+    ):
         super().__init__()
         if channels <= 0:
             raise ValueError("EdgeRegionBridge channels must be positive")
+        supported_fusion_modes = {
+            "residual",
+            "encoder_residual",
+            "weighted_residual",
+            "weighted_sum",
+            "projected",
+        }
+        if fusion_mode not in supported_fusion_modes:
+            choices = ", ".join(sorted(supported_fusion_modes))
+            raise ValueError(
+                f"Unsupported EdgeRegionBridge fusion_mode '{fusion_mode}'. "
+                f"Choose one of: {choices}"
+            )
+        if use_grouped_dilated_fusion and fusion_mode != "residual":
+            raise ValueError(
+                "Grouped dilated fusion is only supported by residual fusion mode"
+            )
+        self.fusion_mode = fusion_mode
         self.reverse_fusion = nn.Conv2d(channels, channels, kernel_size=1)
         self.reverse_mask = nn.Conv2d(
             channels, 1, kernel_size=3, padding=1, bias=True
         )
-        self.fusion = nn.Conv2d(2 * channels, channels, kernel_size=1)
-        self.fusion_mask = nn.Conv2d(
-            channels, 1, kernel_size=3, padding=1, bias=True
-        )
+        if fusion_mode in {"residual", "encoder_residual", "weighted_residual"}:
+            self.fusion = nn.Conv2d(2 * channels, channels, kernel_size=1)
+            self.fusion_mask = nn.Conv2d(
+                channels, 1, kernel_size=3, padding=1, bias=True
+            )
+        else:
+            self.fusion = None
+            self.fusion_mask = None
+        if fusion_mode == "weighted_residual":
+            self.encoder_scale = nn.Parameter(torch.tensor(1.0))
+            self.decoder_scale = nn.Parameter(torch.tensor(1.0))
+            self.fusion_scale = nn.Parameter(torch.tensor(1.0))
+        elif fusion_mode == "weighted_sum":
+            self.encoder_scale = nn.Parameter(torch.tensor(1.0))
+            self.decoder_scale = nn.Parameter(torch.tensor(1.0))
+        elif fusion_mode == "projected":
+            self.project = nn.Conv2d(2 * channels, channels, kernel_size=1, bias=True)
+            with torch.no_grad():
+                self.project.weight.zero_()
+                channel_indices = torch.arange(channels)
+                self.project.weight[channel_indices, channel_indices, 0, 0] = 1.0
+                self.project.weight[channel_indices, channels + channel_indices, 0, 0] = 1.0
+                self.project.bias.zero_()
         if use_grouped_dilated_fusion:
             # Do not let this ablation alter the random initialization of
             # EGA/bridge modules constructed at later scales.
             with torch.random.fork_rng(devices=[]):
-                self.grouped_dilated_fusion = GroupedDilatedFusion(channels)
+                self.grouped_dilated_fusion = GroupedDilatedFusion(
+                    channels, d_list=dilated_fusion_rates
+                )
         else:
             self.grouped_dilated_fusion = None
         # Both paths begin as identity mappings of the decoder feature. This
         # lets the model learn reverse and edge corrections progressively.
         nn.init.zeros_(self.reverse_fusion.weight)
         nn.init.zeros_(self.reverse_fusion.bias)
-        nn.init.zeros_(self.fusion.weight)
-        nn.init.zeros_(self.fusion.bias)
+        if self.fusion is not None:
+            nn.init.zeros_(self.fusion.weight)
+            nn.init.zeros_(self.fusion.bias)
 
     def forward(self, encoder_feature, decoder_feature, higher_prediction):
         if encoder_feature.shape != decoder_feature.shape:
@@ -506,13 +552,26 @@ class EdgeRegionBridge(nn.Module):
         decoder_feature = decoder_feature + reverse_delta * torch.sigmoid(
             self.reverse_mask(reverse_delta)
         )
-        fusion_delta = self.fusion(
-            torch.cat([encoder_feature, decoder_feature], dim=1)
-        )
+        if self.fusion_mode == "weighted_sum":
+            return (
+                self.encoder_scale * encoder_feature
+                + self.decoder_scale * decoder_feature
+            )
+        if self.fusion_mode == "projected":
+            return self.project(torch.cat([encoder_feature, decoder_feature], dim=1))
+
+        fusion_delta = self.fusion(torch.cat([encoder_feature, decoder_feature], dim=1))
         if self.grouped_dilated_fusion is not None:
             fusion_delta = self.grouped_dilated_fusion(fusion_delta)
-        return decoder_feature + fusion_delta * torch.sigmoid(
-            self.fusion_mask(fusion_delta)
+        gated_fusion = fusion_delta * torch.sigmoid(self.fusion_mask(fusion_delta))
+        if self.fusion_mode == "residual":
+            return decoder_feature + gated_fusion
+        if self.fusion_mode == "encoder_residual":
+            return encoder_feature + decoder_feature + gated_fusion
+        return (
+            self.encoder_scale * encoder_feature
+            + self.decoder_scale * decoder_feature
+            + self.fusion_scale * gated_fusion
         )
 
 
@@ -775,7 +834,8 @@ class EGEUNet(nn.Module):
         ega_enhancement = ega_enhancement.lower()
         supported_enhancements = {
             "none", "artifact", "region", "combined", "attention", "ega_v3",
-            "ega_v3_dilated_fusion", "mega_bridge",
+            "ega_v3_1", "ega_v3_1_weighted", "ega_v3_2",
+            "ega_v3_2_projected", "ega_v3_dilated_fusion", "mega_bridge",
         }
         if ega_enhancement not in supported_enhancements:
             choices = ", ".join(sorted(supported_enhancements))
@@ -795,12 +855,24 @@ class EGEUNet(nn.Module):
         if ega_enhancement == "mega_bridge":
             ega_enhancement = "ega_v3"
         self.ega_enhancement = ega_enhancement
-        self.use_ega_v3 = ega_enhancement in {"ega_v3", "ega_v3_dilated_fusion"}
+        self.use_ega_v3 = ega_enhancement in {
+            "ega_v3", "ega_v3_1", "ega_v3_dilated_fusion",
+            "ega_v3_1_weighted", "ega_v3_2", "ega_v3_2_projected",
+        }
         self.use_grouped_dilated_fusion = ega_enhancement == "ega_v3_dilated_fusion"
+        self.ega_v3_fusion_mode = {
+            "ega_v3": "residual",
+            "ega_v3_1": "encoder_residual",
+            "ega_v3_1_weighted": "weighted_residual",
+            "ega_v3_2": "weighted_sum",
+            "ega_v3_2_projected": "projected",
+            "ega_v3_dilated_fusion": "residual",
+        }.get(ega_enhancement)
         self.use_artifact_mask = ega_enhancement in {"artifact", "combined"}
         self.use_region_attention = ega_enhancement in {"region", "combined"}
         self.use_attention_mask = ega_enhancement in {
-            "attention", "ega_v3", "ega_v3_dilated_fusion"
+            "attention", "ega_v3", "ega_v3_1", "ega_v3_1_weighted",
+            "ega_v3_2", "ega_v3_2_projected", "ega_v3_dilated_fusion",
         }
         self.use_reverse_attention = False
         if artifact_hair_kernel_size < 3 or artifact_hair_kernel_size % 2 == 0:
@@ -971,12 +1043,14 @@ class EGEUNet(nn.Module):
                         EdgeRegionBridge(
                             c_list[channel_index],
                             use_grouped_dilated_fusion=self.use_grouped_dilated_fusion,
+                            fusion_mode=self.ega_v3_fusion_mode,
                         ),
                     )
             if self.use_ega_v3:
                 self.edge_region_bridge5 = EdgeRegionBridge(
                     c_list[4],
                     use_grouped_dilated_fusion=self.use_grouped_dilated_fusion,
+                    fusion_mode=self.ega_v3_fusion_mode,
                 )
         self.ega_pyramid_level = max(
             (self._EGA_STAGE_SPECS[stage][2] + 1 for stage in self.ega_stages),

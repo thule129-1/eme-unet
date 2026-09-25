@@ -40,7 +40,8 @@ def parse_args():
         '--ega-enhancement',
         choices=(
             'none', 'artifact', 'region', 'combined', 'attention', 'ega_v3',
-            'ega_v3_dilated_fusion', 'mega_bridge',
+            'ega_v3_1', 'ega_v3_1_weighted', 'ega_v3_2',
+            'ega_v3_2_projected', 'ega_v3_dilated_fusion', 'mega_bridge',
         ),
         help=(
             'Enhance the default E1+E2 EGA-Lite placement with artifact-mask '
@@ -49,6 +50,11 @@ def parse_args():
             'EGA v3: E1--E4 edge-region bridge that replaces GAB. '
             'EGA v3 dilated fusion adds grouped depth-wise fusion with '
             'dilation rates 1, 2, 5, and 7. '
+            'EGA v3.1 adds the refined encoder feature directly to every '
+            'edge-region bridge output. '
+            'EGA v3.1 weighted learns residual scales for encoder, decoder, '
+            'and fusion. EGA v3.2 learns encoder and decoder scales without '
+            'a fusion branch; EGA v3.2 projected fuses them with Conv1x1. '
             '`mega_bridge` is retained as a legacy alias for EGA v3.'
         ),
     )
