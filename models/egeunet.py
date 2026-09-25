@@ -420,10 +420,46 @@ class EGALite(nn.Module):
         return x + self.alpha * delta
 
 
+class GroupedDilatedFusion(nn.Module):
+    """Mix a fusion residual over GAB's four dilation scales."""
+
+    def __init__(self, channels, d_list=(1, 2, 5, 7)):
+        super().__init__()
+        if channels <= 0 or channels % 4 != 0:
+            raise ValueError("GroupedDilatedFusion channels must be positive and divisible by 4")
+        if len(d_list) != 4 or any(dilation <= 0 for dilation in d_list):
+            raise ValueError("GroupedDilatedFusion requires four positive dilation rates")
+        group_channels = channels // 4
+        self.d_list = tuple(d_list)
+        # Bias-free depth-wise convolutions preserve an exact zero residual at
+        # initialization, while the nonzero projection keeps gradients flowing
+        # back to EdgeRegionBridge.fusion.
+        self.branches = nn.ModuleList(
+            nn.Conv2d(
+                group_channels,
+                group_channels,
+                kernel_size=3,
+                padding=dilation,
+                dilation=dilation,
+                groups=group_channels,
+                bias=False,
+            )
+            for dilation in self.d_list
+        )
+        self.project = nn.Conv2d(channels, channels, kernel_size=1, bias=False)
+
+    def forward(self, x):
+        groups = torch.chunk(x, 4, dim=1)
+        x = torch.cat(
+            [branch(group) for branch, group in zip(self.branches, groups)], dim=1
+        )
+        return self.project(x)
+
+
 class EdgeRegionBridge(nn.Module):
     """Fuse encoder edge detail with decoder region context without GAB."""
 
-    def __init__(self, channels):
+    def __init__(self, channels, use_grouped_dilated_fusion=False):
         super().__init__()
         if channels <= 0:
             raise ValueError("EdgeRegionBridge channels must be positive")
@@ -435,6 +471,13 @@ class EdgeRegionBridge(nn.Module):
         self.fusion_mask = nn.Conv2d(
             channels, 1, kernel_size=3, padding=1, bias=True
         )
+        if use_grouped_dilated_fusion:
+            # Do not let this ablation alter the random initialization of
+            # EGA/bridge modules constructed at later scales.
+            with torch.random.fork_rng(devices=[]):
+                self.grouped_dilated_fusion = GroupedDilatedFusion(channels)
+        else:
+            self.grouped_dilated_fusion = None
         # Both paths begin as identity mappings of the decoder feature. This
         # lets the model learn reverse and edge corrections progressively.
         nn.init.zeros_(self.reverse_fusion.weight)
@@ -466,6 +509,8 @@ class EdgeRegionBridge(nn.Module):
         fusion_delta = self.fusion(
             torch.cat([encoder_feature, decoder_feature], dim=1)
         )
+        if self.grouped_dilated_fusion is not None:
+            fusion_delta = self.grouped_dilated_fusion(fusion_delta)
         return decoder_feature + fusion_delta * torch.sigmoid(
             self.fusion_mask(fusion_delta)
         )
@@ -729,7 +774,8 @@ class EGEUNet(nn.Module):
             raise ValueError("ega_enhancement must be a string")
         ega_enhancement = ega_enhancement.lower()
         supported_enhancements = {
-            "none", "artifact", "region", "combined", "attention", "mega_bridge"
+            "none", "artifact", "region", "combined", "attention", "ega_v3",
+            "ega_v3_dilated_fusion", "mega_bridge",
         }
         if ega_enhancement not in supported_enhancements:
             choices = ", ".join(sorted(supported_enhancements))
@@ -744,11 +790,18 @@ class EGEUNet(nn.Module):
                 "ega_enhancement selects its own EGA placement; "
                 "do not combine it with ega_stage"
             )
+        # ``mega_bridge`` was the working name during development. Keep it as
+        # an input alias so old experiment configs remain runnable.
+        if ega_enhancement == "mega_bridge":
+            ega_enhancement = "ega_v3"
         self.ega_enhancement = ega_enhancement
-        self.use_mega_bridge = ega_enhancement == "mega_bridge"
+        self.use_ega_v3 = ega_enhancement in {"ega_v3", "ega_v3_dilated_fusion"}
+        self.use_grouped_dilated_fusion = ega_enhancement == "ega_v3_dilated_fusion"
         self.use_artifact_mask = ega_enhancement in {"artifact", "combined"}
         self.use_region_attention = ega_enhancement in {"region", "combined"}
-        self.use_attention_mask = ega_enhancement in {"attention", "mega_bridge"}
+        self.use_attention_mask = ega_enhancement in {
+            "attention", "ega_v3", "ega_v3_dilated_fusion"
+        }
         self.use_reverse_attention = False
         if artifact_hair_kernel_size < 3 or artifact_hair_kernel_size % 2 == 0:
             raise ValueError(
@@ -809,14 +862,14 @@ class EGEUNet(nn.Module):
         # None preserves the original EGA-Lite experiment at E1 + E2. An
         # explicit stage enables exactly one gate for stage-wise ablation.
         self.ega_stage = ega_stage
-        if use_ega_lite and self.use_mega_bridge:
+        if use_ega_lite and self.use_ega_v3:
             self.ega_stages = ("e1", "e2", "e3", "e4")
         elif use_ega_lite and ega_stage is None:
             self.ega_stages = ("e1", "e2")
         else:
             self.ega_stages = (ega_stage,) if use_ega_lite else ()
         if use_ega_lite:
-            if not bridge and not self.use_mega_bridge:
+            if not bridge and not self.use_ega_v3:
                 raise ValueError("use_ega_lite=True requires bridge=True")
             if not gt_ds:
                 raise ValueError(
@@ -845,7 +898,7 @@ class EGEUNet(nn.Module):
             Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
         )
 
-        if bridge and not self.use_mega_bridge:
+        if bridge and not self.use_ega_v3:
             self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
             self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
             self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
@@ -911,14 +964,20 @@ class EGEUNet(nn.Module):
                         region_kernel_size=region_kernel_size,
                     ),
                 )
-                if self.use_mega_bridge:
+                if self.use_ega_v3:
                     setattr(
                         self,
                         f"edge_region_bridge{stage[-1]}",
-                        EdgeRegionBridge(c_list[channel_index]),
+                        EdgeRegionBridge(
+                            c_list[channel_index],
+                            use_grouped_dilated_fusion=self.use_grouped_dilated_fusion,
+                        ),
                     )
-            if self.use_mega_bridge:
-                self.edge_region_bridge5 = EdgeRegionBridge(c_list[4])
+            if self.use_ega_v3:
+                self.edge_region_bridge5 = EdgeRegionBridge(
+                    c_list[4],
+                    use_grouped_dilated_fusion=self.use_grouped_dilated_fusion,
+                )
         self.ega_pyramid_level = max(
             (self._EGA_STAGE_SPECS[stage][2] + 1 for stage in self.ega_stages),
             default=0,
@@ -993,7 +1052,7 @@ class EGEUNet(nn.Module):
         out = F.gelu(self.encoder6(out))  # b, c5, H/32, W/32
         t6 = out
 
-        if self.use_mega_bridge:
+        if self.use_ega_v3:
             # Decoder region features are refined by reverse attention, then
             # fused with EGA-enhanced encoder detail. GAB is absent.
             out5 = F.gelu(self.dbn1(self.decoder1(t6)))

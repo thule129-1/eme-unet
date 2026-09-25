@@ -38,12 +38,18 @@ def parse_args():
     )
     parser.add_argument(
         '--ega-enhancement',
-        choices=('none', 'artifact', 'region', 'combined', 'attention', 'mega_bridge'),
+        choices=(
+            'none', 'artifact', 'region', 'combined', 'attention', 'ega_v3',
+            'ega_v3_dilated_fusion', 'mega_bridge',
+        ),
         help=(
             'Enhance the default E1+E2 EGA-Lite placement with artifact-mask '
             'edge suppression, soft region attention, their combination, or '
             'the original EGA-style fused spatial attention mask, or a '
-            'E1--E4 edge-region bridge that replaces GAB.'
+            'EGA v3: E1--E4 edge-region bridge that replaces GAB. '
+            'EGA v3 dilated fusion adds grouped depth-wise fusion with '
+            'dilation rates 1, 2, 5, and 7. '
+            '`mega_bridge` is retained as a legacy alias for EGA v3.'
         ),
     )
     parser.add_argument(

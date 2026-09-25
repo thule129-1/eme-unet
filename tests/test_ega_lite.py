@@ -625,8 +625,8 @@ def test_model_supports_e1_e2_enhancement_modes(
     assert torch.isfinite(final_output).all()
 
 
-def test_mega_bridge_replaces_gab_with_all_scale_reverse_attention_ega():
-    model = _build_model(ega_enhancement='mega_bridge').eval()
+def test_ega_v3_replaces_gab_with_all_scale_reverse_attention_ega():
+    model = _build_model(ega_enhancement='ega_v3').eval()
     sample = torch.rand(1, 3, 64, 64) * 255.
 
     assert model.ega_stages == ('e1', 'e2', 'e3', 'e4')
@@ -654,6 +654,44 @@ def test_mega_bridge_replaces_gab_with_all_scale_reverse_attention_ega():
     assert all(output.shape == (1, 1, 64, 64) for output in deep_outputs)
     assert final_output.shape == (1, 1, 64, 64)
     assert torch.isfinite(final_output).all()
+
+
+def test_ega_v3_dilated_fusion_uses_gab_dilation_rates():
+    model = _build_model(ega_enhancement='ega_v3_dilated_fusion').eval()
+    sample = torch.rand(1, 3, 64, 64) * 255.
+
+    for stage, channels in ((1, 8), (2, 16), (3, 24), (4, 32), (5, 48)):
+        bridge = getattr(model, f'edge_region_bridge{stage}')
+        dilated_fusion = bridge.grouped_dilated_fusion
+        assert isinstance(dilated_fusion, egeunet.GroupedDilatedFusion)
+        assert dilated_fusion.d_list == (1, 2, 5, 7)
+        assert all(branch.groups == channels // 4 for branch in dilated_fusion.branches)
+        assert all(branch.bias is None for branch in dilated_fusion.branches)
+
+    with torch.inference_mode():
+        deep_outputs, final_output = model(sample)
+
+    assert all(output.shape == (1, 1, 64, 64) for output in deep_outputs)
+    assert final_output.shape == (1, 1, 64, 64)
+    assert torch.isfinite(final_output).all()
+
+
+def test_ega_v3_dilated_fusion_preserves_ega_v3_initialization():
+    torch.manual_seed(42)
+    ega_v3 = _build_model(ega_enhancement='ega_v3').eval()
+    torch.manual_seed(42)
+    dilated = _build_model(ega_enhancement='ega_v3_dilated_fusion').eval()
+
+    ega_v3_state = ega_v3.state_dict()
+    dilated_state = dilated.state_dict()
+    for key, value in ega_v3_state.items():
+        assert torch.equal(value, dilated_state[key])
+
+    sample = torch.rand(1, 3, 64, 64) * 255.
+    with torch.inference_mode():
+        _, ega_v3_output = ega_v3(sample)
+        _, dilated_output = dilated(sample)
+    assert torch.equal(ega_v3_output, dilated_output)
 
 
 def test_model_rejects_invalid_enhancement_configuration():
