@@ -92,30 +92,68 @@ class group_aggregation_bridge(nn.Module):
 
 
 class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
-    def __init__(self, dim_in, dim_out, x=8, y=8):
+    """Original GHPA or Hypothesis B dynamic shuffled Pxy attention."""
+
+    _SUPPORTED_MODES = {"multi_axis", "shared_xy_dynamic_shuffle"}
+
+    def __init__(self, dim_in, dim_out, x=8, y=8, mode="multi_axis"):
         super().__init__()
-        
+
+        if dim_in % 4 != 0:
+            raise ValueError("GHPA requires dim_in to be divisible by four")
+        if mode not in self._SUPPORTED_MODES:
+            choices = ", ".join(sorted(self._SUPPORTED_MODES))
+            raise ValueError(f"Unsupported GHPA mode '{mode}'. Choose one of: {choices}")
+
+        self.mode = mode
         c_dim_in = dim_in//4
         k_size=3
         pad=(k_size-1) // 2
-        
-        self.params_xy = nn.Parameter(torch.Tensor(1, c_dim_in, x, y), requires_grad=True)
-        nn.init.ones_(self.params_xy)
-        self.conv_xy = nn.Sequential(nn.Conv2d(c_dim_in, c_dim_in, kernel_size=k_size, padding=pad, groups=c_dim_in), nn.GELU(), nn.Conv2d(c_dim_in, c_dim_in, 1))
 
-        self.params_zx = nn.Parameter(torch.Tensor(1, 1, c_dim_in, x), requires_grad=True)
-        nn.init.ones_(self.params_zx)
-        self.conv_zx = nn.Sequential(nn.Conv1d(c_dim_in, c_dim_in, kernel_size=k_size, padding=pad, groups=c_dim_in), nn.GELU(), nn.Conv1d(c_dim_in, c_dim_in, 1))
+        if mode == "multi_axis":
+            self.params_xy = nn.Parameter(torch.Tensor(1, c_dim_in, x, y), requires_grad=True)
+            nn.init.ones_(self.params_xy)
+            self.conv_xy = nn.Sequential(nn.Conv2d(c_dim_in, c_dim_in, kernel_size=k_size, padding=pad, groups=c_dim_in), nn.GELU(), nn.Conv2d(c_dim_in, c_dim_in, 1))
 
-        self.params_zy = nn.Parameter(torch.Tensor(1, 1, c_dim_in, y), requires_grad=True)
-        nn.init.ones_(self.params_zy)
-        self.conv_zy = nn.Sequential(nn.Conv1d(c_dim_in, c_dim_in, kernel_size=k_size, padding=pad, groups=c_dim_in), nn.GELU(), nn.Conv1d(c_dim_in, c_dim_in, 1))
+            self.params_zx = nn.Parameter(torch.Tensor(1, 1, c_dim_in, x), requires_grad=True)
+            nn.init.ones_(self.params_zx)
+            self.conv_zx = nn.Sequential(nn.Conv1d(c_dim_in, c_dim_in, kernel_size=k_size, padding=pad, groups=c_dim_in), nn.GELU(), nn.Conv1d(c_dim_in, c_dim_in, 1))
 
-        self.dw = nn.Sequential(
-                nn.Conv2d(c_dim_in, c_dim_in, 1),
-                nn.GELU(),
-                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=3, padding=1, groups=c_dim_in)
-        )
+            self.params_zy = nn.Parameter(torch.Tensor(1, 1, c_dim_in, y), requires_grad=True)
+            nn.init.ones_(self.params_zy)
+            self.conv_zy = nn.Sequential(nn.Conv1d(c_dim_in, c_dim_in, kernel_size=k_size, padding=pad, groups=c_dim_in), nn.GELU(), nn.Conv1d(c_dim_in, c_dim_in, 1))
+
+            self.dw = nn.Sequential(
+                    nn.Conv2d(c_dim_in, c_dim_in, 1),
+                    nn.GELU(),
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=3, padding=1, groups=c_dim_in)
+            )
+        else:
+            # These priors are separate parameters, but intentionally start
+            # equal. Each head receives a distinct feature group and has its
+            # own convolutions, so gradients separate them during training.
+            self.params_xy_heads = nn.ParameterList([
+                nn.Parameter(torch.ones(1, c_dim_in, x, y)) for _ in range(4)
+            ])
+            self.prior_dw = nn.ModuleList([
+                nn.Sequential(
+                    nn.Conv2d(c_dim_in, c_dim_in, k_size, padding=pad, groups=c_dim_in),
+                    nn.GELU(),
+                )
+                for _ in range(4)
+            ])
+            self.feature_dw = nn.ModuleList([
+                nn.Sequential(
+                    nn.Conv2d(c_dim_in, c_dim_in, k_size, padding=pad, groups=c_dim_in),
+                    nn.GELU(),
+                )
+                for _ in range(4)
+            ])
+            self.gate_fuse = nn.ModuleList([
+                nn.Conv2d(2 * c_dim_in, c_dim_in, kernel_size=1)
+                for _ in range(4)
+            ])
+            self.gate_scale = nn.Parameter(torch.full((4,), 0.1))
         
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
         self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
@@ -126,9 +164,39 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
                 nn.Conv2d(dim_in, dim_out, 1),
         )
         
+    @staticmethod
+    def _channel_shuffle(x, groups=4):
+        batch, channels, height, width = x.shape
+        if channels % groups != 0:
+            raise ValueError("Channel shuffle requires channels divisible by groups")
+        channels_per_group = channels // groups
+        x = x.reshape(batch, groups, channels_per_group, height, width)
+        x = x.transpose(1, 2).contiguous()
+        return x.reshape(batch, channels, height, width)
+
     def forward(self, x):
         x = self.norm1(x)
         x1, x2, x3, x4 = torch.chunk(x, 4, dim=1)
+        if self.mode == "shared_xy_dynamic_shuffle":
+            head_outputs = []
+            for index, xi in enumerate((x1, x2, x3, x4)):
+                prior = F.interpolate(
+                    self.params_xy_heads[index],
+                    size=xi.shape[2:],
+                    mode='bilinear',
+                    align_corners=True,
+                )
+                prior = self.prior_dw[index](prior)
+                prior = prior.expand(xi.shape[0], -1, -1, -1)
+                feature = self.feature_dw[index](xi)
+                gate_logits = self.gate_fuse[index](torch.cat((feature, prior), dim=1))
+                gate = 1.0 + self.gate_scale[index] * torch.tanh(gate_logits)
+                head_outputs.append(xi * gate)
+
+            x = self._channel_shuffle(torch.cat(head_outputs, dim=1), groups=4)
+            x = self.norm2(x)
+            return self.ldw(x)
+
         B, C, H, W = x1.size()
         #----------xy----------#
         params_xy = self.params_xy
@@ -159,11 +227,12 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 
 class EGEUNet(nn.Module):
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True, ghpa_mode="multi_axis"):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.ghpa_mode = ghpa_mode
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -175,13 +244,13 @@ class EGEUNet(nn.Module):
             nn.Conv2d(c_list[1], c_list[2], 3, stride=1, padding=1),
         )
         self.encoder4 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[2], c_list[3]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[2], c_list[3], mode=ghpa_mode),
         )
         self.encoder5 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[4]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[4], mode=ghpa_mode),
         )
         self.encoder6 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5], mode=ghpa_mode),
         )
 
         if bridge: 
@@ -200,13 +269,13 @@ class EGEUNet(nn.Module):
             print('gt deep supervision was used')
         
         self.decoder1 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[5], c_list[4]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[5], c_list[4], mode=ghpa_mode),
         ) 
         self.decoder2 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[3]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[3], mode=ghpa_mode),
         ) 
         self.decoder3 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[2]),
+            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[2], mode=ghpa_mode),
         )  
         self.decoder4 = nn.Sequential(
             nn.Conv2d(c_list[2], c_list[1], 3, stride=1, padding=1),

@@ -90,9 +90,10 @@ def main(config):
     if config.network == 'egeunet':
         model = EGEUNet(num_classes=model_cfg['num_classes'], 
                         input_channels=model_cfg['input_channels'], 
-                        c_list=model_cfg['c_list'], 
+                        c_list=model_cfg['c_list'],
                         bridge=model_cfg['bridge'],
                         gt_ds=model_cfg['gt_ds'],
+                        ghpa_mode=model_cfg.get('ghpa_mode', 'multi_axis'),
                         )
     else: raise Exception('network in not right!')
     model = model.cuda()

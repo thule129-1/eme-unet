@@ -15,6 +15,9 @@ class setting_config:
         'c_list': [8,16,24,32,48,64], 
         'bridge': True,
         'gt_ds': True,
+        # Hypothesis B: four dynamic Pxy heads, shuffle, then DSConv.
+        # Set to 'multi_axis' for the original GHPA.
+        'ghpa_mode': 'shared_xy_dynamic_shuffle',
     }
 
     datasets = 'isic17' 
