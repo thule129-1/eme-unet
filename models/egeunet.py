@@ -71,6 +71,23 @@ def make_laplace_pyramid(img, level, channels):
     return pyramid
 
 
+def make_base_laplace_pyramid(img, level, channels):
+    """Propagate one input-image Laplacian band to progressively coarser scales.
+
+    This follows the EGA paper's use of a single high-frequency image feature
+    as the source for every decoder scale, rather than recomputing a new
+    Laplacian band after each downsampling operation.
+    """
+    if level < 0:
+        raise ValueError("level must be non-negative")
+    current = make_laplace(img, channels)
+    pyramid = [current]
+    for _ in range(level):
+        current = F.avg_pool2d(current, kernel_size=2, stride=2)
+        pyramid.append(current)
+    return pyramid
+
+
 def _normalize_image_range(image):
     """Convert the current pipeline's image tensor to the [0, 1] range."""
     image_max = image.amax(dim=(1, 2, 3), keepdim=True)
@@ -418,6 +435,97 @@ class EGALite(nn.Module):
             attention_mask = torch.sigmoid(self.attention_mask(delta))
             return x + delta * attention_mask
         return x + self.alpha * delta
+
+
+class EGAAgreement(nn.Module):
+    """EGA v4: decoder-conditioned agreement gating for an encoder residual.
+
+    A mask is learned from input-image edge evidence, the boundary of the
+    decoder prediction, and projected decoder context.  The mask gates a
+    projected encoder residual; the zero-initialized residual scale preserves
+    the unmodified skip feature at the start of training.
+    """
+
+    def __init__(
+        self, channels, hidden_channels=None, eps=1e-6, explicit_relations=False
+    ):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError("EGAAgreement channels must be positive")
+        if eps <= 0:
+            raise ValueError("EGAAgreement eps must be positive")
+        if hidden_channels is None:
+            hidden_channels = max(4, channels // 2)
+        if hidden_channels <= 0:
+            raise ValueError("EGAAgreement hidden_channels must be positive")
+
+        self.eps = eps
+        self.explicit_relations = explicit_relations
+        self.decoder_project = nn.Conv2d(channels, hidden_channels, kernel_size=1)
+        attention_channels = 4 if explicit_relations else 2
+        self.mask_fusion = nn.Conv2d(
+            hidden_channels + attention_channels, hidden_channels, kernel_size=1
+        )
+        self.mask_refine = nn.Conv2d(hidden_channels, 1, kernel_size=3, padding=1)
+        self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
+        self.alpha = nn.Parameter(torch.tensor(0.0))
+
+    def _normalize_spatial(self, x):
+        x_min = x.amin(dim=(2, 3), keepdim=True)
+        x_max = x.amax(dim=(2, 3), keepdim=True)
+        return (x - x_min) / (x_max - x_min + self.eps)
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        tensors = {
+            "x": x,
+            "edge_feature": edge_feature,
+            "pred": pred,
+            "decoder_feature": decoder_feature,
+        }
+        for name, tensor in tensors.items():
+            if tensor.ndim != 4:
+                raise ValueError(
+                    f"EGAAgreement expects {name} to be 4D, got {tensor.ndim}D"
+                )
+        if edge_feature.shape[0] != x.shape[0] or pred.shape[0] != x.shape[0]:
+            raise ValueError("EGAAgreement inputs must have the same batch size")
+        if edge_feature.shape[1] != 1 or pred.shape[1] != 1:
+            raise ValueError(
+                "EGAAgreement expects one-channel edge_feature and prediction"
+            )
+        if decoder_feature.shape != x.shape:
+            raise ValueError(
+                "EGAAgreement decoder_feature must match encoder feature shape"
+            )
+        if pred.shape[2:] != x.shape[2:]:
+            raise ValueError("EGAAgreement prediction must match encoder feature size")
+        if any(tensor.device != x.device for tensor in tensors.values()):
+            raise ValueError("EGAAgreement inputs must be on the same device")
+        if any(tensor.dtype != x.dtype for tensor in tensors.values()):
+            raise ValueError("EGAAgreement inputs must have the same dtype")
+
+        edge_map = F.interpolate(
+            edge_feature, size=x.shape[2:], mode="bilinear", align_corners=False
+        )
+        boundary_map = make_laplace(torch.sigmoid(pred.detach()), 1)
+        edge_attention = self._normalize_spatial(torch.abs(edge_map))
+        boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
+
+        decoder_context = self.decoder_project(decoder_feature)
+        attention_features = [edge_attention, boundary_attention]
+        if self.explicit_relations:
+            attention_features.extend(
+                [
+                    edge_attention * boundary_attention,
+                    torch.abs(edge_attention - boundary_attention),
+                ]
+            )
+        mask_input = torch.cat([*attention_features, decoder_context], dim=1)
+        agreement_mask = torch.sigmoid(
+            self.mask_refine(F.gelu(self.mask_fusion(mask_input)))
+        )
+        residual_value = self.value_project(x)
+        return x + self.alpha * agreement_mask * residual_value
 
 
 class GroupedDilatedFusion(nn.Module):
@@ -835,7 +943,8 @@ class EGEUNet(nn.Module):
         supported_enhancements = {
             "none", "artifact", "region", "combined", "attention", "ega_v3",
             "ega_v3_1", "ega_v3_1_weighted", "ega_v3_2",
-            "ega_v3_2_projected", "ega_v3_dilated_fusion", "mega_bridge",
+            "ega_v3_2_projected", "ega_v3_dilated_fusion", "ega_v4",
+            "ega_v4_relational", "mega_bridge",
         }
         if ega_enhancement not in supported_enhancements:
             choices = ", ".join(sorted(supported_enhancements))
@@ -859,6 +968,8 @@ class EGEUNet(nn.Module):
             "ega_v3", "ega_v3_1", "ega_v3_dilated_fusion",
             "ega_v3_1_weighted", "ega_v3_2", "ega_v3_2_projected",
         }
+        self.use_ega_v4 = ega_enhancement in {"ega_v4", "ega_v4_relational"}
+        self.use_ega_v4_relational = ega_enhancement == "ega_v4_relational"
         self.use_grouped_dilated_fusion = ega_enhancement == "ega_v3_dilated_fusion"
         self.ega_v3_fusion_mode = {
             "ega_v3": "residual",
@@ -1024,17 +1135,25 @@ class EGEUNet(nn.Module):
             for stage in self.ega_stages:
                 module_name, channel_index, _ = self._EGA_STAGE_SPECS[stage]
                 region_kernel_size = 5 if stage == "e1" else 3
-                setattr(
-                    self,
-                    module_name,
-                    EGALite(
+                ega_module = (
+                    EGAAgreement(
+                        c_list[channel_index],
+                        explicit_relations=self.use_ega_v4_relational,
+                    )
+                    if self.use_ega_v4
+                    else EGALite(
                         c_list[channel_index],
                         use_artifact_mask=self.use_artifact_mask,
                         use_region_attention=self.use_region_attention,
                         use_attention_mask=self.use_attention_mask,
                         use_reverse_attention=self.use_reverse_attention,
                         region_kernel_size=region_kernel_size,
-                    ),
+                    )
+                )
+                setattr(
+                    self,
+                    module_name,
+                    ega_module,
                 )
                 if self.use_ega_v3:
                     setattr(
@@ -1092,12 +1211,18 @@ class EGEUNet(nn.Module):
         if self.use_ega_lite:
             self._validate_ega_lite_input(x)
             grayscale_img = rgb_to_grayscale(x)
-            # Build only as deep as the selected stage requires. The extra
-            # level ensures the selected index is a Laplacian band rather than
-            # the final low-pass image returned by make_laplace_pyramid.
-            edge_pyramid = make_laplace_pyramid(
-                grayscale_img, self.ega_pyramid_level, 1
-            )
+            if self.use_ega_v4:
+                # EGA v4 propagates one finest-scale image-edge prior to E1/E2.
+                edge_pyramid = make_base_laplace_pyramid(
+                    grayscale_img, self.ega_pyramid_level, 1
+                )
+            else:
+                # Build only as deep as the selected stage requires. The extra
+                # level ensures the selected index is a Laplacian band rather
+                # than the final low-pass image returned by make_laplace_pyramid.
+                edge_pyramid = make_laplace_pyramid(
+                    grayscale_img, self.ega_pyramid_level, 1
+                )
 
         out = F.gelu(F.max_pool2d(self.ebn1(self.encoder1(x)), 2, 2))
         t1 = out  # b, c0, H/2, W/2
@@ -1274,9 +1399,12 @@ class EGEUNet(nn.Module):
         if self.gt_ds:
             gt_pre2 = self.gt_conv4(out2)
             if "e2" in self.ega_stages:
-                t2 = self.ega_lite2(
-                    t2, edge_pyramid[2], gt_pre2, artifact_mask=artifact_mask
-                )
+                if self.use_ega_v4:
+                    t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2, out2)
+                else:
+                    t2 = self.ega_lite2(
+                        t2, edge_pyramid[2], gt_pre2, artifact_mask=artifact_mask
+                    )
             t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(
                 gt_pre2, scale_factor=4, mode="bilinear", align_corners=True
@@ -1296,9 +1424,12 @@ class EGEUNet(nn.Module):
         if self.gt_ds:
             gt_pre1 = self.gt_conv5(out1)
             if "e1" in self.ega_stages:
-                t1 = self.ega_lite1(
-                    t1, edge_pyramid[1], gt_pre1, artifact_mask=artifact_mask
-                )
+                if self.use_ega_v4:
+                    t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1, out1)
+                else:
+                    t1 = self.ega_lite1(
+                        t1, edge_pyramid[1], gt_pre1, artifact_mask=artifact_mask
+                    )
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(
                 gt_pre1, scale_factor=2, mode="bilinear", align_corners=True

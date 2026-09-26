@@ -113,6 +113,85 @@ def test_laplace_and_pyramid_match_meganet_reference_exactly():
         assert torch.equal(actual, expected)
 
 
+def test_base_laplace_pyramid_propagates_one_high_frequency_prior():
+    torch.manual_seed(17)
+    image = torch.randn(2, 1, 64, 96)
+
+    pyramid = egeunet.make_base_laplace_pyramid(image, 2, 1)
+
+    assert [item.shape[2:] for item in pyramid] == [(64, 96), (32, 48), (16, 24)]
+    torch.testing.assert_close(pyramid[0], egeunet.make_laplace(image, 1))
+    torch.testing.assert_close(
+        pyramid[1], F.avg_pool2d(pyramid[0], kernel_size=2, stride=2)
+    )
+    torch.testing.assert_close(
+        pyramid[2], F.avg_pool2d(pyramid[1], kernel_size=2, stride=2)
+    )
+
+
+def test_ega_agreement_is_identity_at_initialization_and_detaches_prediction():
+    torch.manual_seed(23)
+    module = egeunet.EGAAgreement(8).train()
+    x = torch.randn(2, 8, 16, 16, requires_grad=True)
+    edge_feature = torch.randn(2, 1, 32, 32)
+    pred = torch.randn(2, 1, 16, 16, requires_grad=True)
+    decoder_feature = torch.randn(2, 8, 16, 16, requires_grad=True)
+
+    output = module(x, edge_feature, pred, decoder_feature)
+
+    assert output.shape == x.shape
+    torch.testing.assert_close(module.alpha.detach(), torch.tensor(0.))
+    assert torch.equal(output, x)
+
+    output.sum().backward()
+    assert x.grad is not None
+    assert decoder_feature.grad is not None
+    assert pred.grad is None
+    assert module.alpha.grad is not None
+    assert torch.isfinite(module.alpha.grad)
+
+
+def test_ega_agreement_relational_mode_adds_explicit_relation_channels():
+    module = egeunet.EGAAgreement(8, explicit_relations=True)
+
+    assert module.explicit_relations
+    # decoder context has four channels; edge, boundary, agreement, and
+    # conflict contribute four more channels to the mask fusion input.
+    assert module.mask_fusion.in_channels == 8
+
+    x = torch.randn(1, 8, 16, 16)
+    edge_feature = torch.randn(1, 1, 16, 16)
+    pred = torch.randn(1, 1, 16, 16)
+    decoder_feature = torch.randn(1, 8, 16, 16)
+    torch.testing.assert_close(module(x, edge_feature, pred, decoder_feature), x)
+
+
+def test_ega_v4_keeps_gab_and_starts_equivalent_to_ega_v2():
+    input_tensor = torch.randn(1, 3, 64, 64)
+    torch.manual_seed(31)
+    v2 = _build_model(ega_enhancement='none').eval()
+    torch.manual_seed(31)
+    v4 = _build_model(ega_enhancement='ega_v4').eval()
+
+    assert isinstance(v4.ega_lite1, egeunet.EGAAgreement)
+    assert isinstance(v4.ega_lite2, egeunet.EGAAgreement)
+    assert hasattr(v4, 'GAB1') and hasattr(v4, 'GAB2')
+    assert not hasattr(v4, 'edge_region_bridge1')
+
+    with torch.no_grad():
+        _, v2_output = v2(input_tensor)
+        _, v4_output = v4(input_tensor)
+    torch.testing.assert_close(v4_output, v2_output, atol=0., rtol=0.)
+
+    torch.manual_seed(31)
+    v4_relational = _build_model(ega_enhancement='ega_v4_relational').eval()
+    assert v4_relational.ega_lite1.explicit_relations
+    assert v4_relational.ega_lite2.explicit_relations
+    with torch.no_grad():
+        _, relational_output = v4_relational(input_tensor)
+    torch.testing.assert_close(relational_output, v2_output, atol=0., rtol=0.)
+
+
 def test_ega_lite_normalization_shape_and_parameter_count():
     module = egeunet.EGALite(24)
     spatial_map = torch.tensor(
