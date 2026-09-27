@@ -73,6 +73,33 @@ def parse_args():
             'val for stage screening and reserve test for the final model.'
         ),
     )
+    parser.add_argument(
+        '--loss',
+        choices=('bce-dice', 'bce-tversky', 'bce-focal-tversky'),
+        default='bce-dice',
+        help=(
+            'Segmentation loss for the final and deep-supervision outputs. '
+            'The default preserves the existing BCE + Dice training setup.'
+        ),
+    )
+    parser.add_argument(
+        '--tversky-alpha',
+        type=float,
+        default=0.5,
+        help='False-positive weight in Tversky loss (default: 0.5).',
+    )
+    parser.add_argument(
+        '--tversky-beta',
+        type=float,
+        default=0.5,
+        help='False-negative weight in Tversky loss (default: 0.5).',
+    )
+    parser.add_argument(
+        '--focal-tversky-gamma',
+        type=float,
+        default=1.33,
+        help='Exponent for bce-focal-tversky (default: 1.33).',
+    )
     return parser.parse_args()
 
 
@@ -100,6 +127,26 @@ def apply_cli_overrides(config, args):
         config.model_config['ega_enhancement'] = args.ega_enhancement
     if args.work_dir is not None:
         config.work_dir = os.path.join(args.work_dir, '')
+    if args.tversky_alpha < 0 or args.tversky_beta < 0:
+        raise ValueError('Tversky alpha and beta must be non-negative')
+    if args.tversky_alpha + args.tversky_beta == 0:
+        raise ValueError('At least one Tversky weight must be positive')
+    if args.focal_tversky_gamma <= 0:
+        raise ValueError('Focal Tversky gamma must be positive')
+    config.loss_name = args.loss
+    config.tversky_alpha = args.tversky_alpha
+    config.tversky_beta = args.tversky_beta
+    config.focal_tversky_gamma = args.focal_tversky_gamma
+    if args.loss == 'bce-tversky':
+        config.criterion = GT_BceTverskyLoss(
+            alpha=args.tversky_alpha, beta=args.tversky_beta
+        )
+    elif args.loss == 'bce-focal-tversky':
+        config.criterion = GT_BceTverskyLoss(
+            alpha=args.tversky_alpha,
+            beta=args.tversky_beta,
+            gamma=args.focal_tversky_gamma,
+        )
     config.eval_split = args.eval_split
     return config
 

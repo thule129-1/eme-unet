@@ -301,6 +301,90 @@ class BceDiceLoss(nn.Module):
 
         loss = self.wd * diceloss + self.wb * bceloss
         return loss
+
+
+class TverskyLoss(nn.Module):
+    """Overlap loss with independently weighted false positives and negatives.
+
+    ``alpha`` weights false positives and ``beta`` weights false negatives.
+    With ``alpha == beta == 0.5`` it has the same FP/FN balance as Dice.
+    The model produces probabilities, not
+    logits, so this loss deliberately operates on probabilities.
+    """
+
+    def __init__(self, alpha=0.5, beta=0.5, smooth=1.0):
+        super().__init__()
+        if alpha < 0 or beta < 0:
+            raise ValueError('Tversky alpha and beta must be non-negative')
+        if alpha + beta == 0:
+            raise ValueError('At least one Tversky weight must be positive')
+        if smooth <= 0:
+            raise ValueError('Tversky smooth must be positive')
+        self.alpha = alpha
+        self.beta = beta
+        self.smooth = smooth
+
+    def forward(self, pred, target):
+        size = pred.size(0)
+        pred_ = pred.reshape(size, -1)
+        target_ = target.reshape(size, -1)
+
+        true_positive = (pred_ * target_).sum(dim=1)
+        false_positive = (pred_ * (1 - target_)).sum(dim=1)
+        false_negative = ((1 - pred_) * target_).sum(dim=1)
+        tversky = (true_positive + self.smooth) / (
+            true_positive
+            + self.alpha * false_positive
+            + self.beta * false_negative
+            + self.smooth
+        )
+        return 1 - tversky.mean()
+
+
+class FocalTverskyLoss(TverskyLoss):
+    """Tversky loss that emphasizes samples with low Tversky overlap."""
+
+    def __init__(self, alpha=0.5, beta=0.5, gamma=1.33, smooth=1.0):
+        super().__init__(alpha=alpha, beta=beta, smooth=smooth)
+        if gamma <= 0:
+            raise ValueError('Focal Tversky gamma must be positive')
+        self.gamma = gamma
+
+    def forward(self, pred, target):
+        size = pred.size(0)
+        pred_ = pred.reshape(size, -1)
+        target_ = target.reshape(size, -1)
+
+        true_positive = (pred_ * target_).sum(dim=1)
+        false_positive = (pred_ * (1 - target_)).sum(dim=1)
+        false_negative = ((1 - pred_) * target_).sum(dim=1)
+        tversky = (true_positive + self.smooth) / (
+            true_positive
+            + self.alpha * false_positive
+            + self.beta * false_negative
+            + self.smooth
+        )
+        return torch.pow(1 - tversky, self.gamma).mean()
+
+
+class BceTverskyLoss(nn.Module):
+    """The current BCE term combined with Tversky or Focal Tversky loss."""
+
+    def __init__(
+        self, wb=1, wt=1, alpha=0.5, beta=0.5, gamma=None,
+    ):
+        super().__init__()
+        self.bce = BCELoss()
+        self.tversky = (
+            TverskyLoss(alpha=alpha, beta=beta)
+            if gamma is None
+            else FocalTverskyLoss(alpha=alpha, beta=beta, gamma=gamma)
+        )
+        self.wb = wb
+        self.wt = wt
+
+    def forward(self, pred, target):
+        return self.wb * self.bce(pred, target) + self.wt * self.tversky(pred, target)
     
 
 class GT_BceDiceLoss(nn.Module):
@@ -313,6 +397,28 @@ class GT_BceDiceLoss(nn.Module):
         gt_pre5, gt_pre4, gt_pre3, gt_pre2, gt_pre1 = gt_pre
         gt_loss = self.bcedice(gt_pre5, target) * 0.1 + self.bcedice(gt_pre4, target) * 0.2 + self.bcedice(gt_pre3, target) * 0.3 + self.bcedice(gt_pre2, target) * 0.4 + self.bcedice(gt_pre1, target) * 0.5
         return bcediceloss + gt_loss
+
+
+class GT_BceTverskyLoss(nn.Module):
+    """Apply BCE + (Focal) Tversky consistently to final and DS outputs."""
+
+    def __init__(self, wb=1, wt=1, alpha=0.5, beta=0.5, gamma=None):
+        super().__init__()
+        self.bce_tversky = BceTverskyLoss(
+            wb=wb, wt=wt, alpha=alpha, beta=beta, gamma=gamma
+        )
+
+    def forward(self, gt_pre, out, target):
+        final_loss = self.bce_tversky(out, target)
+        gt_pre5, gt_pre4, gt_pre3, gt_pre2, gt_pre1 = gt_pre
+        auxiliary_loss = (
+            self.bce_tversky(gt_pre5, target) * 0.1
+            + self.bce_tversky(gt_pre4, target) * 0.2
+            + self.bce_tversky(gt_pre3, target) * 0.3
+            + self.bce_tversky(gt_pre2, target) * 0.4
+            + self.bce_tversky(gt_pre1, target) * 0.5
+        )
+        return final_loss + auxiliary_loss
 
 
 
