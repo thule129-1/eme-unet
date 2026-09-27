@@ -192,6 +192,36 @@ def test_ega_v4_keeps_gab_and_starts_equivalent_to_ega_v2():
     torch.testing.assert_close(relational_output, v2_output, atol=0., rtol=0.)
 
 
+def test_ega_v4_e3_adds_decoder_conditioned_e3_gate_and_starts_as_baseline():
+    input_tensor = torch.randn(1, 3, 64, 64)
+    torch.manual_seed(31)
+    baseline = _build_model(use_ega_lite=False).eval()
+    torch.manual_seed(31)
+    v4_e3 = _build_model(ega_enhancement='ega_v4_e3').eval()
+
+    assert v4_e3.ega_stages == ('e1', 'e2', 'e3')
+    assert isinstance(v4_e3.ega_lite3, egeunet.EGAAgreement)
+    assert hasattr(v4_e3, 'GAB3')
+
+    recorded_shapes = []
+
+    def record_e3(module, inputs, output):
+        recorded_shapes.append(tuple(tensor.shape for tensor in inputs))
+
+    handle = v4_e3.ega_lite3.register_forward_hook(record_e3)
+    try:
+        with torch.no_grad():
+            _, baseline_output = baseline(input_tensor)
+            _, v4_e3_output = v4_e3(input_tensor)
+    finally:
+        handle.remove()
+
+    assert recorded_shapes == [
+        ((1, 24, 8, 8), (1, 1, 8, 8), (1, 1, 8, 8), (1, 24, 8, 8))
+    ]
+    torch.testing.assert_close(v4_e3_output, baseline_output, atol=0., rtol=0.)
+
+
 def test_ega_lite_normalization_shape_and_parameter_count():
     module = egeunet.EGALite(24)
     spatial_map = torch.tensor(

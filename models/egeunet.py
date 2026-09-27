@@ -944,7 +944,7 @@ class EGEUNet(nn.Module):
             "none", "artifact", "region", "combined", "attention", "ega_v3",
             "ega_v3_1", "ega_v3_1_weighted", "ega_v3_2",
             "ega_v3_2_projected", "ega_v3_dilated_fusion", "ega_v4",
-            "ega_v4_relational", "mega_bridge",
+            "ega_v4_e3", "ega_v4_relational", "mega_bridge",
         }
         if ega_enhancement not in supported_enhancements:
             choices = ", ".join(sorted(supported_enhancements))
@@ -968,7 +968,10 @@ class EGEUNet(nn.Module):
             "ega_v3", "ega_v3_1", "ega_v3_dilated_fusion",
             "ega_v3_1_weighted", "ega_v3_2", "ega_v3_2_projected",
         }
-        self.use_ega_v4 = ega_enhancement in {"ega_v4", "ega_v4_relational"}
+        self.use_ega_v4 = ega_enhancement in {
+            "ega_v4", "ega_v4_e3", "ega_v4_relational"
+        }
+        self.use_ega_v4_e3 = ega_enhancement == "ega_v4_e3"
         self.use_ega_v4_relational = ega_enhancement == "ega_v4_relational"
         self.use_grouped_dilated_fusion = ega_enhancement == "ega_v3_dilated_fusion"
         self.ega_v3_fusion_mode = {
@@ -1047,6 +1050,10 @@ class EGEUNet(nn.Module):
         self.ega_stage = ega_stage
         if use_ega_lite and self.use_ega_v3:
             self.ega_stages = ("e1", "e2", "e3", "e4")
+        elif use_ega_lite and self.use_ega_v4_e3:
+            # Preserve EGA v4's shallow gates and add one semantic-scale gate
+            # for the E1+E2+E3 ablation.
+            self.ega_stages = ("e1", "e2", "e3")
         elif use_ega_lite and ega_stage is None:
             self.ega_stages = ("e1", "e2")
         else:
@@ -1212,7 +1219,8 @@ class EGEUNet(nn.Module):
             self._validate_ega_lite_input(x)
             grayscale_img = rgb_to_grayscale(x)
             if self.use_ega_v4:
-                # EGA v4 propagates one finest-scale image-edge prior to E1/E2.
+                # EGA v4 propagates one finest-scale image-edge prior to every
+                # enabled EGA v4 stage.
                 edge_pyramid = make_base_laplace_pyramid(
                     grayscale_img, self.ega_pyramid_level, 1
                 )
@@ -1379,7 +1387,10 @@ class EGEUNet(nn.Module):
             if "d3" in self.ega_stages:
                 out3 = self.ega_lite_d3(out3, edge_pyramid[3], gt_pre3)
             if "e3" in self.ega_stages:
-                t3 = self.ega_lite3(t3, edge_pyramid[3], gt_pre3)
+                if self.use_ega_v4:
+                    t3 = self.ega_lite3(t3, edge_pyramid[3], gt_pre3, out3)
+                else:
+                    t3 = self.ega_lite3(t3, edge_pyramid[3], gt_pre3)
             t3 = self.GAB3(t4, t3, gt_pre3)
             gt_pre3 = F.interpolate(
                 gt_pre3, scale_factor=8, mode="bilinear", align_corners=True
