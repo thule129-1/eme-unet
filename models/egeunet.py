@@ -153,9 +153,86 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
         return x
 
 
+class SharedPDirectionalGHPA(nn.Module):
+    """GHPA ablation with one spatial prior shared by directional groups 1--3.
 
-    
-    
+    The three groups share only ``P``.  Their feature and prior depthwise
+    convolutions are deliberately independent so that each group learns its
+    own directional modulation maps from the same prior.
+    """
+    def __init__(self, dim_in, dim_out, x=8, y=8):
+        super().__init__()
+        assert dim_in % 4 == 0, "dim_in must be divisible by 4"
+
+        c_dim_in = dim_in // 4
+        self.P = nn.Parameter(torch.ones(1, c_dim_in, x, y))
+
+        # Each ModuleList entry is a distinct pure depthwise Conv2d instance.
+        self.feature_conv_1x3 = nn.ModuleList([
+            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=(1, 3),
+                      padding=(0, 1), groups=c_dim_in, bias=True)
+            for _ in range(3)
+        ])
+        self.feature_conv_3x1 = nn.ModuleList([
+            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=(3, 1),
+                      padding=(1, 0), groups=c_dim_in, bias=True)
+            for _ in range(3)
+        ])
+        self.prior_conv_3x1 = nn.ModuleList([
+            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=(3, 1),
+                      padding=(1, 0), groups=c_dim_in, bias=True)
+            for _ in range(3)
+        ])
+        self.prior_conv_1x3 = nn.ModuleList([
+            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=(1, 3),
+                      padding=(0, 1), groups=c_dim_in, bias=True)
+            for _ in range(3)
+        ])
+
+        # Unchanged baseline GHPA Group-4 branch and output tail.
+        self.dw = nn.Sequential(
+            nn.Conv2d(c_dim_in, c_dim_in, 1),
+            nn.GELU(),
+            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                      groups=c_dim_in)
+        )
+        self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.ldw = nn.Sequential(
+            nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
+            nn.GELU(),
+            nn.Conv2d(dim_in, dim_out, 1),
+        )
+
+    def forward(self, x):
+        x1, x2, x3, x4 = torch.chunk(self.norm1(x), 4, dim=1)
+        groups = (x1, x2, x3)
+        outputs = []
+
+        for i, feature in enumerate(groups):
+            feature_1x3 = self.feature_conv_1x3[i](feature)
+            feature_3x1 = self.feature_conv_3x1[i](feature)
+
+            # Transform P at its native resolution before interpolation.
+            prior_3x1 = self.prior_conv_3x1[i](self.P)
+            prior_1x3 = self.prior_conv_1x3[i](self.P)
+            modulation_3x1 = F.interpolate(
+                prior_3x1, size=feature.shape[2:], mode='bilinear',
+                align_corners=True)
+            modulation_1x3 = F.interpolate(
+                prior_1x3, size=feature.shape[2:], mode='bilinear',
+                align_corners=True)
+
+            # Cross-axis modulation: 1x3 feature uses the 3x1 prior and vice versa.
+            outputs.append(
+                feature_1x3 + feature_3x1
+                + feature_1x3 * modulation_3x1
+                + feature_3x1 * modulation_1x3
+            )
+
+        outputs.append(self.dw(x4))
+        return self.ldw(self.norm2(torch.cat(outputs, dim=1)))
+
 
 class EGEUNet(nn.Module):
     
@@ -175,13 +252,13 @@ class EGEUNet(nn.Module):
             nn.Conv2d(c_list[1], c_list[2], 3, stride=1, padding=1),
         )
         self.encoder4 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[2], c_list[3]),
+            SharedPDirectionalGHPA(c_list[2], c_list[3]),
         )
         self.encoder5 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[4]),
+            SharedPDirectionalGHPA(c_list[3], c_list[4]),
         )
         self.encoder6 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
+            SharedPDirectionalGHPA(c_list[4], c_list[5]),
         )
 
         if bridge: 
@@ -200,14 +277,14 @@ class EGEUNet(nn.Module):
             print('gt deep supervision was used')
         
         self.decoder1 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[5], c_list[4]),
-        ) 
+            SharedPDirectionalGHPA(c_list[5], c_list[4]),
+        )
         self.decoder2 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[3]),
-        ) 
+            SharedPDirectionalGHPA(c_list[4], c_list[3]),
+        )
         self.decoder3 = nn.Sequential(
-            Grouped_multi_axis_Hadamard_Product_Attention(c_list[3], c_list[2]),
-        )  
+            SharedPDirectionalGHPA(c_list[3], c_list[2]),
+        )
         self.decoder4 = nn.Sequential(
             nn.Conv2d(c_list[2], c_list[1], 3, stride=1, padding=1),
         )  
