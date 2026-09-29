@@ -4,7 +4,7 @@ import torch.nn.functional as F
 from einops import rearrange
 from torchvision.transforms.functional import rgb_to_grayscale
 
-from timm.models.layers import trunc_normal_
+from timm.layers import trunc_normal_
 import math
 
 
