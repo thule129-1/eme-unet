@@ -534,7 +534,15 @@ class EGAAgreement(nn.Module):
             # A soft foreground core must have local decoder support, unlike a
             # thin false-positive line. Expanding it provides support at the
             # nearby lesion boundary without turning it into a region branch.
-            region_core = F.avg_pool2d(pred_prob, kernel_size=5, stride=1, padding=2)
+            region_core = F.avg_pool2d(
+                pred_prob,
+                kernel_size=5,
+                stride=1,
+                padding=2,
+                # Do not treat pixels outside the image as background; a
+                # lesion touching a crop boundary can still form a valid core.
+                count_include_pad=False,
+            )
             region_support = F.max_pool2d(
                 region_core, kernel_size=9, stride=1, padding=4
             )
