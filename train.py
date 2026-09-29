@@ -27,6 +27,27 @@ ABLATION_OPTIONS = {
         'feature_channel_mixing': True,
         'prior_channel_mixing': True,
     },
+    # Four-group counterpart of 3/3/3 feature-prior mixing: every group uses
+    # the same directional DW -> GELU -> 1x1 processing and one shared P.
+    'spatial-333-four-group-shared-p-mix': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'uniform_four_group_spatial': True,
+    },
+    # Parameter-efficient variant: 1x3 and 3x1 feature projectors are shared
+    # across all four groups; P remains shared and priors remain local.
+    'spatial-333-four-group-shared-feature-projectors': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'uniform_four_group_spatial': True,
+        'share_feature_projectors': True,
+    },
+    # Direct ECA ablation of the shared-feature-projector model. ECA follows
+    # each GHPA output tail and uses only a 1D convolution with kernel size 3.
+    'spatial-333-four-group-shared-feature-eca': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'uniform_four_group_spatial': True,
+        'share_feature_projectors': True,
+        'use_eca': True,
+    },
     # Spatial-prior multi-scale reference: encoder4 feature branches use 3/3/5.
     'spatial-335-prior-dw': {
         'encoder4_feature_kernel_sizes': (3, 3, 5),
@@ -263,7 +284,7 @@ if __name__ == '__main__':
     parser.add_argument(
         '--ghpa-ablation', choices=ABLATION_OPTIONS,
         default='spatial-335-prior-dw',
-        help='Spatial-prior GHPA variant to train.',
+        help='GHPA ablation variant to train.',
     )
     parser.add_argument(
         '--dataset', choices=('isic17', 'isic18'),

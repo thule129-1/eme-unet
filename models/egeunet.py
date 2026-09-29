@@ -261,15 +261,124 @@ class SharedPDirectionalGHPA(nn.Module):
         return self.ldw(self.norm2(torch.cat(outputs, dim=1)))
 
 
+class EfficientChannelAttention(nn.Module):
+    """Residual ECA channel reweighting with no channel-reduction MLP."""
+    def __init__(self, kernel_size=3):
+        super().__init__()
+        if kernel_size <= 0 or kernel_size % 2 == 0:
+            raise ValueError("kernel_size must be a positive odd number")
+        self.avg_pool = nn.AdaptiveAvgPool2d(1)
+        self.conv = nn.Conv1d(
+            1, 1, kernel_size=kernel_size, padding=kernel_size // 2,
+            bias=False,
+        )
+        # Preserve the non-ECA GHPA behaviour at initialization.
+        self.alpha = nn.Parameter(torch.zeros(1))
+
+    def forward(self, x):
+        weights = self.avg_pool(x).squeeze(-1).transpose(-1, -2)
+        weights = torch.sigmoid(self.conv(weights)).transpose(-1, -2).unsqueeze(-1)
+        return x + self.alpha * (x * weights)
+
+
+class FourGroupSharedPDirectionalGHPA(nn.Module):
+    """Four symmetric directional GHPA groups driven by one shared prior ``P``.
+
+    This is the four-group counterpart of the 3/3/3 feature-and-prior-mixing
+    ablation.  Unlike the standard GHPA, group four is not a special local-DW
+    branch: all groups use the same directional feature/prior processing.
+    """
+    def __init__(self, dim_in, dim_out, x=8, y=8,
+                 share_feature_projectors=False, use_eca=False):
+        super().__init__()
+        assert dim_in % 4 == 0, "dim_in must be divisible by 4"
+        c_dim_in = dim_in // 4
+
+        self.P = nn.Parameter(torch.ones(1, c_dim_in, x, y))
+        self.share_feature_projectors = share_feature_projectors
+        self.eca = EfficientChannelAttention(kernel_size=3) if use_eca else nn.Identity()
+
+        def directional_mixing(kernel, padding):
+            return nn.Sequential(
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=kernel,
+                          padding=padding, groups=c_dim_in, bias=True),
+                nn.GELU(),
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+            )
+
+        # Feature projectors can be shared across groups as a parameter-saving
+        # ablation. Prior projectors remain group-specific in either case.
+        self.feature_conv_1x3 = nn.ModuleList([
+            directional_mixing((1, 3), (0, 1))
+            for _ in range(1 if share_feature_projectors else 4)
+        ])
+        self.feature_conv_3x1 = nn.ModuleList([
+            directional_mixing((3, 1), (1, 0))
+            for _ in range(1 if share_feature_projectors else 4)
+        ])
+        self.prior_conv_3x1 = nn.ModuleList([
+            directional_mixing((3, 1), (1, 0)) for _ in range(4)
+        ])
+        self.prior_conv_1x3 = nn.ModuleList([
+            directional_mixing((1, 3), (0, 1)) for _ in range(4)
+        ])
+        self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.ldw = nn.Sequential(
+            nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
+            nn.GELU(),
+            nn.Conv2d(dim_in, dim_out, 1),
+        )
+
+    def forward(self, x):
+        groups = torch.chunk(self.norm1(x), 4, dim=1)
+        outputs = []
+        for i, feature in enumerate(groups):
+            feature_index = 0 if self.share_feature_projectors else i
+            feature_1x3 = self.feature_conv_1x3[feature_index](feature)
+            feature_3x1 = self.feature_conv_3x1[feature_index](feature)
+            prior_3x1 = self.prior_conv_3x1[i](self.P)
+            prior_1x3 = self.prior_conv_1x3[i](self.P)
+            modulation_3x1 = F.interpolate(
+                prior_3x1, size=feature.shape[2:], mode='bilinear',
+                align_corners=True)
+            modulation_1x3 = F.interpolate(
+                prior_1x3, size=feature.shape[2:], mode='bilinear',
+                align_corners=True)
+            outputs.append(
+                feature_1x3 + feature_3x1
+                + feature_1x3 * modulation_3x1
+                + feature_3x1 * modulation_1x3
+            )
+        return self.eca(self.ldw(self.norm2(torch.cat(outputs, dim=1))))
+
+
 class EGEUNet(nn.Module):
     
     def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64],
                  bridge=True, gt_ds=True, encoder4_feature_kernel_sizes=(3, 3, 5),
-                 feature_channel_mixing=False, prior_channel_mixing=False):
+                 feature_channel_mixing=False, prior_channel_mixing=False,
+                 uniform_four_group_spatial=False,
+                 share_feature_projectors=False, use_eca=False):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.uniform_four_group_spatial = uniform_four_group_spatial
+
+        def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3)):
+            if self.uniform_four_group_spatial:
+                return FourGroupSharedPDirectionalGHPA(
+                    dim_in, dim_out,
+                    share_feature_projectors=share_feature_projectors,
+                    use_eca=use_eca,
+                )
+            return SharedPDirectionalGHPA(
+                dim_in, dim_out,
+                feature_kernel_sizes=feature_kernel_sizes,
+                feature_channel_mixing=feature_channel_mixing,
+                prior_channel_mixing=prior_channel_mixing,
+            )
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -283,26 +392,13 @@ class EGEUNet(nn.Module):
         self.encoder4 = nn.Sequential(
             # The first GHPA receives a 32x32 feature map for 256x256 input.
             # Only its third feature branch uses a larger receptive field.
-            SharedPDirectionalGHPA(
-                c_list[2], c_list[3],
-                feature_kernel_sizes=encoder4_feature_kernel_sizes,
-                feature_channel_mixing=feature_channel_mixing,
-                prior_channel_mixing=prior_channel_mixing,
-            ),
+            ghpa(c_list[2], c_list[3], encoder4_feature_kernel_sizes),
         )
         self.encoder5 = nn.Sequential(
-            SharedPDirectionalGHPA(
-                c_list[3], c_list[4],
-                feature_channel_mixing=feature_channel_mixing,
-                prior_channel_mixing=prior_channel_mixing,
-            ),
+            ghpa(c_list[3], c_list[4]),
         )
         self.encoder6 = nn.Sequential(
-            SharedPDirectionalGHPA(
-                c_list[4], c_list[5],
-                feature_channel_mixing=feature_channel_mixing,
-                prior_channel_mixing=prior_channel_mixing,
-            ),
+            ghpa(c_list[4], c_list[5]),
         )
 
         if bridge: 
@@ -321,25 +417,13 @@ class EGEUNet(nn.Module):
             print('gt deep supervision was used')
         
         self.decoder1 = nn.Sequential(
-            SharedPDirectionalGHPA(
-                c_list[5], c_list[4],
-                feature_channel_mixing=feature_channel_mixing,
-                prior_channel_mixing=prior_channel_mixing,
-            ),
+            ghpa(c_list[5], c_list[4]),
         )
         self.decoder2 = nn.Sequential(
-            SharedPDirectionalGHPA(
-                c_list[4], c_list[3],
-                feature_channel_mixing=feature_channel_mixing,
-                prior_channel_mixing=prior_channel_mixing,
-            ),
+            ghpa(c_list[4], c_list[3]),
         )
         self.decoder3 = nn.Sequential(
-            SharedPDirectionalGHPA(
-                c_list[3], c_list[2],
-                feature_channel_mixing=feature_channel_mixing,
-                prior_channel_mixing=prior_channel_mixing,
-            ),
+            ghpa(c_list[3], c_list[2]),
         )
         self.decoder4 = nn.Sequential(
             nn.Conv2d(c_list[2], c_list[1], 3, stride=1, padding=1),
