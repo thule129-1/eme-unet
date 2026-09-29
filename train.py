@@ -20,6 +20,13 @@ warnings.filterwarnings("ignore")
 
 
 ABLATION_OPTIONS = {
+    # Reference spatial-prior structure: 3/3/3 feature kernels at every GHPA,
+    # with DW -> GELU -> 1x1 channel mixing in feature and prior branches.
+    'spatial-333-feature-prior-mix': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'prior_channel_mixing': True,
+    },
     # Spatial-prior multi-scale reference: encoder4 feature branches use 3/3/5.
     'spatial-335-prior-dw': {
         'encoder4_feature_kernel_sizes': (3, 3, 5),
