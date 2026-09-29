@@ -42,6 +42,88 @@ class LayerNorm(nn.Module):
             x = (x - u) / torch.sqrt(s + self.eps)
             x = self.weight[:, None, None] * x + self.bias[:, None, None]
             return x
+
+
+class DySample(nn.Module):
+    """DySample-S / DySample-S+ upsampler from Liu et al. (ICCV 2023).
+
+    This is the ``pixel-shuffle -> linear projection`` (PL) variant with a
+    static scope (DySample-S) or learned dynamic scope (DySample-S+). With
+    zero-initialized offsets it is equivalent to bilinear interpolation, while
+    training learns content-aware sampling locations.
+    """
+    def __init__(self, in_channels, scale=2, groups=8, dyscope=False):
+        super().__init__()
+        if in_channels < scale ** 2 or in_channels % (scale ** 2) != 0:
+            raise ValueError(
+                'DySample-S requires in_channels to be divisible by scale^2; '
+                f'got in_channels={in_channels}, scale={scale}.'
+            )
+        if in_channels < groups or in_channels % groups != 0:
+            raise ValueError(
+                'DySample-S requires in_channels to be divisible by groups; '
+                f'got in_channels={in_channels}, groups={groups}.'
+            )
+
+        self.scale = scale
+        self.groups = groups
+        self.offset = nn.Conv2d(in_channels // (scale ** 2), 2 * groups, 1)
+        self.dyscope = dyscope
+        if dyscope:
+            self.scope = nn.Conv2d(
+                in_channels // (scale ** 2), 2 * groups, 1, bias=False
+            )
+        nn.init.normal_(self.offset.weight, std=0.001)
+        nn.init.constant_(self.offset.bias, 0.)
+        if dyscope:
+            nn.init.constant_(self.scope.weight, 0.)
+        self.register_buffer('init_pos', self._init_pos())
+
+    def _init_pos(self):
+        pos = torch.arange(
+            (-self.scale + 1) / 2,
+            (self.scale - 1) / 2 + 1,
+        ) / self.scale
+        return torch.stack(torch.meshgrid(pos, pos)).transpose(1, 2).repeat(
+            1, self.groups, 1
+        ).reshape(1, -1, 1, 1)
+
+    def _sample(self, x, offset):
+        batch, _, height, width = offset.shape
+        offset = offset.view(batch, 2, -1, height, width)
+        coords_h = torch.arange(height, device=x.device, dtype=x.dtype) + 0.5
+        coords_w = torch.arange(width, device=x.device, dtype=x.dtype) + 0.5
+        coords = torch.stack(torch.meshgrid(coords_w, coords_h)).transpose(1, 2)
+        coords = coords.unsqueeze(0).unsqueeze(1)
+        normalizer = torch.tensor(
+            [width, height], device=x.device, dtype=x.dtype
+        ).view(1, 2, 1, 1, 1)
+        coords = 2 * (coords + offset) / normalizer - 1
+        coords = F.pixel_shuffle(coords.view(batch, -1, height, width), self.scale)
+        coords = coords.view(
+            batch, 2, -1, self.scale * height, self.scale * width
+        ).permute(0, 2, 3, 4, 1).contiguous().flatten(0, 1)
+        sampled = F.grid_sample(
+            x.reshape(batch * self.groups, -1, height, width),
+            coords,
+            mode='bilinear',
+            align_corners=False,
+            padding_mode='border',
+        )
+        return sampled.view(batch, -1, self.scale * height, self.scale * width)
+
+    def forward(self, x):
+        # PL-style offset generation.  At initialization, both variants use
+        # a 0.25 scope; this is static for S and learned per point for S+.
+        upsampled_channels = F.pixel_shuffle(x, self.scale)
+        offset = self.offset(upsampled_channels)
+        if self.dyscope:
+            scope = self.scope(upsampled_channels).sigmoid()
+            offset = F.pixel_unshuffle(offset * scope, self.scale) * 0.5
+        else:
+            offset = F.pixel_unshuffle(offset, self.scale) * 0.25
+        offset = offset + self.init_pos
+        return self._sample(x, offset)
     
 
 class group_aggregation_bridge(nn.Module):
@@ -159,11 +241,17 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 
 class EGEUNet(nn.Module):
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True,
+                 decoder_upsampler='dysample_s'):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        if decoder_upsampler not in ('dysample_s', 'dysample_s_plus'):
+            raise ValueError(
+                "decoder_upsampler must be 'dysample_s' or "
+                f"'dysample_s_plus', got {decoder_upsampler!r}."
+            )
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -225,9 +313,24 @@ class EGEUNet(nn.Module):
         self.dbn4 = nn.GroupNorm(4, c_list[1])
         self.dbn5 = nn.GroupNorm(4, c_list[0])
 
+        # DySample-S/S+ replace only the decoder's outer bilinear upsampling.
+        # The bilinear interpolation inside each GAB is intentionally kept.
+        dyscope = decoder_upsampler == 'dysample_s_plus'
+        self.up4 = DySample(c_list[3], scale=2, groups=8, dyscope=dyscope)
+        self.up3 = DySample(c_list[2], scale=2, groups=8, dyscope=dyscope)
+        self.up2 = DySample(c_list[1], scale=2, groups=8, dyscope=dyscope)
+        self.up1 = DySample(c_list[0], scale=2, groups=8, dyscope=dyscope)
+
         self.final = nn.Conv2d(c_list[0], num_classes, kernel_size=1)
 
         self.apply(self._init_weights)
+        # ``self.apply`` follows EGE-UNet's Conv initialization, so restore
+        # the small-offset initialization prescribed by DySample.
+        for upsampler in (self.up4, self.up3, self.up2, self.up1):
+            nn.init.normal_(upsampler.offset.weight, std=0.001)
+            nn.init.constant_(upsampler.offset.bias, 0.)
+            if upsampler.dyscope:
+                nn.init.constant_(upsampler.scope.weight, 0.)
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -272,7 +375,7 @@ class EGEUNet(nn.Module):
         else: t5 = self.GAB5(t6, t5)
         out5 = torch.add(out5, t5) # b, c4, H/32, W/32
         
-        out4 = F.gelu(F.interpolate(self.dbn2(self.decoder2(out5)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c3, H/16, W/16
+        out4 = F.gelu(self.up4(self.dbn2(self.decoder2(out5)))) # b, c3, H/16, W/16
         if self.gt_ds: 
             gt_pre4 = self.gt_conv2(out4)
             t4 = self.GAB4(t5, t4, gt_pre4)
@@ -280,7 +383,7 @@ class EGEUNet(nn.Module):
         else:t4 = self.GAB4(t5, t4)
         out4 = torch.add(out4, t4) # b, c3, H/16, W/16
         
-        out3 = F.gelu(F.interpolate(self.dbn3(self.decoder3(out4)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c2, H/8, W/8
+        out3 = F.gelu(self.up3(self.dbn3(self.decoder3(out4)))) # b, c2, H/8, W/8
         if self.gt_ds: 
             gt_pre3 = self.gt_conv3(out3)
             t3 = self.GAB3(t4, t3, gt_pre3)
@@ -288,7 +391,7 @@ class EGEUNet(nn.Module):
         else: t3 = self.GAB3(t4, t3)
         out3 = torch.add(out3, t3) # b, c2, H/8, W/8
         
-        out2 = F.gelu(F.interpolate(self.dbn4(self.decoder4(out3)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c1, H/4, W/4
+        out2 = F.gelu(self.up2(self.dbn4(self.decoder4(out3)))) # b, c1, H/4, W/4
         if self.gt_ds: 
             gt_pre2 = self.gt_conv4(out2)
             t2 = self.GAB2(t3, t2, gt_pre2)
@@ -296,7 +399,7 @@ class EGEUNet(nn.Module):
         else: t2 = self.GAB2(t3, t2)
         out2 = torch.add(out2, t2) # b, c1, H/4, W/4 
         
-        out1 = F.gelu(F.interpolate(self.dbn5(self.decoder5(out2)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c0, H/2, W/2
+        out1 = F.gelu(self.up1(self.dbn5(self.decoder5(out2)))) # b, c0, H/2, W/2
         if self.gt_ds: 
             gt_pre1 = self.gt_conv5(out1)
             t1 = self.GAB1(t2, t1, gt_pre1)

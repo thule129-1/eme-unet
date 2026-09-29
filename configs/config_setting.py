@@ -12,12 +12,14 @@ class setting_config:
     model_config = {
         'num_classes': 1, 
         'input_channels': 3, 
-        'c_list': [8,16,24,32,48,64], 
+        'c_list': [8,16,24,32,48,64],
         'bridge': True,
         'gt_ds': True,
+        # 'dysample_s' (static scope) or 'dysample_s_plus' (dynamic scope).
+        'decoder_upsampler': 'dysample_s_plus',
     }
 
-    datasets = 'isic17' 
+    datasets = 'isic18' 
     if datasets == 'isic18':
         data_path = './data/isic2018/'
     elif datasets == 'isic17':
