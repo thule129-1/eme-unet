@@ -3,7 +3,7 @@ from torch import nn
 import torch.nn.functional as F
 from einops import rearrange
 
-from timm.models.layers import trunc_normal_
+from timm.layers import trunc_normal_
 import math
 
 
@@ -18,6 +18,94 @@ class DepthWiseConv2d(nn.Module):
 
     def forward(self, x):
         return self.conv2(self.norm_layer(self.conv1(x)))
+
+
+class HaarWaveletDownsample(nn.Module):
+    """Haar Wavelet Downsampling (HWD) with GroupNorm projection.
+
+    The fixed Haar transform splits every input channel into LL, HL, LH and HH
+    frequency bands at half the spatial resolution.  A learnable 1x1
+    projection then combines the four bands, as in HWD, while GroupNorm keeps
+    the layer reliable for the small batch sizes common in medical imaging.
+    """
+    def __init__(self, in_ch, out_ch, num_groups=4):
+        super().__init__()
+        if out_ch % num_groups != 0:
+            raise ValueError(
+                f"out_ch ({out_ch}) must be divisible by num_groups ({num_groups})"
+            )
+
+        # Normalized 2-D Haar filters: LL, HL, LH and HH.
+        haar_filters = torch.tensor([
+            [[1.,  1.], [ 1.,  1.]],
+            [[1.,  1.], [-1., -1.]],
+            [[1., -1.], [ 1., -1.]],
+            [[1., -1.], [-1.,  1.]],
+        ]) / 2.0
+        # Each input channel is transformed independently (groups=in_ch).
+        self.register_buffer('haar_filters', haar_filters.unsqueeze(1).repeat(in_ch, 1, 1, 1))
+        self.in_ch = in_ch
+        self.project = nn.Sequential(
+            nn.Conv2d(in_ch * 4, out_ch, kernel_size=1),
+            nn.GroupNorm(num_groups, out_ch),
+            nn.GELU(),
+        )
+
+    def forward(self, x):
+        # Match zero-boundary DWT behaviour for odd spatial dimensions.
+        pad_h = x.shape[-2] % 2
+        pad_w = x.shape[-1] % 2
+        if pad_h or pad_w:
+            x = F.pad(x, (0, pad_w, 0, pad_h))
+
+        bands = F.conv2d(x, self.haar_filters, stride=2, groups=self.in_ch)
+        batch, _, height, width = bands.shape
+        # Grouped convolution orders bands by input channel. Reorder to
+        # [all LL, all HL, all LH, all HH], matching the reference HWD code.
+        bands = bands.reshape(batch, self.in_ch, 4, height, width)
+        bands = bands.permute(0, 2, 1, 3, 4).reshape(batch, self.in_ch * 4, height, width)
+        return self.project(bands)
+
+
+class ChannelSplitHaarWaveletDownsample(nn.Module):
+    """Low-cost HWD that keeps one Haar band for each group of C/4 channels.
+
+    The channel groups retain LL, HH, LH and HL respectively, so the wavelet
+    representation remains C channels rather than expanding to 4C.
+    """
+    def __init__(self, in_ch, out_ch, num_groups=4):
+        super().__init__()
+        if in_ch % 4 != 0:
+            raise ValueError(f"in_ch ({in_ch}) must be divisible by 4 for split HWD")
+        if out_ch % num_groups != 0:
+            raise ValueError(
+                f"out_ch ({out_ch}) must be divisible by num_groups ({num_groups})"
+            )
+
+        haar_filters = torch.tensor([
+            [[1.,  1.], [ 1.,  1.]],  # LL
+            [[1.,  1.], [-1., -1.]],  # HL
+            [[1., -1.], [ 1., -1.]],  # LH
+            [[1., -1.], [-1.,  1.]],  # HH
+        ]) / 2.0
+        # Assign one fixed band to each channel group in LL, HH, LH, HL order.
+        band_order = torch.tensor([0, 3, 2, 1]).repeat_interleave(in_ch // 4)
+        self.register_buffer('haar_filters', haar_filters[band_order].unsqueeze(1))
+        self.in_ch = in_ch
+        self.project = nn.Sequential(
+            nn.Conv2d(in_ch, out_ch, kernel_size=1),
+            nn.GroupNorm(num_groups, out_ch),
+            nn.GELU(),
+        )
+
+    def forward(self, x):
+        pad_h = x.shape[-2] % 2
+        pad_w = x.shape[-1] % 2
+        if pad_h or pad_w:
+            x = F.pad(x, (0, pad_w, 0, pad_h))
+
+        bands = F.conv2d(x, self.haar_filters, stride=2, groups=self.in_ch)
+        return self.project(bands)
 
 
 class LayerNorm(nn.Module):
@@ -159,7 +247,8 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 
 class EGEUNet(nn.Module):
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True,
+                 hwd_variant='full'):
         super().__init__()
 
         self.bridge = bridge
@@ -183,6 +272,19 @@ class EGEUNet(nn.Module):
         self.encoder6 = nn.Sequential(
             Grouped_multi_axis_Hadamard_Product_Attention(c_list[4], c_list[5]),
         )
+
+        # HWD replaces only shallow and mid-level pooling, where preserving
+        # high-frequency boundaries and texture is most useful.
+        hwd_layers = {
+            'full': HaarWaveletDownsample,
+            'split': ChannelSplitHaarWaveletDownsample,
+        }
+        if hwd_variant not in hwd_layers:
+            raise ValueError(f"Unknown hwd_variant: {hwd_variant}. Choose 'full' or 'split'.")
+        downsample_layer = hwd_layers[hwd_variant]
+        self.down1 = downsample_layer(c_list[0], c_list[0])
+        self.down2 = downsample_layer(c_list[1], c_list[1])
+        self.down3 = downsample_layer(c_list[2], c_list[2])
 
         if bridge: 
             self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
@@ -246,13 +348,13 @@ class EGEUNet(nn.Module):
 
     def forward(self, x):
         
-        out = F.gelu(F.max_pool2d(self.ebn1(self.encoder1(x)),2,2))
+        out = self.down1(self.encoder1(x))
         t1 = out # b, c0, H/2, W/2
 
-        out = F.gelu(F.max_pool2d(self.ebn2(self.encoder2(out)),2,2))
-        t2 = out # b, c1, H/4, W/4 
+        out = self.down2(self.encoder2(out))
+        t2 = out # b, c1, H/4, W/4
 
-        out = F.gelu(F.max_pool2d(self.ebn3(self.encoder3(out)),2,2))
+        out = self.down3(self.encoder3(out))
         t3 = out # b, c2, H/8, W/8
         
         out = F.gelu(F.max_pool2d(self.ebn4(self.encoder4(out)),2,2))

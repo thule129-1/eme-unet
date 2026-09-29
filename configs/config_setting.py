@@ -15,6 +15,9 @@ class setting_config:
         'c_list': [8,16,24,32,48,64], 
         'bridge': True,
         'gt_ds': True,
+        # 'full': retain all four Haar bands per channel; 'split': retain one
+        # band per C/4 channel group for a lower-cost HWD ablation.
+        'hwd_variant': 'split',
     }
 
     datasets = 'isic17' 

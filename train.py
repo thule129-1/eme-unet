@@ -1,3 +1,5 @@
+import argparse
+
 import torch
 from torch.utils.data import DataLoader
 import timm
@@ -90,9 +92,10 @@ def main(config):
     if config.network == 'egeunet':
         model = EGEUNet(num_classes=model_cfg['num_classes'], 
                         input_channels=model_cfg['input_channels'], 
-                        c_list=model_cfg['c_list'], 
+                        c_list=model_cfg['c_list'],
                         bridge=model_cfg['bridge'],
                         gt_ds=model_cfg['gt_ds'],
+                        hwd_variant=model_cfg.get('hwd_variant', 'full'),
                         )
     else: raise Exception('network in not right!')
     model = model.cuda()
@@ -200,5 +203,23 @@ def main(config):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Train EGE-UNet.')
+    parser.add_argument(
+        '--hwd-variant', choices=('full', 'split'), default=None,
+        help='Override the HWD variant configured in config_setting.py.'
+    )
+    parser.add_argument(
+        '--work-dir', default=None,
+        help='Override the output directory for this run.'
+    )
+    args = parser.parse_args()
+
     config = setting_config
+    if args.hwd_variant is not None:
+        # Make the experiment selection explicit without editing the shared
+        # configuration file between consecutive runs.
+        config.model_config = dict(config.model_config)
+        config.model_config['hwd_variant'] = args.hwd_variant
+    if args.work_dir is not None:
+        config.work_dir = args.work_dir
     main(config)
