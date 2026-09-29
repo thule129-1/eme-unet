@@ -158,34 +158,61 @@ class SharedPDirectionalGHPA(nn.Module):
 
     The three groups share only ``P``.  Their feature and prior depthwise
     convolutions are deliberately independent so that each group learns its
-    own directional modulation maps from the same prior.
+    own directional modulation maps from the same prior. ``feature_kernel_sizes``
+    selects the directional receptive field of the three feature branches;
+    the prior branches deliberately retain local 3x1/1x3 convolutions.
     """
-    def __init__(self, dim_in, dim_out, x=8, y=8):
+    def __init__(self, dim_in, dim_out, x=8, y=8,
+                 feature_kernel_sizes=(3, 3, 3),
+                 feature_channel_mixing=False, prior_channel_mixing=False):
         super().__init__()
         assert dim_in % 4 == 0, "dim_in must be divisible by 4"
+        if (len(feature_kernel_sizes) != 3
+                or any(k <= 0 or k % 2 == 0 for k in feature_kernel_sizes)):
+            raise ValueError(
+                "feature_kernel_sizes must contain three positive odd values"
+            )
 
         c_dim_in = dim_in // 4
         self.P = nn.Parameter(torch.ones(1, c_dim_in, x, y))
+        self.feature_kernel_sizes = tuple(feature_kernel_sizes)
+        self.feature_channel_mixing = feature_channel_mixing
+        self.prior_channel_mixing = prior_channel_mixing
 
-        # Each ModuleList entry is a distinct pure depthwise Conv2d instance.
+        def directional_convs(kernel_size, orientation, channel_mixing):
+            if orientation == 'horizontal':
+                kernel = (1, kernel_size)
+                padding = (0, kernel_size // 2)
+            else:
+                kernel = (kernel_size, 1)
+                padding = (kernel_size // 2, 0)
+            depthwise = nn.Conv2d(
+                c_dim_in, c_dim_in, kernel_size=kernel, padding=padding,
+                groups=c_dim_in, bias=True
+            )
+            if not channel_mixing:
+                return depthwise
+            return nn.Sequential(
+                depthwise,
+                nn.GELU(),
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+            )
+
+        # Each ModuleList entry is a distinct directional branch.
         self.feature_conv_1x3 = nn.ModuleList([
-            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=(1, 3),
-                      padding=(0, 1), groups=c_dim_in, bias=True)
-            for _ in range(3)
+            directional_convs(kernel_size, 'horizontal', feature_channel_mixing)
+            for kernel_size in self.feature_kernel_sizes
         ])
         self.feature_conv_3x1 = nn.ModuleList([
-            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=(3, 1),
-                      padding=(1, 0), groups=c_dim_in, bias=True)
-            for _ in range(3)
+            directional_convs(kernel_size, 'vertical', feature_channel_mixing)
+            for kernel_size in self.feature_kernel_sizes
         ])
         self.prior_conv_3x1 = nn.ModuleList([
-            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=(3, 1),
-                      padding=(1, 0), groups=c_dim_in, bias=True)
+            directional_convs(3, 'vertical', prior_channel_mixing)
             for _ in range(3)
         ])
         self.prior_conv_1x3 = nn.ModuleList([
-            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=(1, 3),
-                      padding=(0, 1), groups=c_dim_in, bias=True)
+            directional_convs(3, 'horizontal', prior_channel_mixing)
             for _ in range(3)
         ])
 
@@ -236,7 +263,9 @@ class SharedPDirectionalGHPA(nn.Module):
 
 class EGEUNet(nn.Module):
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64],
+                 bridge=True, gt_ds=True, encoder4_feature_kernel_sizes=(3, 3, 5),
+                 feature_channel_mixing=False, prior_channel_mixing=False):
         super().__init__()
 
         self.bridge = bridge
@@ -252,13 +281,28 @@ class EGEUNet(nn.Module):
             nn.Conv2d(c_list[1], c_list[2], 3, stride=1, padding=1),
         )
         self.encoder4 = nn.Sequential(
-            SharedPDirectionalGHPA(c_list[2], c_list[3]),
+            # The first GHPA receives a 32x32 feature map for 256x256 input.
+            # Only its third feature branch uses a larger receptive field.
+            SharedPDirectionalGHPA(
+                c_list[2], c_list[3],
+                feature_kernel_sizes=encoder4_feature_kernel_sizes,
+                feature_channel_mixing=feature_channel_mixing,
+                prior_channel_mixing=prior_channel_mixing,
+            ),
         )
         self.encoder5 = nn.Sequential(
-            SharedPDirectionalGHPA(c_list[3], c_list[4]),
+            SharedPDirectionalGHPA(
+                c_list[3], c_list[4],
+                feature_channel_mixing=feature_channel_mixing,
+                prior_channel_mixing=prior_channel_mixing,
+            ),
         )
         self.encoder6 = nn.Sequential(
-            SharedPDirectionalGHPA(c_list[4], c_list[5]),
+            SharedPDirectionalGHPA(
+                c_list[4], c_list[5],
+                feature_channel_mixing=feature_channel_mixing,
+                prior_channel_mixing=prior_channel_mixing,
+            ),
         )
 
         if bridge: 
@@ -277,13 +321,25 @@ class EGEUNet(nn.Module):
             print('gt deep supervision was used')
         
         self.decoder1 = nn.Sequential(
-            SharedPDirectionalGHPA(c_list[5], c_list[4]),
+            SharedPDirectionalGHPA(
+                c_list[5], c_list[4],
+                feature_channel_mixing=feature_channel_mixing,
+                prior_channel_mixing=prior_channel_mixing,
+            ),
         )
         self.decoder2 = nn.Sequential(
-            SharedPDirectionalGHPA(c_list[4], c_list[3]),
+            SharedPDirectionalGHPA(
+                c_list[4], c_list[3],
+                feature_channel_mixing=feature_channel_mixing,
+                prior_channel_mixing=prior_channel_mixing,
+            ),
         )
         self.decoder3 = nn.Sequential(
-            SharedPDirectionalGHPA(c_list[3], c_list[2]),
+            SharedPDirectionalGHPA(
+                c_list[3], c_list[2],
+                feature_channel_mixing=feature_channel_mixing,
+                prior_channel_mixing=prior_channel_mixing,
+            ),
         )
         self.decoder4 = nn.Sequential(
             nn.Conv2d(c_list[2], c_list[1], 3, stride=1, padding=1),

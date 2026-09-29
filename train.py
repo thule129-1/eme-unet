@@ -8,12 +8,69 @@ from models.egeunet import EGEUNet
 from engine import *
 import os
 import sys
+import argparse
+import random
+from torchvision import transforms
 
 from utils import *
 from configs.config_setting import setting_config
 
 import warnings
 warnings.filterwarnings("ignore")
+
+
+ABLATION_OPTIONS = {
+    # Spatial-prior multi-scale reference: encoder4 feature branches use 3/3/5.
+    'spatial-335-prior-dw': {
+        'encoder4_feature_kernel_sizes': (3, 3, 5),
+        'feature_channel_mixing': False,
+        'prior_channel_mixing': False,
+    },
+    # Ablation 2: add DW -> GELU -> 1x1 channel mixing to feature branches only.
+    'spatial-335-feature-mix': {
+        'encoder4_feature_kernel_sizes': (3, 3, 5),
+        'feature_channel_mixing': True,
+        'prior_channel_mixing': False,
+    },
+    # Ablation 3: add the same channel mixing to feature and prior branches.
+    'spatial-335-feature-prior-mix': {
+        'encoder4_feature_kernel_sizes': (3, 3, 5),
+        'feature_channel_mixing': True,
+        'prior_channel_mixing': True,
+    },
+}
+
+
+def configure_run(config, args):
+    """Apply command-line run settings before configuration is logged."""
+    config.model_config = dict(config.model_config)
+    config.model_config.update(ABLATION_OPTIONS[args.ghpa_ablation])
+
+    if args.dataset is not None:
+        config.datasets = args.dataset
+        config.data_path = {
+            'isic17': './data/isic2017/',
+            'isic18': './data/isic2018/',
+        }[args.dataset]
+        # myRandomRotation samples its fixed angle at construction time.  Seed
+        # before rebuilding transforms so sequential ablations share that angle.
+        random.seed(config.seed)
+        config.train_transformer = transforms.Compose([
+            myNormalize(args.dataset, train=True),
+            myToTensor(),
+            myRandomHorizontalFlip(p=0.5),
+            myRandomVerticalFlip(p=0.5),
+            myRandomRotation(p=0.5, degree=[0, 360]),
+            myResize(config.input_size_h, config.input_size_w),
+        ])
+        config.test_transformer = transforms.Compose([
+            myNormalize(args.dataset, train=False),
+            myToTensor(),
+            myResize(config.input_size_h, config.input_size_w),
+        ])
+
+    if args.work_dir is not None:
+        config.work_dir = args.work_dir.rstrip('/') + '/'
 
 
 
@@ -88,12 +145,7 @@ def main(config):
     print('#----------Prepareing Model----------#')
     model_cfg = config.model_config
     if config.network == 'egeunet':
-        model = EGEUNet(num_classes=model_cfg['num_classes'], 
-                        input_channels=model_cfg['input_channels'], 
-                        c_list=model_cfg['c_list'], 
-                        bridge=model_cfg['bridge'],
-                        gt_ds=model_cfg['gt_ds'],
-                        )
+        model = EGEUNet(**model_cfg)
     else: raise Exception('network in not right!')
     model = model.cuda()
 
@@ -200,5 +252,21 @@ def main(config):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        '--ghpa-ablation', choices=ABLATION_OPTIONS,
+        default='spatial-335-prior-dw',
+        help='Spatial-prior GHPA variant to train.',
+    )
+    parser.add_argument(
+        '--dataset', choices=('isic17', 'isic18'),
+        help='Override the dataset configured in config_setting.py.',
+    )
+    parser.add_argument(
+        '--work-dir',
+        help='Result directory for this run. A trailing slash is optional.',
+    )
+    args = parser.parse_args()
     config = setting_config
+    configure_run(config, args)
     main(config)
