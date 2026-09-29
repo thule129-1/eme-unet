@@ -42,7 +42,8 @@ def parse_args():
             'none', 'artifact', 'region', 'combined', 'attention', 'ega_v3',
             'ega_v3_1', 'ega_v3_1_weighted', 'ega_v3_2',
             'ega_v3_2_projected', 'ega_v3_dilated_fusion', 'ega_v4',
-            'ega_v4_e3', 'ega_v4_relational', 'mega_bridge',
+            'ega_v4_e3', 'ega_v4_relational', 'ega_v4_region_validated',
+            'mega_bridge',
         ),
         help=(
             'Enhance the default E1+E2 EGA-Lite placement with artifact-mask '
@@ -60,7 +61,9 @@ def parse_args():
             'agreement mask from image edges, decoder boundaries, and decoder '
             'context to gate an encoder residual. EGA v4 E3 extends this to '
             'E1+E2+E3; EGA v4 relational also '
-            'provides explicit edge-boundary agreement and conflict channels. '
+            'provides explicit edge-boundary agreement and conflict channels; '
+            'EGA v4 region validated adds a soft lesion-region support check '
+            'to the edge-boundary agreement. '
             '`mega_bridge` is retained as a legacy alias for EGA v3.'
         ),
     )

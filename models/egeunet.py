@@ -441,13 +441,20 @@ class EGAAgreement(nn.Module):
     """EGA v4: decoder-conditioned agreement gating for an encoder residual.
 
     A mask is learned from input-image edge evidence, the boundary of the
-    decoder prediction, and projected decoder context.  The mask gates a
-    projected encoder residual; the zero-initialized residual scale preserves
-    the unmodified skip feature at the start of training.
+    decoder prediction, and projected decoder context.  Optionally, an
+    edge-boundary agreement is validated by a soft foreground-region support
+    map. The mask gates a projected encoder residual; the zero-initialized
+    residual scale preserves the unmodified skip feature at the start of
+    training.
     """
 
     def __init__(
-        self, channels, hidden_channels=None, eps=1e-6, explicit_relations=False
+        self,
+        channels,
+        hidden_channels=None,
+        eps=1e-6,
+        explicit_relations=False,
+        region_validated=False,
     ):
         super().__init__()
         if channels <= 0:
@@ -461,8 +468,18 @@ class EGAAgreement(nn.Module):
 
         self.eps = eps
         self.explicit_relations = explicit_relations
+        self.region_validated = region_validated
         self.decoder_project = nn.Conv2d(channels, hidden_channels, kernel_size=1)
+        # The validated agreement is an additional one-channel prior:
+        # edge * boundary * region_support.  Keep the original channel count
+        # for all existing EGA v4 variants so their checkpoints remain valid.
         attention_channels = 4 if explicit_relations else 2
+        if region_validated:
+            attention_channels += 1
+            # E1/E2 use 4/8 hidden channels in the default configuration.
+            # Fall back to one group for an odd custom channel count.
+            norm_groups = 2 if hidden_channels % 2 == 0 else 1
+            self.context_norm = nn.GroupNorm(norm_groups, hidden_channels)
         self.mask_fusion = nn.Conv2d(
             hidden_channels + attention_channels, hidden_channels, kernel_size=1
         )
@@ -507,12 +524,26 @@ class EGAAgreement(nn.Module):
         edge_map = F.interpolate(
             edge_feature, size=x.shape[2:], mode="bilinear", align_corners=False
         )
-        boundary_map = make_laplace(torch.sigmoid(pred.detach()), 1)
+        pred_prob = torch.sigmoid(pred.detach())
+        boundary_map = make_laplace(pred_prob, 1)
         edge_attention = self._normalize_spatial(torch.abs(edge_map))
         boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
 
         decoder_context = self.decoder_project(decoder_feature)
+        if self.region_validated:
+            # A soft foreground core must have local decoder support, unlike a
+            # thin false-positive line. Expanding it provides support at the
+            # nearby lesion boundary without turning it into a region branch.
+            region_core = F.avg_pool2d(pred_prob, kernel_size=5, stride=1, padding=2)
+            region_support = F.max_pool2d(
+                region_core, kernel_size=9, stride=1, padding=4
+            )
+            decoder_context = self.context_norm(decoder_context)
         attention_features = [edge_attention, boundary_attention]
+        if self.region_validated:
+            attention_features.append(
+                edge_attention * boundary_attention * region_support
+            )
         if self.explicit_relations:
             attention_features.extend(
                 [
@@ -944,7 +975,8 @@ class EGEUNet(nn.Module):
             "none", "artifact", "region", "combined", "attention", "ega_v3",
             "ega_v3_1", "ega_v3_1_weighted", "ega_v3_2",
             "ega_v3_2_projected", "ega_v3_dilated_fusion", "ega_v4",
-            "ega_v4_e3", "ega_v4_relational", "mega_bridge",
+            "ega_v4_e3", "ega_v4_relational", "ega_v4_region_validated",
+            "mega_bridge",
         }
         if ega_enhancement not in supported_enhancements:
             choices = ", ".join(sorted(supported_enhancements))
@@ -969,10 +1001,14 @@ class EGEUNet(nn.Module):
             "ega_v3_1_weighted", "ega_v3_2", "ega_v3_2_projected",
         }
         self.use_ega_v4 = ega_enhancement in {
-            "ega_v4", "ega_v4_e3", "ega_v4_relational"
+            "ega_v4", "ega_v4_e3", "ega_v4_relational",
+            "ega_v4_region_validated",
         }
         self.use_ega_v4_e3 = ega_enhancement == "ega_v4_e3"
         self.use_ega_v4_relational = ega_enhancement == "ega_v4_relational"
+        self.use_ega_v4_region_validated = (
+            ega_enhancement == "ega_v4_region_validated"
+        )
         self.use_grouped_dilated_fusion = ega_enhancement == "ega_v3_dilated_fusion"
         self.ega_v3_fusion_mode = {
             "ega_v3": "residual",
@@ -1146,6 +1182,7 @@ class EGEUNet(nn.Module):
                     EGAAgreement(
                         c_list[channel_index],
                         explicit_relations=self.use_ega_v4_relational,
+                        region_validated=self.use_ega_v4_region_validated,
                     )
                     if self.use_ega_v4
                     else EGALite(
