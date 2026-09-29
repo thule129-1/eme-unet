@@ -83,6 +83,16 @@ def main(config):
                                 num_workers=config.num_workers,
                                 drop_last=False)
 
+    dataset_log = (
+        f'Dataset: {config.datasets} | data_path: {os.path.abspath(config.data_path)} | '
+        f'train={config.train_split} ({len(train_dataset)} samples) | '
+        f'val={config.val_split} ({len(val_dataset)} samples) | '
+        f'test={config.test_split} ({len(test_dataset)} samples) | '
+        f'hwd_variant={config.model_config.get("hwd_variant", "full")}'
+    )
+    print(dataset_log)
+    logger.info(dataset_log)
+
 
 
 
