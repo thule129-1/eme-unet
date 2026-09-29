@@ -3,7 +3,7 @@ from torch import nn
 import torch.nn.functional as F
 from einops import rearrange
 
-from timm.models.layers import trunc_normal_
+from timm.layers import trunc_normal_
 import math
 
 
@@ -94,7 +94,9 @@ class DySample(nn.Module):
         coords_h = torch.arange(height, device=x.device, dtype=x.dtype) + 0.5
         coords_w = torch.arange(width, device=x.device, dtype=x.dtype) + 0.5
         coords = torch.stack(torch.meshgrid(coords_w, coords_h)).transpose(1, 2)
-        coords = coords.unsqueeze(0).unsqueeze(1)
+        # [1, 2, 1, H, W]: x/y is dimension 1 and broadcasts over
+        # the per-group, per-subpixel sampling offsets in dimension 2.
+        coords = coords.unsqueeze(1).unsqueeze(0)
         normalizer = torch.tensor(
             [width, height], device=x.device, dtype=x.dtype
         ).view(1, 2, 1, 1, 1)

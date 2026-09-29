@@ -50,7 +50,7 @@ class setting_config:
     batch_size = 8
     epochs = 300
 
-    work_dir = 'results/' + network + '_' + datasets + '_' + datetime.now().strftime('%A_%d_%B_%Y_%Hh_%Mm_%Ss') + '/'
+    work_dir = 'results/dysample/'
 
     print_interval = 20
     val_interval = 30

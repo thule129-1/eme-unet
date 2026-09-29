@@ -1,4 +1,5 @@
 import torch
+import argparse
 from torch.utils.data import DataLoader
 import timm
 from datasets.dataset import NPY_datasets
@@ -201,5 +202,15 @@ def main(config):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        '--work-dir',
+        default=None,
+        help='Directory for logs, checkpoints, outputs, and test metrics. '
+             'Overrides config.work_dir.',
+    )
+    args = parser.parse_args()
     config = setting_config
+    if args.work_dir:
+        config.work_dir = os.path.join(args.work_dir, '')
     main(config)
