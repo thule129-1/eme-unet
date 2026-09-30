@@ -455,6 +455,7 @@ class EGAAgreement(nn.Module):
         eps=1e-6,
         explicit_relations=False,
         region_validated=False,
+        context_dilated_edge_gate=False,
     ):
         super().__init__()
         if channels <= 0:
@@ -469,6 +470,7 @@ class EGAAgreement(nn.Module):
         self.eps = eps
         self.explicit_relations = explicit_relations
         self.region_validated = region_validated
+        self.context_dilated_edge_gate = context_dilated_edge_gate
         self.decoder_project = nn.Conv2d(channels, hidden_channels, kernel_size=1)
         # The validated agreement is an additional one-channel prior:
         # edge * boundary * region_support.  Keep the original channel count
@@ -486,11 +488,62 @@ class EGAAgreement(nn.Module):
         self.mask_refine = nn.Conv2d(hidden_channels, 1, kernel_size=3, padding=1)
         self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
         self.alpha = nn.Parameter(torch.tensor(0.0))
+        if context_dilated_edge_gate:
+            # The gate receives one input-edge channel plus the existing
+            # decoder context.  Eight channels keep four two-channel dilated
+            # branches viable even for E1, whose context has only four
+            # channels in the default EGE-UNet configuration.
+            self.edge_gate_project = nn.Conv2d(
+                hidden_channels + 1, 8, kernel_size=1
+            )
+            # Batch size is small in the training configuration. Four groups
+            # normalize the four two-channel dilation branches independently
+            # before they receive different receptive fields.
+            self.edge_gate_norm = nn.GroupNorm(4, 8)
+            self.edge_gate_branches = nn.ModuleList(
+                nn.Conv2d(
+                    2,
+                    2,
+                    kernel_size=3,
+                    padding=dilation,
+                    dilation=dilation,
+                    groups=2,
+                )
+                for dilation in (1, 2, 3, 5)
+            )
+            self.edge_gate_fuse = nn.Conv2d(8, 1, kernel_size=1)
+            # Start close to the original unfiltered edge prior: sigmoid(2.94)
+            # is approximately 0.95. The residual scale alpha remains zero at
+            # initialization, preserving the exact baseline prediction.
+            nn.init.zeros_(self.edge_gate_fuse.weight)
+            nn.init.constant_(self.edge_gate_fuse.bias, 2.94)
+            # Learn a bounded lower and upper edge-retention range. The lower
+            # bound starts at 0.25; the upper bound starts near 0.99.
+            self.edge_gate_min_logit = nn.Parameter(torch.tensor(-1.0986123))
+            self.edge_gate_range_logit = nn.Parameter(torch.tensor(4.3040651))
 
     def _normalize_spatial(self, x):
         x_min = x.amin(dim=(2, 3), keepdim=True)
         x_max = x.amax(dim=(2, 3), keepdim=True)
         return (x - x_min) / (x_max - x_min + self.eps)
+
+    def _context_gate_edge(self, edge_attention, decoder_context):
+        """Use multi-scale decoder context to retain reliable image edges."""
+        gate_input = torch.cat([edge_attention, decoder_context], dim=1)
+        gate_feature = F.gelu(self.edge_gate_norm(self.edge_gate_project(gate_input)))
+        branch_features = [
+            F.gelu(branch(feature))
+            for branch, feature in zip(
+                self.edge_gate_branches, gate_feature.chunk(4, dim=1)
+            )
+        ]
+        gate = torch.sigmoid(self.edge_gate_fuse(torch.cat(branch_features, dim=1)))
+        edge_min = torch.sigmoid(self.edge_gate_min_logit)
+        edge_max = edge_min + (1.0 - edge_min) * torch.sigmoid(
+            self.edge_gate_range_logit
+        )
+        retention = edge_min + (edge_max - edge_min) * gate
+        return edge_attention * retention
 
     def forward(self, x, edge_feature, pred, decoder_feature):
         tensors = {
@@ -530,6 +583,10 @@ class EGAAgreement(nn.Module):
         boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
 
         decoder_context = self.decoder_project(decoder_feature)
+        if self.context_dilated_edge_gate:
+            edge_attention = self._context_gate_edge(
+                edge_attention, decoder_context
+            )
         if self.region_validated:
             # A soft foreground core must have local decoder support, unlike a
             # thin false-positive line. Expanding it provides support at the
@@ -984,6 +1041,7 @@ class EGEUNet(nn.Module):
             "ega_v3_1", "ega_v3_1_weighted", "ega_v3_2",
             "ega_v3_2_projected", "ega_v3_dilated_fusion", "ega_v4",
             "ega_v4_e3", "ega_v4_relational", "ega_v4_region_validated",
+            "ega_v4_context_dilated_edge_gate",
             "mega_bridge",
         }
         if ega_enhancement not in supported_enhancements:
@@ -1010,12 +1068,15 @@ class EGEUNet(nn.Module):
         }
         self.use_ega_v4 = ega_enhancement in {
             "ega_v4", "ega_v4_e3", "ega_v4_relational",
-            "ega_v4_region_validated",
+            "ega_v4_region_validated", "ega_v4_context_dilated_edge_gate",
         }
         self.use_ega_v4_e3 = ega_enhancement == "ega_v4_e3"
         self.use_ega_v4_relational = ega_enhancement == "ega_v4_relational"
         self.use_ega_v4_region_validated = (
             ega_enhancement == "ega_v4_region_validated"
+        )
+        self.use_ega_v4_context_dilated_edge_gate = (
+            ega_enhancement == "ega_v4_context_dilated_edge_gate"
         )
         self.use_grouped_dilated_fusion = ega_enhancement == "ega_v3_dilated_fusion"
         self.ega_v3_fusion_mode = {
@@ -1191,6 +1252,9 @@ class EGEUNet(nn.Module):
                         c_list[channel_index],
                         explicit_relations=self.use_ega_v4_relational,
                         region_validated=self.use_ega_v4_region_validated,
+                        context_dilated_edge_gate=(
+                            self.use_ega_v4_context_dilated_edge_gate
+                        ),
                     )
                     if self.use_ega_v4
                     else EGALite(

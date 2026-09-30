@@ -166,6 +166,35 @@ def test_ega_agreement_relational_mode_adds_explicit_relation_channels():
     torch.testing.assert_close(module(x, edge_feature, pred, decoder_feature), x)
 
 
+def test_ega_agreement_context_dilated_edge_gate_is_lightweight_and_identity():
+    module = egeunet.EGAAgreement(8, context_dilated_edge_gate=True).train()
+
+    assert module.context_dilated_edge_gate
+    assert module.edge_gate_project.in_channels == 5
+    assert module.edge_gate_project.out_channels == 8
+    assert module.edge_gate_norm.num_groups == 4
+    assert module.edge_gate_norm.num_channels == 8
+    assert [branch.dilation for branch in module.edge_gate_branches] == [
+        (1, 1), (2, 2), (3, 3), (5, 5)
+    ]
+    assert all(branch.groups == 2 for branch in module.edge_gate_branches)
+    assert sum(parameter.numel() for parameter in module.parameters()) == 174 + 155
+    assert torch.count_nonzero(module.edge_gate_fuse.weight) == 0
+
+    x = torch.randn(1, 8, 16, 16)
+    edge_feature = torch.randn(1, 1, 16, 16)
+    pred = torch.randn(1, 1, 16, 16)
+    decoder_feature = torch.randn(1, 8, 16, 16)
+    output = module(x, edge_feature, pred, decoder_feature)
+
+    torch.testing.assert_close(output, x)
+    edge_min = torch.sigmoid(module.edge_gate_min_logit)
+    edge_max = edge_min + (1.0 - edge_min) * torch.sigmoid(
+        module.edge_gate_range_logit
+    )
+    assert 0 < edge_min < edge_max < 1
+
+
 def test_ega_v4_keeps_gab_and_starts_equivalent_to_ega_v2():
     input_tensor = torch.randn(1, 3, 64, 64)
     torch.manual_seed(31)
@@ -190,6 +219,16 @@ def test_ega_v4_keeps_gab_and_starts_equivalent_to_ega_v2():
     with torch.no_grad():
         _, relational_output = v4_relational(input_tensor)
     torch.testing.assert_close(relational_output, v2_output, atol=0., rtol=0.)
+
+    torch.manual_seed(31)
+    v4_context_gate = _build_model(
+        ega_enhancement='ega_v4_context_dilated_edge_gate'
+    ).eval()
+    assert v4_context_gate.ega_lite1.context_dilated_edge_gate
+    assert v4_context_gate.ega_lite2.context_dilated_edge_gate
+    with torch.no_grad():
+        _, context_gate_output = v4_context_gate(input_tensor)
+    torch.testing.assert_close(context_gate_output, v2_output, atol=0., rtol=0.)
 
 
 def test_ega_v4_e3_adds_decoder_conditioned_e3_gate_and_starts_as_baseline():
