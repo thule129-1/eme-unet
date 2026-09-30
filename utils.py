@@ -399,6 +399,82 @@ class GT_BceDiceLoss(nn.Module):
         return bcediceloss + gt_loss
 
 
+class BoundaryLoss(nn.Module):
+    """Kervadec et al.'s signed-distance Boundary Loss for binary masks.
+
+    The network produces foreground probabilities.  For a ground-truth region
+    ``G``, the loss is the mean of ``phi_G * p`` where ``phi_G`` is negative
+    inside G and positive outside it (Eq. 5 in arXiv:1812.07032).  Distance
+    maps are derived only from the target, so this CPU preprocessing is outside
+    autograd; gradients still flow normally through ``prediction``.
+    """
+
+    def __init__(self):
+        super().__init__()
+
+    @staticmethod
+    def _signed_distance_maps(target):
+        try:
+            from scipy.ndimage import distance_transform_edt
+        except ImportError as error:
+            raise ImportError(
+                'BoundaryLoss requires SciPy. Install scipy to enable '
+                'boundary_loss_enabled.'
+            ) from error
+
+        masks = target.detach().to(device='cpu', dtype=torch.float32).numpy()
+        distance_maps = np.zeros_like(masks, dtype=np.float32)
+        for batch_index, mask in enumerate(masks[:, 0]):
+            foreground = mask >= 0.5
+            # ISIC samples may have no lesion.  The paper's foreground loss is
+            # then undefined; use zero so the original regional objective alone
+            # trains that sample, rather than manufacturing a false contour.
+            if not foreground.any() or foreground.all():
+                continue
+            background = ~foreground
+            distance_maps[batch_index, 0] = (
+                distance_transform_edt(background) * background
+                - (distance_transform_edt(foreground) - 1.0) * foreground
+            )
+        return torch.from_numpy(distance_maps).to(
+            device=target.device, dtype=target.dtype
+        )
+
+    def forward(self, prediction, target):
+        if prediction.shape != target.shape:
+            raise ValueError(
+                'BoundaryLoss prediction and target must have identical shapes, '
+                f'got {tuple(prediction.shape)} and {tuple(target.shape)}'
+            )
+        if prediction.ndim != 4 or prediction.shape[1] != 1:
+            raise ValueError(
+                'BoundaryLoss expects binary tensors shaped (B, 1, H, W)'
+            )
+        distance_maps = self._signed_distance_maps(target)
+        return (prediction * distance_maps).mean()
+
+
+class GT_BceDiceBoundaryLoss(nn.Module):
+    """Keep EGE-UNet's BCE+Dice/deep supervision and add Boundary Loss.
+
+    Boundary supervision is applied to the final segmentation output only. The
+    original deep-supervision regional terms are deliberately unchanged.
+    """
+
+    def __init__(self, wb=1, wd=1, boundary_weight=0.095):
+        super().__init__()
+        if boundary_weight < 0:
+            raise ValueError('boundary_weight must be non-negative')
+        self.regional = GT_BceDiceLoss(wb=wb, wd=wd)
+        self.boundary = BoundaryLoss()
+        self.boundary_weight = boundary_weight
+
+    def forward(self, gt_pre, out, target):
+        return self.regional(gt_pre, out, target) + self.boundary_weight * self.boundary(
+            out, target
+        )
+
+
 class GT_BceTverskyLoss(nn.Module):
     """Apply BCE + (Focal) Tversky consistently to final and DS outputs."""
 

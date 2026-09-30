@@ -44,7 +44,14 @@ class setting_config:
     eval_split = 'test'
     test_metrics_filename = 'test_per_image_metrics.csv'
 
-    criterion = GT_BceDiceLoss(wb=1, wd=1)
+    # Kervadec et al. (arXiv:1812.07032): retain the regional BCE+Dice/deep
+    # supervision loss and add alpha * signed-distance Boundary Loss.
+    boundary_loss_enabled = True
+    boundary_loss_weight = 0.095
+    criterion = (
+        GT_BceDiceBoundaryLoss(wb=1, wd=1, boundary_weight=boundary_loss_weight)
+        if boundary_loss_enabled else GT_BceDiceLoss(wb=1, wd=1)
+    )
 
     pretrained_path = './pre_trained/'
     num_classes = 1
