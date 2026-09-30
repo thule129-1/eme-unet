@@ -583,8 +583,12 @@ class EGAAgreement(nn.Module):
         boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
 
         decoder_context = self.decoder_project(decoder_feature)
+        # The contextual dilated module is an edge-prior conditioner only.
+        # Boundary attention, decoder context, and the EGA v4 mask fusion
+        # below remain unchanged so this is a clean ablation of raw-edge noise.
+        fused_edge_attention = edge_attention
         if self.context_dilated_edge_gate:
-            edge_attention = self._context_gate_edge(
+            fused_edge_attention = self._context_gate_edge(
                 edge_attention, decoder_context
             )
         if self.region_validated:
@@ -604,16 +608,18 @@ class EGAAgreement(nn.Module):
                 region_core, kernel_size=9, stride=1, padding=4
             )
             decoder_context = self.context_norm(decoder_context)
-        attention_features = [edge_attention, boundary_attention]
+        # Preserve EGA v4's fusion: conditioned image edge + prediction
+        # boundary + decoder context are jointly mapped to one agreement mask.
+        attention_features = [fused_edge_attention, boundary_attention]
         if self.region_validated:
             attention_features.append(
-                edge_attention * boundary_attention * region_support
+                fused_edge_attention * boundary_attention * region_support
             )
         if self.explicit_relations:
             attention_features.extend(
                 [
-                    edge_attention * boundary_attention,
-                    torch.abs(edge_attention - boundary_attention),
+                    fused_edge_attention * boundary_attention,
+                    torch.abs(fused_edge_attention - boundary_attention),
                 ]
             )
         mask_input = torch.cat([*attention_features, decoder_context], dim=1)
