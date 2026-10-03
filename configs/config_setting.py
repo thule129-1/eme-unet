@@ -17,7 +17,7 @@ class setting_config:
         'gt_ds': True,
     }
 
-    datasets = 'isic17' 
+    datasets = 'isic18' 
     if datasets == 'isic18':
         data_path = './data/isic2018/'
     elif datasets == 'isic17':
