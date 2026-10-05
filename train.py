@@ -35,6 +35,14 @@ ABLATION_OPTIONS = {
         'prior_channel_mixing': True,
         'gated_spatial_modulation': True,
     },
+    # x1, x2, and x3 share one directional feature projector per GSAB block;
+    # spatial-prior projectors remain group-specific.
+    'gsab-shared-projection': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'prior_channel_mixing': True,
+        'share_feature_projectors': True,
+    },
 }
 
 

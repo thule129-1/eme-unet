@@ -156,22 +156,27 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 class SharedPDirectionalGHPA(nn.Module):
     """GHPA ablation with one spatial prior shared by directional groups 1--3.
 
-    The three groups share only ``P``.  Their feature and prior depthwise
-    convolutions are deliberately independent so that each group learns its
-    own directional modulation maps from the same prior. ``feature_kernel_sizes``
-    selects the directional receptive field of the three feature branches;
-    the prior branches deliberately retain local 3x1/1x3 convolutions.
+    The three groups share ``P``. Their prior projectors remain independent;
+    feature projectors are independent by default and can optionally be shared
+    across x1, x2, and x3. ``feature_kernel_sizes`` selects the directional
+    receptive field of the feature branches; the prior branches deliberately
+    retain local 3x1/1x3 convolutions.
     """
     def __init__(self, dim_in, dim_out, x=8, y=8,
                  feature_kernel_sizes=(3, 3, 3),
                  feature_channel_mixing=False, prior_channel_mixing=False,
-                 gated_spatial_modulation=False):
+                 gated_spatial_modulation=False,
+                 share_feature_projectors=False):
         super().__init__()
         assert dim_in % 4 == 0, "dim_in must be divisible by 4"
         if (len(feature_kernel_sizes) != 3
                 or any(k <= 0 or k % 2 == 0 for k in feature_kernel_sizes)):
             raise ValueError(
                 "feature_kernel_sizes must contain three positive odd values"
+            )
+        if share_feature_projectors and len(set(feature_kernel_sizes)) != 1:
+            raise ValueError(
+                "shared feature projectors require identical feature kernel sizes"
             )
 
         c_dim_in = dim_in // 4
@@ -180,6 +185,7 @@ class SharedPDirectionalGHPA(nn.Module):
         self.feature_channel_mixing = feature_channel_mixing
         self.prior_channel_mixing = prior_channel_mixing
         self.gated_spatial_modulation = gated_spatial_modulation
+        self.share_feature_projectors = share_feature_projectors
 
         def directional_convs(kernel_size, orientation, channel_mixing):
             if orientation == 'horizontal':
@@ -200,14 +206,16 @@ class SharedPDirectionalGHPA(nn.Module):
                 nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
             )
 
-        # Each ModuleList entry is a distinct directional branch.
+        # A shared projector reuses its directional weights for x1, x2, and
+        # x3. Prior projectors remain group-specific in either configuration.
+        feature_projector_count = 1 if self.share_feature_projectors else 3
         self.feature_conv_1x3 = nn.ModuleList([
             directional_convs(kernel_size, 'horizontal', feature_channel_mixing)
-            for kernel_size in self.feature_kernel_sizes
+            for kernel_size in self.feature_kernel_sizes[:feature_projector_count]
         ])
         self.feature_conv_3x1 = nn.ModuleList([
             directional_convs(kernel_size, 'vertical', feature_channel_mixing)
-            for kernel_size in self.feature_kernel_sizes
+            for kernel_size in self.feature_kernel_sizes[:feature_projector_count]
         ])
         self.prior_conv_3x1 = nn.ModuleList([
             directional_convs(3, 'vertical', prior_channel_mixing)
@@ -255,8 +263,9 @@ class SharedPDirectionalGHPA(nn.Module):
         outputs = []
 
         for i, feature in enumerate(groups):
-            feature_1x3 = self.feature_conv_1x3[i](feature)
-            feature_3x1 = self.feature_conv_3x1[i](feature)
+            feature_index = 0 if self.share_feature_projectors else i
+            feature_1x3 = self.feature_conv_1x3[feature_index](feature)
+            feature_3x1 = self.feature_conv_3x1[feature_index](feature)
 
             # Transform P at its native resolution before interpolation.
             prior_3x1 = self.prior_conv_3x1[i](self.P)
@@ -300,7 +309,8 @@ class EGEUNet(nn.Module):
     def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64],
                  bridge=True, gt_ds=True, encoder4_feature_kernel_sizes=(3, 3, 3),
                  feature_channel_mixing=False, prior_channel_mixing=False,
-                 gated_spatial_modulation=False):
+                 gated_spatial_modulation=False,
+                 share_feature_projectors=False):
         super().__init__()
 
         self.bridge = bridge
@@ -312,6 +322,7 @@ class EGEUNet(nn.Module):
                 feature_channel_mixing=feature_channel_mixing,
                 prior_channel_mixing=prior_channel_mixing,
                 gated_spatial_modulation=gated_spatial_modulation,
+                share_feature_projectors=share_feature_projectors,
             )
         
         self.encoder1 = nn.Sequential(
