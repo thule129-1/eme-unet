@@ -43,6 +43,15 @@ ABLATION_OPTIONS = {
         'prior_channel_mixing': True,
         'share_feature_projectors': True,
     },
+    # Parameter-reduced GSAB with the same bounded residual modulation as
+    # gsab-gated. Feature projectors are shared; prior projectors are not.
+    'gsab-shared-projection-gated': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'prior_channel_mixing': True,
+        'share_feature_projectors': True,
+        'gated_spatial_modulation': True,
+    },
 }
 
 
