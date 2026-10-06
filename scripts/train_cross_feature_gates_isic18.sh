@@ -17,10 +17,10 @@ run_id="$(date +%Y%m%d_%H%M%S)"
 
 "$python_bin" train.py \
     --dataset isic18 \
-    --ghpa-ablation gsab-cross-directional-local-shared \
-    --work-dir "results/isic18_gsab_cross_directional_local_shared_${run_id}"
+    --ghpa-ablation gsab-cross-axel-attention \
+    --work-dir "results/isic18_gsab_cross_axel_attention_${run_id}"
 
 "$python_bin" train.py \
     --dataset isic18 \
-    --ghpa-ablation gsab-cross-3x3-local-shared \
-    --work-dir "results/isic18_gsab_cross_3x3_local_shared_${run_id}"
+    --ghpa-ablation gsab-cross-spatial-attention \
+    --work-dir "results/isic18_gsab_cross_spatial_attention_${run_id}"

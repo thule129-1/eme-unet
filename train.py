@@ -46,7 +46,7 @@ ABLATION_OPTIONS = {
     # Target-oriented local cross gates. The DWConv(1x3) projector receives
     # F_y to gate F_x; the DWConv(3x1) projector receives F_x to gate F_y.
     # Both projectors are shared across x1/x2/x3, but not with each other.
-    'gsab-cross-directional-local-shared': {
+    'gsab-cross-axel-attention': {
         'encoder4_feature_kernel_sizes': (3, 3, 3),
         'feature_channel_mixing': True,
         'use_spatial_prior': False,
@@ -56,7 +56,7 @@ ABLATION_OPTIONS = {
     },
     # Local cross gate with DWConv(3x3) -> GELU -> 1x1.  One projector is
     # shared by both directions and by x1/x2/x3 in every GSAB block.
-    'gsab-cross-3x3-local-shared': {
+    'gsab-cross-spatial-attention': {
         'encoder4_feature_kernel_sizes': (3, 3, 3),
         'feature_channel_mixing': True,
         'use_spatial_prior': False,
@@ -117,6 +117,15 @@ ABLATION_OPTIONS = {
         'gated_spatial_modulation': True,
     },
 }
+
+# Backward-compatible aliases for commands created before the experiments were
+# renamed. New runs should use the two attention names above.
+ABLATION_OPTIONS['gsab-cross-directional-local-shared'] = (
+    ABLATION_OPTIONS['gsab-cross-axel-attention']
+)
+ABLATION_OPTIONS['gsab-cross-3x3-local-shared'] = (
+    ABLATION_OPTIONS['gsab-cross-spatial-attention']
+)
 
 
 def configure_run(config, args):
