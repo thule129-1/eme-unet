@@ -166,7 +166,8 @@ class SharedPDirectionalGHPA(nn.Module):
                  feature_kernel_sizes=(3, 3, 3),
                  feature_channel_mixing=False, prior_channel_mixing=False,
                  gated_spatial_modulation=False,
-                 share_feature_projectors=False):
+                 share_feature_projectors=False,
+                 use_spatial_prior=True):
         super().__init__()
         assert dim_in % 4 == 0, "dim_in must be divisible by 4"
         if (len(feature_kernel_sizes) != 3
@@ -180,7 +181,9 @@ class SharedPDirectionalGHPA(nn.Module):
             )
 
         c_dim_in = dim_in // 4
-        self.P = nn.Parameter(torch.ones(1, c_dim_in, x, y))
+        self.use_spatial_prior = use_spatial_prior
+        if self.use_spatial_prior:
+            self.P = nn.Parameter(torch.ones(1, c_dim_in, x, y))
         self.feature_kernel_sizes = tuple(feature_kernel_sizes)
         self.feature_channel_mixing = feature_channel_mixing
         self.prior_channel_mixing = prior_channel_mixing
@@ -217,16 +220,17 @@ class SharedPDirectionalGHPA(nn.Module):
             directional_convs(kernel_size, 'vertical', feature_channel_mixing)
             for kernel_size in self.feature_kernel_sizes[:feature_projector_count]
         ])
-        self.prior_conv_3x1 = nn.ModuleList([
-            directional_convs(3, 'vertical', prior_channel_mixing)
-            for _ in range(3)
-        ])
-        self.prior_conv_1x3 = nn.ModuleList([
-            directional_convs(3, 'horizontal', prior_channel_mixing)
-            for _ in range(3)
-        ])
+        if self.use_spatial_prior:
+            self.prior_conv_3x1 = nn.ModuleList([
+                directional_convs(3, 'vertical', prior_channel_mixing)
+                for _ in range(3)
+            ])
+            self.prior_conv_1x3 = nn.ModuleList([
+                directional_convs(3, 'horizontal', prior_channel_mixing)
+                for _ in range(3)
+            ])
 
-        if self.gated_spatial_modulation:
+        if self.gated_spatial_modulation and self.use_spatial_prior:
             # Normalize each prior before its sigmoid so that its scale cannot
             # directly amplify a feature branch.  The residual gates start at
             # zero, making the first forward pass feature-only; the model can
@@ -266,6 +270,10 @@ class SharedPDirectionalGHPA(nn.Module):
             feature_index = 0 if self.share_feature_projectors else i
             feature_1x3 = self.feature_conv_1x3[feature_index](feature)
             feature_3x1 = self.feature_conv_3x1[feature_index](feature)
+
+            if not self.use_spatial_prior:
+                outputs.append(feature_1x3 + feature_3x1)
+                continue
 
             # Transform P at its native resolution before interpolation.
             prior_3x1 = self.prior_conv_3x1[i](self.P)
@@ -310,7 +318,8 @@ class EGEUNet(nn.Module):
                  bridge=True, gt_ds=True, encoder4_feature_kernel_sizes=(3, 3, 3),
                  feature_channel_mixing=False, prior_channel_mixing=False,
                  gated_spatial_modulation=False,
-                 share_feature_projectors=False):
+                 share_feature_projectors=False,
+                 use_spatial_prior=True):
         super().__init__()
 
         self.bridge = bridge
@@ -323,6 +332,7 @@ class EGEUNet(nn.Module):
                 prior_channel_mixing=prior_channel_mixing,
                 gated_spatial_modulation=gated_spatial_modulation,
                 share_feature_projectors=share_feature_projectors,
+                use_spatial_prior=use_spatial_prior,
             )
         
         self.encoder1 = nn.Sequential(

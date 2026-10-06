@@ -27,6 +27,13 @@ ABLATION_OPTIONS = {
         'feature_channel_mixing': True,
         'prior_channel_mixing': True,
     },
+    # Directional feature projectors only: omit spatial prior P and all prior
+    # modulation, yielding Y_i = F_i,1x3 + F_i,3x1 for i in {1, 2, 3}.
+    'gsab-feature-only': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+    },
     # GSAB with bounded, residual spatial modulation.  Each directional
     # prior is sigmoid-normalized and has a learnable gate initialized at 0.
     'gsab-gated': {
