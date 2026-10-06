@@ -34,6 +34,23 @@ ABLATION_OPTIONS = {
         'feature_channel_mixing': True,
         'use_spatial_prior': False,
     },
+    # Feature-only cross-direction gating. A single 1x1 projector in each
+    # GSAB block is reused for the x1/x2/x3 groups and both directions.
+    'gsab-cross-feature-gate-shared-projection': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+    },
+    # As above, but x1, x2, and x3 have independent 1x1 gate projectors.
+    'gsab-cross-feature-gate-separate-projection': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': False,
+    },
     # Same-axis prior modulation: 1x3 features use the 1x3 prior and 3x1
     # features use the 3x1 prior, instead of GSAB's cross-axis pairing.
     'gsab-same-axis-prior': {

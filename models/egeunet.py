@@ -168,7 +168,9 @@ class SharedPDirectionalGHPA(nn.Module):
                  gated_spatial_modulation=False,
                  share_feature_projectors=False,
                  use_spatial_prior=True,
-                 cross_axis_modulation=True):
+                 cross_axis_modulation=True,
+                 cross_feature_gate=False,
+                 share_cross_feature_projector=True):
         super().__init__()
         assert dim_in % 4 == 0, "dim_in must be divisible by 4"
         if (len(feature_kernel_sizes) != 3
@@ -179,6 +181,11 @@ class SharedPDirectionalGHPA(nn.Module):
         if share_feature_projectors and len(set(feature_kernel_sizes)) != 1:
             raise ValueError(
                 "shared feature projectors require identical feature kernel sizes"
+            )
+        if cross_feature_gate and use_spatial_prior:
+            raise ValueError(
+                "cross-feature gating is defined for the feature-only variant; "
+                "set use_spatial_prior=False"
             )
 
         c_dim_in = dim_in // 4
@@ -191,6 +198,8 @@ class SharedPDirectionalGHPA(nn.Module):
         self.gated_spatial_modulation = gated_spatial_modulation
         self.share_feature_projectors = share_feature_projectors
         self.cross_axis_modulation = cross_axis_modulation
+        self.cross_feature_gate = cross_feature_gate
+        self.share_cross_feature_projector = share_cross_feature_projector
 
         def directional_convs(kernel_size, orientation, channel_mixing):
             if orientation == 'horizontal':
@@ -222,6 +231,16 @@ class SharedPDirectionalGHPA(nn.Module):
             directional_convs(kernel_size, 'vertical', feature_channel_mixing)
             for kernel_size in self.feature_kernel_sizes[:feature_projector_count]
         ])
+        if self.cross_feature_gate:
+            # Each projector maps a directional feature back to c_dim_in.
+            # It is either shared by x1/x2/x3 or independently learned per group.
+            cross_feature_projector_count = (
+                1 if self.share_cross_feature_projector else 3
+            )
+            self.cross_feature_projection = nn.ModuleList([
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True)
+                for _ in range(cross_feature_projector_count)
+            ])
         if self.use_spatial_prior:
             self.prior_conv_3x1 = nn.ModuleList([
                 directional_convs(3, 'vertical', prior_channel_mixing)
@@ -272,6 +291,18 @@ class SharedPDirectionalGHPA(nn.Module):
             feature_index = 0 if self.share_feature_projectors else i
             feature_1x3 = self.feature_conv_1x3[feature_index](feature)
             feature_3x1 = self.feature_conv_3x1[feature_index](feature)
+
+            if self.cross_feature_gate:
+                projector_index = 0 if self.share_cross_feature_projector else i
+                projector = self.cross_feature_projection[projector_index]
+                gate_from_1x3 = torch.sigmoid(projector(feature_1x3))
+                gate_from_3x1 = torch.sigmoid(projector(feature_3x1))
+                outputs.append(
+                    feature_1x3 + feature_3x1
+                    + feature_1x3 * gate_from_3x1
+                    + feature_3x1 * gate_from_1x3
+                )
+                continue
 
             if not self.use_spatial_prior:
                 outputs.append(feature_1x3 + feature_3x1)
@@ -334,7 +365,9 @@ class EGEUNet(nn.Module):
                  gated_spatial_modulation=False,
                  share_feature_projectors=False,
                  use_spatial_prior=True,
-                 cross_axis_modulation=True):
+                 cross_axis_modulation=True,
+                 cross_feature_gate=False,
+                 share_cross_feature_projector=True):
         super().__init__()
 
         self.bridge = bridge
@@ -349,6 +382,8 @@ class EGEUNet(nn.Module):
                 share_feature_projectors=share_feature_projectors,
                 use_spatial_prior=use_spatial_prior,
                 cross_axis_modulation=cross_axis_modulation,
+                cross_feature_gate=cross_feature_gate,
+                share_cross_feature_projector=share_cross_feature_projector,
             )
         
         self.encoder1 = nn.Sequential(
