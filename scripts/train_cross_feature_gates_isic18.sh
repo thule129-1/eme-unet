@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Train the shared- and separate-projector cross-feature gate ablations on
-# ISIC 2018. Both results use the same timestamp and are stored under results/.
+# Train the two local, shared-projector cross-feature gate ablations on ISIC
+# 2018. Both results use the same timestamp and are stored under results/.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,10 +17,10 @@ run_id="$(date +%Y%m%d_%H%M%S)"
 
 "$python_bin" train.py \
     --dataset isic18 \
-    --ghpa-ablation gsab-cross-feature-gate-shared-projection \
-    --work-dir "results/isic18_gsab_cross_feature_gate_shared_${run_id}"
+    --ghpa-ablation gsab-cross-directional-local-shared \
+    --work-dir "results/isic18_gsab_cross_directional_local_shared_${run_id}"
 
 "$python_bin" train.py \
     --dataset isic18 \
-    --ghpa-ablation gsab-cross-feature-gate-separate-projection \
-    --work-dir "results/isic18_gsab_cross_feature_gate_separate_${run_id}"
+    --ghpa-ablation gsab-cross-3x3-local-shared \
+    --work-dir "results/isic18_gsab_cross_3x3_local_shared_${run_id}"
