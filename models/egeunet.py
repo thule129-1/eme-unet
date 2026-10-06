@@ -167,7 +167,8 @@ class SharedPDirectionalGHPA(nn.Module):
                  feature_channel_mixing=False, prior_channel_mixing=False,
                  gated_spatial_modulation=False,
                  share_feature_projectors=False,
-                 use_spatial_prior=True):
+                 use_spatial_prior=True,
+                 cross_axis_modulation=True):
         super().__init__()
         assert dim_in % 4 == 0, "dim_in must be divisible by 4"
         if (len(feature_kernel_sizes) != 3
@@ -189,6 +190,7 @@ class SharedPDirectionalGHPA(nn.Module):
         self.prior_channel_mixing = prior_channel_mixing
         self.gated_spatial_modulation = gated_spatial_modulation
         self.share_feature_projectors = share_feature_projectors
+        self.cross_axis_modulation = cross_axis_modulation
 
         def directional_convs(kernel_size, orientation, channel_mixing):
             if orientation == 'horizontal':
@@ -285,27 +287,39 @@ class SharedPDirectionalGHPA(nn.Module):
                 prior_1x3, size=feature.shape[2:], mode='bilinear',
                 align_corners=True)
 
-            # Cross-axis modulation: 1x3 feature uses the 3x1 prior and vice versa.
+            # Cross-axis is the reference GSAB behaviour.  In same-axis mode,
+            # each directional feature is instead modulated by its matching prior.
+            if self.cross_axis_modulation:
+                modulation_for_1x3 = modulation_3x1
+                modulation_for_3x1 = modulation_1x3
+                norm_for_1x3 = self.prior_norm_3x1 if self.gated_spatial_modulation else None
+                norm_for_3x1 = self.prior_norm_1x3 if self.gated_spatial_modulation else None
+            else:
+                modulation_for_1x3 = modulation_1x3
+                modulation_for_3x1 = modulation_3x1
+                norm_for_1x3 = self.prior_norm_1x3 if self.gated_spatial_modulation else None
+                norm_for_3x1 = self.prior_norm_3x1 if self.gated_spatial_modulation else None
+
             if self.gated_spatial_modulation:
-                modulation_3x1 = torch.sigmoid(
-                    self.prior_norm_3x1[i](modulation_3x1)
+                gated_modulation_for_1x3 = torch.sigmoid(
+                    norm_for_1x3[i](modulation_for_1x3)
                 )
-                modulation_1x3 = torch.sigmoid(
-                    self.prior_norm_1x3[i](modulation_1x3)
+                gated_modulation_for_3x1 = torch.sigmoid(
+                    norm_for_3x1[i](modulation_for_3x1)
                 )
                 outputs.append(
                     feature_1x3 * (
-                        1 + torch.tanh(self.gate_1x3[i]) * modulation_3x1
+                        1 + torch.tanh(self.gate_1x3[i]) * gated_modulation_for_1x3
                     )
                     + feature_3x1 * (
-                        1 + torch.tanh(self.gate_3x1[i]) * modulation_1x3
+                        1 + torch.tanh(self.gate_3x1[i]) * gated_modulation_for_3x1
                     )
                 )
             else:
                 outputs.append(
                     feature_1x3 + feature_3x1
-                    + feature_1x3 * modulation_3x1
-                    + feature_3x1 * modulation_1x3
+                    + feature_1x3 * modulation_for_1x3
+                    + feature_3x1 * modulation_for_3x1
                 )
 
         outputs.append(self.dw(x4))
@@ -319,7 +333,8 @@ class EGEUNet(nn.Module):
                  feature_channel_mixing=False, prior_channel_mixing=False,
                  gated_spatial_modulation=False,
                  share_feature_projectors=False,
-                 use_spatial_prior=True):
+                 use_spatial_prior=True,
+                 cross_axis_modulation=True):
         super().__init__()
 
         self.bridge = bridge
@@ -333,6 +348,7 @@ class EGEUNet(nn.Module):
                 gated_spatial_modulation=gated_spatial_modulation,
                 share_feature_projectors=share_feature_projectors,
                 use_spatial_prior=use_spatial_prior,
+                cross_axis_modulation=cross_axis_modulation,
             )
         
         self.encoder1 = nn.Sequential(

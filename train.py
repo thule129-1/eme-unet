@@ -34,6 +34,14 @@ ABLATION_OPTIONS = {
         'feature_channel_mixing': True,
         'use_spatial_prior': False,
     },
+    # Same-axis prior modulation: 1x3 features use the 1x3 prior and 3x1
+    # features use the 3x1 prior, instead of GSAB's cross-axis pairing.
+    'gsab-same-axis-prior': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'prior_channel_mixing': True,
+        'cross_axis_modulation': False,
+    },
     # GSAB with bounded, residual spatial modulation.  Each directional
     # prior is sigmoid-normalized and has a learnable gate initialized at 0.
     'gsab-gated': {
