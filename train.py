@@ -43,6 +43,17 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
     },
+    # Cross-feature gating with zero-initialized residual scales. This starts
+    # exactly as feature-only and learns whether to amplify or suppress each
+    # cross-direction gate.
+    'gsab-cross-shared-gated': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_residual_scaling': True,
+    },
     # As above, but x1, x2, and x3 have independent 1x1 gate projectors.
     'gsab-cross-feature-gate-separate-projection': {
         'encoder4_feature_kernel_sizes': (3, 3, 3),
