@@ -55,6 +55,17 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
     },
+    # Apply the same shared sigmoid cross-feature gate to all four channel
+    # groups.  x4 therefore uses directional feature branches instead of its
+    # separate depthwise branch.
+    'gsab-cross-share-all-groups': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_gate_all_groups': True,
+    },
     # Preserve the shared sigmoid cross gate, then learn a residual fusion of
     # its horizontal/vertical outputs: x_i + Conv1x1([H_i, V_i]).  The fusion
     # projector is shared across x1/x2/x3 in each GHPA block.
