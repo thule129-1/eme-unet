@@ -172,6 +172,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_gate=False,
                  share_cross_feature_projector=True,
                  cross_feature_residual_scaling=False,
+                 cross_feature_residual_fusion=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
@@ -204,6 +205,21 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross_feature_residual_scaling requires cross_feature_gate=True"
             )
+        if cross_feature_residual_fusion and not cross_feature_gate:
+            raise ValueError(
+                "cross_feature_residual_fusion requires cross_feature_gate=True"
+            )
+        if cross_feature_residual_fusion and cross_feature_residual_scaling:
+            raise ValueError(
+                "cross_feature_residual_fusion and "
+                "cross_feature_residual_scaling are mutually exclusive"
+            )
+        if (cross_feature_residual_fusion
+                and cross_feature_gate_kernel != 'pointwise'):
+            raise ValueError(
+                "cross_feature_residual_fusion requires the pointwise "
+                "shared cross-feature gate"
+            )
         if cross_feature_gate_kernel not in ('pointwise', 'directional', 'spatial'):
             raise ValueError(
                 "cross_feature_gate_kernel must be 'pointwise', 'directional', "
@@ -223,6 +239,7 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_gate = cross_feature_gate
         self.share_cross_feature_projector = share_cross_feature_projector
         self.cross_feature_residual_scaling = cross_feature_residual_scaling
+        self.cross_feature_residual_fusion = cross_feature_residual_fusion
         self.cross_feature_qkv_attention = cross_feature_qkv_attention
         self.cross_feature_gate_kernel = cross_feature_gate_kernel
 
@@ -300,6 +317,13 @@ class SharedPDirectionalGHPA(nn.Module):
                 # the first forward pass.
                 self.cross_feature_scale_1x3 = nn.Parameter(torch.zeros(3))
                 self.cross_feature_scale_3x1 = nn.Parameter(torch.zeros(3))
+            if self.cross_feature_residual_fusion:
+                # Concat [H_i, V_i] has 2*c_dim_in channels.  In shared mode,
+                # one 1x1 fusion projector is reused by x1/x2/x3.
+                self.cross_feature_fusion_projection = nn.ModuleList([
+                    nn.Conv2d(2 * c_dim_in, c_dim_in, kernel_size=1, bias=True)
+                    for _ in range(cross_feature_projector_count)
+                ])
         if self.cross_feature_qkv_attention:
             # One-head, dual cross-axis attention.  The same Q/K/V/output
             # projectors are used by x1/x2/x3 when sharing is enabled.  There
@@ -468,7 +492,15 @@ class SharedPDirectionalGHPA(nn.Module):
                     projector = self.cross_feature_projection[projector_index]
                     gate_from_1x3 = torch.sigmoid(projector(feature_1x3))
                     gate_from_3x1 = torch.sigmoid(projector(feature_3x1))
-                if self.cross_feature_residual_scaling:
+                if self.cross_feature_residual_fusion:
+                    horizontal = feature_1x3 * (1 + gate_from_3x1)
+                    vertical = feature_3x1 * (1 + gate_from_1x3)
+                    fused = torch.cat([horizontal, vertical], dim=1)
+                    fused = self.cross_feature_fusion_projection[projector_index](
+                        fused
+                    )
+                    outputs.append(feature + fused)
+                elif self.cross_feature_residual_scaling:
                     outputs.append(
                         feature_1x3 * (
                             1 + torch.tanh(self.cross_feature_scale_1x3[i])
@@ -552,6 +584,7 @@ class EGEUNet(nn.Module):
                  cross_feature_gate=False,
                  share_cross_feature_projector=True,
                  cross_feature_residual_scaling=False,
+                 cross_feature_residual_fusion=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
@@ -571,6 +604,7 @@ class EGEUNet(nn.Module):
                 cross_feature_gate=cross_feature_gate,
                 share_cross_feature_projector=share_cross_feature_projector,
                 cross_feature_residual_scaling=cross_feature_residual_scaling,
+                cross_feature_residual_fusion=cross_feature_residual_fusion,
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
                 cross_feature_gate_kernel=cross_feature_gate_kernel,
             )

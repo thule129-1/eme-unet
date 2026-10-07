@@ -55,6 +55,17 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
     },
+    # Preserve the shared sigmoid cross gate, then learn a residual fusion of
+    # its horizontal/vertical outputs: x_i + Conv1x1([H_i, V_i]).  The fusion
+    # projector is shared across x1/x2/x3 in each GHPA block.
+    'gsab-cross-share-residual': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_residual_fusion': True,
+    },
     # Target-oriented local cross gates. The DWConv(1x3) projector receives
     # F_y to gate F_x; the DWConv(3x1) projector receives F_x to gate F_y.
     # Both projectors are shared across x1/x2/x3, but not with each other.
