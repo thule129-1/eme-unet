@@ -172,6 +172,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_gate=False,
                  share_cross_feature_projector=True,
                  cross_feature_residual_scaling=False,
+                 cross_feature_qkv_attention=False,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
         assert dim_in % 4 == 0, "dim_in must be divisible by 4"
@@ -188,6 +189,16 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross-feature gating is defined for the feature-only variant; "
                 "set use_spatial_prior=False"
+            )
+        if cross_feature_qkv_attention and use_spatial_prior:
+            raise ValueError(
+                "cross-feature QKV attention is defined for the feature-only "
+                "variant; set use_spatial_prior=False"
+            )
+        if cross_feature_gate and cross_feature_qkv_attention:
+            raise ValueError(
+                "cross_feature_gate and cross_feature_qkv_attention are "
+                "mutually exclusive"
             )
         if cross_feature_residual_scaling and not cross_feature_gate:
             raise ValueError(
@@ -212,6 +223,7 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_gate = cross_feature_gate
         self.share_cross_feature_projector = share_cross_feature_projector
         self.cross_feature_residual_scaling = cross_feature_residual_scaling
+        self.cross_feature_qkv_attention = cross_feature_qkv_attention
         self.cross_feature_gate_kernel = cross_feature_gate_kernel
 
         def directional_convs(kernel_size, orientation, channel_mixing):
@@ -288,6 +300,40 @@ class SharedPDirectionalGHPA(nn.Module):
                 # the first forward pass.
                 self.cross_feature_scale_1x3 = nn.Parameter(torch.zeros(3))
                 self.cross_feature_scale_3x1 = nn.Parameter(torch.zeros(3))
+        if self.cross_feature_qkv_attention:
+            # One-head, dual cross-axis attention.  The same Q/K/V/output
+            # projectors are used by x1/x2/x3 when sharing is enabled.  There
+            # are intentionally no multi-scale or local attention convolutions
+            # in this ablation.
+            cross_feature_projector_count = (
+                1 if self.share_cross_feature_projector else 3
+            )
+            self.cross_feature_q_projection = nn.ModuleList([
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True)
+                for _ in range(cross_feature_projector_count)
+            ])
+            self.cross_feature_k_projection = nn.ModuleList([
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True)
+                for _ in range(cross_feature_projector_count)
+            ])
+            self.cross_feature_v_projection = nn.ModuleList([
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True)
+                for _ in range(cross_feature_projector_count)
+            ])
+            self.cross_feature_out_projection = nn.ModuleList([
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True)
+                for _ in range(cross_feature_projector_count)
+            ])
+            # One temperature and one residual scale per shared projector.
+            # gamma=0 makes the initial forward pass exactly feature-only.
+            self.cross_feature_qkv_temperature = nn.ParameterList([
+                nn.Parameter(torch.ones(1))
+                for _ in range(cross_feature_projector_count)
+            ])
+            self.cross_feature_qkv_gamma = nn.ParameterList([
+                nn.Parameter(torch.zeros(1))
+                for _ in range(cross_feature_projector_count)
+            ])
         if self.use_spatial_prior:
             self.prior_conv_3x1 = nn.ModuleList([
                 directional_convs(3, 'vertical', prior_channel_mixing)
@@ -329,6 +375,63 @@ class SharedPDirectionalGHPA(nn.Module):
             nn.Conv2d(dim_in, dim_out, 1),
         )
 
+    def _cross_axis_qkv_attention(self, feature_1x3, feature_3x1,
+                                  projector_index):
+        """Return one-head dual cross-axis attention for a directional pair.
+
+        The height attention uses queries from the vertical branch and
+        keys/values from the horizontal branch.  The width attention reverses
+        this pairing.  Flattening the non-attended axis into the embedding
+        dimension produces HxH and WxW attention maps, respectively.
+        """
+        b, c, h, w = feature_1x3.shape
+        q_projector = self.cross_feature_q_projection[projector_index]
+        k_projector = self.cross_feature_k_projection[projector_index]
+        v_projector = self.cross_feature_v_projection[projector_index]
+
+        # Height-axis: Q from vertical features, K/V from horizontal features.
+        q_height = q_projector(feature_3x1).permute(0, 2, 1, 3).reshape(
+            b, h, c * w
+        )
+        k_height = k_projector(feature_1x3).permute(0, 2, 1, 3).reshape(
+            b, h, c * w
+        )
+        v_height = v_projector(feature_1x3).permute(0, 2, 1, 3).reshape(
+            b, h, c * w
+        )
+        q_height = F.normalize(q_height, dim=-1)
+        k_height = F.normalize(k_height, dim=-1)
+        attention_height = torch.matmul(q_height, k_height.transpose(-2, -1))
+        attention_height = (
+            attention_height * self.cross_feature_qkv_temperature[projector_index]
+        ).softmax(dim=-1)
+        out_height = torch.matmul(attention_height, v_height)
+        out_height = out_height.reshape(b, h, c, w).permute(0, 2, 1, 3)
+
+        # Width-axis: Q from horizontal features, K/V from vertical features.
+        q_width = q_projector(feature_1x3).permute(0, 3, 1, 2).reshape(
+            b, w, c * h
+        )
+        k_width = k_projector(feature_3x1).permute(0, 3, 1, 2).reshape(
+            b, w, c * h
+        )
+        v_width = v_projector(feature_3x1).permute(0, 3, 1, 2).reshape(
+            b, w, c * h
+        )
+        q_width = F.normalize(q_width, dim=-1)
+        k_width = F.normalize(k_width, dim=-1)
+        attention_width = torch.matmul(q_width, k_width.transpose(-2, -1))
+        attention_width = (
+            attention_width * self.cross_feature_qkv_temperature[projector_index]
+        ).softmax(dim=-1)
+        out_width = torch.matmul(attention_width, v_width)
+        out_width = out_width.reshape(b, w, c, h).permute(0, 2, 3, 1)
+
+        attention_out = self.cross_feature_out_projection[projector_index](
+            out_height + out_width
+        )
+        return self.cross_feature_qkv_gamma[projector_index] * attention_out
+
     def forward(self, x):
         x1, x2, x3, x4 = torch.chunk(self.norm1(x), 4, dim=1)
         groups = (x1, x2, x3)
@@ -338,6 +441,14 @@ class SharedPDirectionalGHPA(nn.Module):
             feature_index = 0 if self.share_feature_projectors else i
             feature_1x3 = self.feature_conv_1x3[feature_index](feature)
             feature_3x1 = self.feature_conv_3x1[feature_index](feature)
+
+            if self.cross_feature_qkv_attention:
+                projector_index = 0 if self.share_cross_feature_projector else i
+                qkv_residual = self._cross_axis_qkv_attention(
+                    feature_1x3, feature_3x1, projector_index
+                )
+                outputs.append(feature_1x3 + feature_3x1 + qkv_residual)
+                continue
 
             if self.cross_feature_gate:
                 projector_index = 0 if self.share_cross_feature_projector else i
@@ -441,6 +552,7 @@ class EGEUNet(nn.Module):
                  cross_feature_gate=False,
                  share_cross_feature_projector=True,
                  cross_feature_residual_scaling=False,
+                 cross_feature_qkv_attention=False,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
 
@@ -459,6 +571,7 @@ class EGEUNet(nn.Module):
                 cross_feature_gate=cross_feature_gate,
                 share_cross_feature_projector=share_cross_feature_projector,
                 cross_feature_residual_scaling=cross_feature_residual_scaling,
+                cross_feature_qkv_attention=cross_feature_qkv_attention,
                 cross_feature_gate_kernel=cross_feature_gate_kernel,
             )
         

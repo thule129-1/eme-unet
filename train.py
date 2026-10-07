@@ -34,6 +34,18 @@ ABLATION_OPTIONS = {
         'feature_channel_mixing': True,
         'use_spatial_prior': False,
     },
+    # Feature-only dual cross-axis QKV attention.  For each x1/x2/x3 group,
+    # horizontal features query vertical features along width and vice versa
+    # along height.  The 1x1 Q/K/V/output projectors are shared across the
+    # three groups.  Its residual scale starts at zero, so initialization is
+    # exactly the feature-only ablation.
+    'gsab-cross-qkv': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_qkv_attention': True,
+        'share_cross_feature_projector': True,
+    },
     # Feature-only cross-direction gating. A single 1x1 projector in each
     # GSAB block is reused for the x1/x2/x3 groups and both directions.
     'gsab-cross-feature-gate-shared-projection': {
