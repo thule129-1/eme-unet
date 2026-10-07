@@ -174,6 +174,8 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_residual_scaling=False,
                  cross_feature_residual_fusion=False,
                  cross_feature_gate_all_groups=False,
+                 cross_feature_postmix=False,
+                 cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
@@ -205,6 +207,54 @@ class SharedPDirectionalGHPA(nn.Module):
         if cross_feature_gate_all_groups and not cross_feature_gate:
             raise ValueError(
                 "cross_feature_gate_all_groups requires cross_feature_gate=True"
+            )
+        if cross_feature_postmix and not cross_feature_gate:
+            raise ValueError(
+                "cross_feature_postmix requires cross_feature_gate=True"
+            )
+        if cross_feature_postmix and not share_cross_feature_projector:
+            raise ValueError(
+                "cross_feature_postmix is defined for the shared gate"
+            )
+        if cross_feature_postmix and cross_feature_gate_kernel != 'pointwise':
+            raise ValueError(
+                "cross_feature_postmix requires the pointwise shared gate"
+            )
+        if cross_feature_postmix and cross_feature_gate_all_groups:
+            raise ValueError(
+                "cross_feature_postmix preserves the separate x4 branch; "
+                "do not enable cross_feature_gate_all_groups"
+            )
+        if cross_feature_postmix and (
+                cross_feature_residual_scaling or cross_feature_residual_fusion):
+            raise ValueError(
+                "cross_feature_postmix is mutually exclusive with other "
+                "cross-feature fusion variants"
+            )
+        if cross_feature_local_postmix and not cross_feature_gate:
+            raise ValueError(
+                "cross_feature_local_postmix requires cross_feature_gate=True"
+            )
+        if cross_feature_local_postmix and not share_cross_feature_projector:
+            raise ValueError(
+                "cross_feature_local_postmix is defined for the shared gate"
+            )
+        if (cross_feature_local_postmix
+                and cross_feature_gate_kernel != 'pointwise'):
+            raise ValueError(
+                "cross_feature_local_postmix requires the pointwise shared gate"
+            )
+        if cross_feature_local_postmix and cross_feature_gate_all_groups:
+            raise ValueError(
+                "cross_feature_local_postmix preserves the separate x4 branch; "
+                "do not enable cross_feature_gate_all_groups"
+            )
+        if cross_feature_local_postmix and (
+                cross_feature_postmix or cross_feature_residual_scaling
+                or cross_feature_residual_fusion):
+            raise ValueError(
+                "cross_feature_local_postmix is mutually exclusive with other "
+                "cross-feature fusion variants"
             )
         if cross_feature_residual_scaling and not cross_feature_gate:
             raise ValueError(
@@ -246,6 +296,8 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_residual_scaling = cross_feature_residual_scaling
         self.cross_feature_residual_fusion = cross_feature_residual_fusion
         self.cross_feature_gate_all_groups = cross_feature_gate_all_groups
+        self.cross_feature_postmix = cross_feature_postmix
+        self.cross_feature_local_postmix = cross_feature_local_postmix
         self.cross_feature_qkv_attention = cross_feature_qkv_attention
         self.cross_feature_gate_kernel = cross_feature_gate_kernel
         self.cross_feature_group_count = (
@@ -344,6 +396,28 @@ class SharedPDirectionalGHPA(nn.Module):
                 self.cross_feature_fusion_projection = nn.ModuleList([
                     nn.Conv2d(2 * c_dim_in, c_dim_in, kernel_size=1, bias=True)
                     for _ in range(cross_feature_projector_count)
+                ])
+            if self.cross_feature_postmix:
+                # Unlike the gate projector, these mixers are deliberately
+                # group-specific.  They are reset to identity after model-wide
+                # initialization so this ablation starts as cross-share.
+                self.cross_feature_postmix_projection = nn.ModuleList([
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True)
+                    for _ in range(3)
+                ])
+            if self.cross_feature_local_postmix:
+                # Each group gets local spatial refinement after cross-feature
+                # fusion; this mixer is deliberately not shared across groups.
+                self.cross_feature_local_postmix_projection = nn.ModuleList([
+                    nn.Sequential(
+                        nn.Conv2d(
+                            c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                            groups=c_dim_in, bias=True,
+                        ),
+                        nn.GELU(),
+                        nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                    )
+                    for _ in range(3)
                 ])
         if self.cross_feature_qkv_attention:
             # One-head, dual cross-axis attention.  The same Q/K/V/output
@@ -479,6 +553,15 @@ class SharedPDirectionalGHPA(nn.Module):
         )
         return self.cross_feature_qkv_gamma[projector_index] * attention_out
 
+    def reset_cross_feature_postmix(self):
+        """Make each post-fusion mixer an identity map at initialization."""
+        if not self.cross_feature_postmix:
+            return
+        for projector in self.cross_feature_postmix_projection:
+            nn.init.dirac_(projector.weight)
+            if projector.bias is not None:
+                nn.init.zeros_(projector.bias)
+
     def forward(self, x):
         x1, x2, x3, x4 = torch.chunk(self.norm1(x), 4, dim=1)
         groups = (x1, x2, x3, x4) if self.cross_feature_gate_all_groups else (
@@ -517,7 +600,23 @@ class SharedPDirectionalGHPA(nn.Module):
                     projector = self.cross_feature_projection[projector_index]
                     gate_from_1x3 = torch.sigmoid(projector(feature_1x3))
                     gate_from_3x1 = torch.sigmoid(projector(feature_3x1))
-                if self.cross_feature_residual_fusion:
+                if self.cross_feature_postmix or self.cross_feature_local_postmix:
+                    # Preserve the original cross-share arithmetic before the
+                    # post-fusion mixer, including its addition order.
+                    fused = (
+                        feature_1x3 + feature_3x1
+                        + feature_1x3 * gate_from_3x1
+                        + feature_3x1 * gate_from_1x3
+                    )
+                    if self.cross_feature_postmix:
+                        outputs.append(
+                            self.cross_feature_postmix_projection[i](fused)
+                        )
+                    else:
+                        outputs.append(
+                            self.cross_feature_local_postmix_projection[i](fused)
+                        )
+                elif self.cross_feature_residual_fusion:
                     horizontal = feature_1x3 * (1 + gate_from_3x1)
                     vertical = feature_3x1 * (1 + gate_from_1x3)
                     fused = torch.cat([horizontal, vertical], dim=1)
@@ -612,6 +711,8 @@ class EGEUNet(nn.Module):
                  cross_feature_residual_scaling=False,
                  cross_feature_residual_fusion=False,
                  cross_feature_gate_all_groups=False,
+                 cross_feature_postmix=False,
+                 cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
@@ -633,6 +734,8 @@ class EGEUNet(nn.Module):
                 cross_feature_residual_scaling=cross_feature_residual_scaling,
                 cross_feature_residual_fusion=cross_feature_residual_fusion,
                 cross_feature_gate_all_groups=cross_feature_gate_all_groups,
+                cross_feature_postmix=cross_feature_postmix,
+                cross_feature_local_postmix=cross_feature_local_postmix,
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
                 cross_feature_gate_kernel=cross_feature_gate_kernel,
             )
@@ -702,6 +805,9 @@ class EGEUNet(nn.Module):
         self.final = nn.Conv2d(c_list[0], num_classes, kernel_size=1)
 
         self.apply(self._init_weights)
+        for module in self.modules():
+            if isinstance(module, SharedPDirectionalGHPA):
+                module.reset_cross_feature_postmix()
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):

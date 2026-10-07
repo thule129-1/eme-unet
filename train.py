@@ -55,6 +55,26 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
     },
+    # Preserve the shared sigmoid gate and add an independent identity-
+    # initialized 1x1 channel mixer after H_i + V_i for each x1/x2/x3 group.
+    'gsab-cross-share-postmix': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_postmix': True,
+    },
+    # Preserve the shared sigmoid gate, then give each x1/x2/x3 group its own
+    # local post-fusion mixer: DWConv3x3 -> GELU -> Conv1x1.
+    'gsab-cross-share-local-postmix': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_local_postmix': True,
+    },
     # Apply the same shared sigmoid cross-feature gate to all four channel
     # groups.  x4 therefore uses directional feature branches instead of its
     # separate depthwise branch.
