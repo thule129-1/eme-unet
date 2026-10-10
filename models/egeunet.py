@@ -177,6 +177,9 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_postmix=False,
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
+                 cross_feature_x1_spatial_pool=False,
+                 cross_feature_x1_spatial_pool_sigmoid=False,
+                 cross_feature_x1_spatial_pool_alpha=False,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
         assert dim_in % 4 == 0, "dim_in must be divisible by 4"
@@ -207,6 +210,29 @@ class SharedPDirectionalGHPA(nn.Module):
         if cross_feature_gate_all_groups and not cross_feature_gate:
             raise ValueError(
                 "cross_feature_gate_all_groups requires cross_feature_gate=True"
+            )
+        if cross_feature_x1_spatial_pool and not cross_feature_gate:
+            raise ValueError(
+                "cross_feature_x1_spatial_pool requires cross_feature_gate=True"
+            )
+        if (cross_feature_x1_spatial_pool_sigmoid
+                and not cross_feature_x1_spatial_pool):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_sigmoid requires "
+                "cross_feature_x1_spatial_pool=True"
+            )
+        if (cross_feature_x1_spatial_pool_alpha
+                and not cross_feature_x1_spatial_pool_sigmoid):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_alpha requires "
+                "cross_feature_x1_spatial_pool_sigmoid=True"
+            )
+        if cross_feature_x1_spatial_pool and (
+                cross_feature_postmix or cross_feature_local_postmix
+                or cross_feature_residual_scaling or cross_feature_residual_fusion):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool is defined for the plain "
+                "cross-share fusion, without another post/fusion variant"
             )
         if cross_feature_postmix and not cross_feature_gate:
             raise ValueError(
@@ -299,6 +325,13 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_postmix = cross_feature_postmix
         self.cross_feature_local_postmix = cross_feature_local_postmix
         self.cross_feature_qkv_attention = cross_feature_qkv_attention
+        self.cross_feature_x1_spatial_pool = cross_feature_x1_spatial_pool
+        self.cross_feature_x1_spatial_pool_sigmoid = (
+            cross_feature_x1_spatial_pool_sigmoid
+        )
+        self.cross_feature_x1_spatial_pool_alpha = (
+            cross_feature_x1_spatial_pool_alpha
+        )
         self.cross_feature_gate_kernel = cross_feature_gate_kernel
         self.cross_feature_group_count = (
             4 if self.cross_feature_gate_all_groups else 3
@@ -419,6 +452,24 @@ class SharedPDirectionalGHPA(nn.Module):
                     )
                     for _ in range(3)
                 ])
+            if self.cross_feature_x1_spatial_pool:
+                # A compact XY spatial branch for x1 only.  It restores
+                # low-resolution spatial context without reintroducing the
+                # learned spatial-prior tensor used by the paper GHPA.
+                self.x1_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                self.x1_spatial_projection = nn.Sequential(
+                    nn.Conv2d(
+                        c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                        groups=c_dim_in, bias=True,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                )
+                if self.cross_feature_x1_spatial_pool_alpha:
+                    # Keep the sigmoid variant functionally identical to
+                    # cross-share at initialization.  Alpha learns how much
+                    # of its bounded XY branch should be injected.
+                    self.x1_spatial_scale = nn.Parameter(torch.zeros(1))
         if self.cross_feature_qkv_attention:
             # One-head, dual cross-axis attention.  The same Q/K/V/output
             # projectors are used by x1/x2/x3 when sharing is enabled.  There
@@ -568,6 +619,18 @@ class SharedPDirectionalGHPA(nn.Module):
             x1, x2, x3
         )
         outputs = []
+        x1_spatial = None
+        if self.cross_feature_x1_spatial_pool:
+            spatial_map = self.x1_spatial_projection(self.x1_spatial_pool(x1))
+            spatial_map = F.interpolate(
+                spatial_map, size=x1.shape[2:], mode='bilinear',
+                align_corners=True,
+            )
+            if self.cross_feature_x1_spatial_pool_sigmoid:
+                spatial_map = torch.sigmoid(spatial_map)
+            x1_spatial = x1 * spatial_map
+            if self.cross_feature_x1_spatial_pool_alpha:
+                x1_spatial = self.x1_spatial_scale * x1_spatial
 
         for i, feature in enumerate(groups):
             feature_index = 0 if self.share_feature_projectors else i
@@ -636,10 +699,14 @@ class SharedPDirectionalGHPA(nn.Module):
                         )
                     )
                 else:
-                    outputs.append(
+                    fused = (
                         feature_1x3 + feature_3x1
                         + feature_1x3 * gate_from_3x1
                         + feature_3x1 * gate_from_1x3
+                    )
+                    outputs.append(
+                        fused if i != 0 or x1_spatial is None
+                        else fused + x1_spatial
                     )
                 continue
 
@@ -714,6 +781,9 @@ class EGEUNet(nn.Module):
                  cross_feature_postmix=False,
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
+                 cross_feature_x1_spatial_pool=False,
+                 cross_feature_x1_spatial_pool_sigmoid=False,
+                 cross_feature_x1_spatial_pool_alpha=False,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
 
@@ -737,6 +807,13 @@ class EGEUNet(nn.Module):
                 cross_feature_postmix=cross_feature_postmix,
                 cross_feature_local_postmix=cross_feature_local_postmix,
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
+                cross_feature_x1_spatial_pool=cross_feature_x1_spatial_pool,
+                cross_feature_x1_spatial_pool_sigmoid=(
+                    cross_feature_x1_spatial_pool_sigmoid
+                ),
+                cross_feature_x1_spatial_pool_alpha=(
+                    cross_feature_x1_spatial_pool_alpha
+                ),
                 cross_feature_gate_kernel=cross_feature_gate_kernel,
             )
         

@@ -55,6 +55,41 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
     },
+    # Cross share plus an XY branch for x1 only: adaptive pool to 8x8,
+    # DWConv3x3 -> GELU -> Conv1x1, bilinear upsample, and multiplication
+    # with x1.  Its result is added to x1's regular cross-share fusion.
+    'gsab-cross-share-x1-spatial-pool': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+    },
+    # Same X1 spatial branch, but use a bounded [0, 1] spatial gate before
+    # multiplying X1 and add it directly to the cross-share fusion.
+    'gsab-cross-share-x1-spatial-pool-sigmoid-no-alpha': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_spatial_pool_sigmoid': True,
+    },
+    # Same bounded X1 spatial gate, but a per-block alpha starts at zero.
+    # This begins as ordinary cross share and learns whether to inject the
+    # spatial branch.
+    'gsab-cross-share-x1-spatial-pool-sigmoid-alpha': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_spatial_pool_sigmoid': True,
+        'cross_feature_x1_spatial_pool_alpha': True,
+    },
     # Preserve the shared sigmoid gate and add an independent identity-
     # initialized 1x1 channel mixer after H_i + V_i for each x1/x2/x3 group.
     'gsab-cross-share-postmix': {
