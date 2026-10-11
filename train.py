@@ -77,6 +77,17 @@ ABLATION_OPTIONS = {
         'share_cross_feature_projector': True,
         'cross_feature_x123_spatial_pool': True,
     },
+    # Start as X1-only self-prior injection and let each GHPA block learn
+    # whether to admit x2/x3 spatial residuals.  Alpha starts at [1, 1e-5, 1e-5].
+    'gsab-self-prior-plus-feature-plus-sigmoid-cross-share-alpha': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x123_spatial_pool': True,
+        'cross_feature_x123_spatial_alpha': True,
+    },
     # Same self-prior + feature + cross-share architecture, except the shared
     # cross-feature projector is used directly rather than through sigmoid.
     'gsab-self-prior-plus-feature-plus-cross-share': {

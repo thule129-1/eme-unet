@@ -179,6 +179,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_qkv_attention=False,
                  cross_feature_x1_spatial_pool=False,
                  cross_feature_x123_spatial_pool=False,
+                 cross_feature_x123_spatial_alpha=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
                  cross_feature_gate_sigmoid=True,
@@ -220,6 +221,12 @@ class SharedPDirectionalGHPA(nn.Module):
         if cross_feature_x123_spatial_pool and not cross_feature_gate:
             raise ValueError(
                 "cross_feature_x123_spatial_pool requires cross_feature_gate=True"
+            )
+        if (cross_feature_x123_spatial_alpha
+                and not cross_feature_x123_spatial_pool):
+            raise ValueError(
+                "cross_feature_x123_spatial_alpha requires "
+                "cross_feature_x123_spatial_pool=True"
             )
         if cross_feature_x1_spatial_pool and cross_feature_x123_spatial_pool:
             raise ValueError(
@@ -338,6 +345,7 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_qkv_attention = cross_feature_qkv_attention
         self.cross_feature_x1_spatial_pool = cross_feature_x1_spatial_pool
         self.cross_feature_x123_spatial_pool = cross_feature_x123_spatial_pool
+        self.cross_feature_x123_spatial_alpha = cross_feature_x123_spatial_alpha
         self.cross_feature_x1_spatial_pool_sigmoid = (
             cross_feature_x1_spatial_pool_sigmoid
         )
@@ -499,6 +507,13 @@ class SharedPDirectionalGHPA(nn.Module):
                     )
                     for _ in range(3)
                 ])
+                if self.cross_feature_x123_spatial_alpha:
+                    # Begin as the successful X1-only spatial injection while
+                    # allowing x2/x3 self-priors to grow from a negligible
+                    # contribution independently in every GHPA block.
+                    self.x123_spatial_scale = nn.Parameter(
+                        torch.tensor([1.0, 1e-5, 1e-5])
+                    )
         if self.cross_feature_qkv_attention:
             # One-head, dual cross-axis attention.  The same Q/K/V/output
             # projectors are used by x1/x2/x3 when sharing is enabled.  There
@@ -663,14 +678,17 @@ class SharedPDirectionalGHPA(nn.Module):
         x123_spatial = None
         if self.cross_feature_x123_spatial_pool:
             x123_spatial = []
-            for feature, projection in zip(
-                    (x1, x2, x3), self.x123_spatial_projection):
+            for i, (feature, projection) in enumerate(zip(
+                    (x1, x2, x3), self.x123_spatial_projection)):
                 spatial_map = projection(self.x123_spatial_pool(feature))
                 spatial_map = F.interpolate(
                     spatial_map, size=feature.shape[2:], mode='bilinear',
                     align_corners=True,
                 )
-                x123_spatial.append(feature * spatial_map)
+                spatial = feature * spatial_map
+                if self.cross_feature_x123_spatial_alpha:
+                    spatial = self.x123_spatial_scale[i] * spatial
+                x123_spatial.append(spatial)
 
         for i, feature in enumerate(groups):
             feature_index = 0 if self.share_feature_projectors else i
@@ -966,6 +984,7 @@ class EGEUNet(nn.Module):
                  cross_feature_qkv_attention=False,
                  cross_feature_x1_spatial_pool=False,
                  cross_feature_x123_spatial_pool=False,
+                 cross_feature_x123_spatial_alpha=False,
                  cross_feature_x123_spatial_only=False,
                  cross_feature_x123_spatial_feature_only=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
@@ -1006,6 +1025,9 @@ class EGEUNet(nn.Module):
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
                 cross_feature_x1_spatial_pool=cross_feature_x1_spatial_pool,
                 cross_feature_x123_spatial_pool=cross_feature_x123_spatial_pool,
+                cross_feature_x123_spatial_alpha=(
+                    cross_feature_x123_spatial_alpha
+                ),
                 cross_feature_x1_spatial_pool_sigmoid=(
                     cross_feature_x1_spatial_pool_sigmoid
                 ),
