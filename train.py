@@ -69,7 +69,7 @@ ABLATION_OPTIONS = {
     # Apply the same coarse XY refinement to every directional group.  x1,
     # x2, and x3 have independent pool -> DWConv3x3 -> GELU -> Conv1x1
     # projectors; each residual is added to its own cross-share fusion.
-    'gsab-cross-share-x123-spatial-pool': {
+    'gsab-self-prior-plus-feature-plus-sigmoid-cross-share': {
         'encoder4_feature_kernel_sizes': (3, 3, 3),
         'feature_channel_mixing': True,
         'use_spatial_prior': False,
@@ -77,10 +77,26 @@ ABLATION_OPTIONS = {
         'share_cross_feature_projector': True,
         'cross_feature_x123_spatial_pool': True,
     },
+    # Same self-prior + feature + cross-share architecture, except the shared
+    # cross-feature projector is used directly rather than through sigmoid.
+    'gsab-self-prior-plus-feature-plus-cross-share': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x123_spatial_pool': True,
+        'cross_feature_gate_sigmoid': False,
+    },
     # Spatial-only control for the x123 spatial-pool ablation.  It removes
     # the directional feature paths and cross-share fusion entirely: Yi = Si.
     'gsab-cross-share-x123-spatial-only': {
         'cross_feature_x123_spatial_only': True,
+    },
+    # Add independent feature-only paths to self-prior-only.  For each of
+    # x1/x2/x3: Yi = Fi,1x3 + Fi,3x1 + Si.  There is no cross-share gate.
+    'gsab-self-prior-plus-feature': {
+        'cross_feature_x123_spatial_feature_only': True,
     },
     # Same X1 spatial branch, but use a bounded [0, 1] spatial gate before
     # multiplying X1 and add it directly to the cross-share fusion.
