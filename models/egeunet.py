@@ -180,6 +180,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_x1_spatial_pool=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
+                 cross_feature_x4_spatial_pool=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
                  cross_feature_gate_sigmoid=True,
@@ -228,10 +229,21 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_x123_spatial_alpha requires "
                 "cross_feature_x123_spatial_pool=True"
             )
-        if cross_feature_x1_spatial_pool and cross_feature_x123_spatial_pool:
+        if cross_feature_x4_spatial_pool and not cross_feature_gate:
             raise ValueError(
-                "select either cross_feature_x1_spatial_pool or "
-                "cross_feature_x123_spatial_pool, not both"
+                "cross_feature_x4_spatial_pool requires cross_feature_gate=True"
+            )
+        if cross_feature_x4_spatial_pool and cross_feature_gate_all_groups:
+            raise ValueError(
+                "cross_feature_x4_spatial_pool requires the independent x4 branch"
+            )
+        if sum((
+                cross_feature_x1_spatial_pool,
+                cross_feature_x123_spatial_pool,
+                cross_feature_x4_spatial_pool,
+        )) > 1:
+            raise ValueError(
+                "select at most one of x1, x123, or x4 spatial pooling"
             )
         if (cross_feature_x1_spatial_pool_sigmoid
                 and not cross_feature_x1_spatial_pool):
@@ -245,7 +257,8 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_x1_spatial_pool_alpha requires "
                 "cross_feature_x1_spatial_pool_sigmoid=True"
             )
-        if (cross_feature_x1_spatial_pool or cross_feature_x123_spatial_pool) and (
+        if (cross_feature_x1_spatial_pool or cross_feature_x123_spatial_pool
+                or cross_feature_x4_spatial_pool) and (
                 cross_feature_postmix or cross_feature_local_postmix
                 or cross_feature_residual_scaling or cross_feature_residual_fusion):
             raise ValueError(
@@ -346,6 +359,7 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_x1_spatial_pool = cross_feature_x1_spatial_pool
         self.cross_feature_x123_spatial_pool = cross_feature_x123_spatial_pool
         self.cross_feature_x123_spatial_alpha = cross_feature_x123_spatial_alpha
+        self.cross_feature_x4_spatial_pool = cross_feature_x4_spatial_pool
         self.cross_feature_x1_spatial_pool_sigmoid = (
             cross_feature_x1_spatial_pool_sigmoid
         )
@@ -514,6 +528,17 @@ class SharedPDirectionalGHPA(nn.Module):
                     self.x123_spatial_scale = nn.Parameter(
                         torch.tensor([1.0, 1e-5, 1e-5])
                     )
+            if self.cross_feature_x4_spatial_pool:
+                # Preserve x4's paper branch and add one coarse XY residual.
+                self.x4_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                self.x4_spatial_projection = nn.Sequential(
+                    nn.Conv2d(
+                        c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                        groups=c_dim_in, bias=True,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                )
         if self.cross_feature_qkv_attention:
             # One-head, dual cross-axis attention.  The same Q/K/V/output
             # projectors are used by x1/x2/x3 when sharing is enabled.  There
@@ -689,6 +714,14 @@ class SharedPDirectionalGHPA(nn.Module):
                 if self.cross_feature_x123_spatial_alpha:
                     spatial = self.x123_spatial_scale[i] * spatial
                 x123_spatial.append(spatial)
+        x4_spatial = None
+        if self.cross_feature_x4_spatial_pool:
+            spatial_map = self.x4_spatial_projection(self.x4_spatial_pool(x4))
+            spatial_map = F.interpolate(
+                spatial_map, size=x4.shape[2:], mode='bilinear',
+                align_corners=True,
+            )
+            x4_spatial = x4 * spatial_map
 
         for i, feature in enumerate(groups):
             feature_index = 0 if self.share_feature_projectors else i
@@ -822,7 +855,10 @@ class SharedPDirectionalGHPA(nn.Module):
                 )
 
         if not self.cross_feature_gate_all_groups:
-            outputs.append(self.dw(x4))
+            x4_output = self.dw(x4)
+            if x4_spatial is not None:
+                x4_output = x4_output + x4_spatial
+            outputs.append(x4_output)
         return self.ldw(self.norm2(torch.cat(outputs, dim=1)))
 
 
@@ -985,6 +1021,7 @@ class EGEUNet(nn.Module):
                  cross_feature_x1_spatial_pool=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
+                 cross_feature_x4_spatial_pool=False,
                  cross_feature_x123_spatial_only=False,
                  cross_feature_x123_spatial_feature_only=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
@@ -1028,6 +1065,7 @@ class EGEUNet(nn.Module):
                 cross_feature_x123_spatial_alpha=(
                     cross_feature_x123_spatial_alpha
                 ),
+                cross_feature_x4_spatial_pool=cross_feature_x4_spatial_pool,
                 cross_feature_x1_spatial_pool_sigmoid=(
                     cross_feature_x1_spatial_pool_sigmoid
                 ),

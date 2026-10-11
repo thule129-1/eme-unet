@@ -88,6 +88,16 @@ ABLATION_OPTIONS = {
         'cross_feature_x123_spatial_pool': True,
         'cross_feature_x123_spatial_alpha': True,
     },
+    # Keep x1/x2/x3 as ordinary sigmoid cross-share.  Add a single coarse XY
+    # spatial residual to the otherwise independent x4 branch: Y4 = D4 + S4.
+    'gsab-cross-share-x4-spatial-pool': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x4_spatial_pool': True,
+    },
     # Same self-prior + feature + cross-share architecture, except the shared
     # cross-feature projector is used directly rather than through sigmoid.
     'gsab-self-prior-plus-feature-plus-cross-share': {
