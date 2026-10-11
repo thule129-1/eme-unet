@@ -42,6 +42,8 @@ def parse_args():
             'none', 'artifact', 'region', 'combined', 'attention', 'ega_v3',
             'ega_v3_1', 'ega_v3_1_weighted', 'ega_v3_2',
             'ega_v3_2_projected', 'ega_v3_dilated_fusion', 'ega_v4',
+            'ega_v4_channelwise', 'ega_v4_channelwise_region',
+            'ega_v4_context_gn',
             'ega_v4_e3', 'ega_v4_relational', 'ega_v4_region_validated',
             'ega_v4_context_dilated_edge_gate',
             'mega_bridge',
@@ -60,7 +62,13 @@ def parse_args():
             'a fusion branch; EGA v3.2 projected fuses them with Conv1x1. '
             'EGA v4 retains E1+E2 and GAB, and learns an edge-boundary '
             'agreement mask from image edges, decoder boundaries, and decoder '
-            'context to gate an encoder residual. EGA v4 E3 extends this to '
+            'context to gate an encoder residual. EGA v4 channel-wise uses a '
+            'single Conv1x1 to generate one direct encoder gate per channel. '
+            'EGA v4 channel-wise region additionally provides a soft decoder '
+            'foreground-support map to that gate. '
+            'EGA v4 context GN normalizes projected decoder context before '
+            'the original edge-boundary-context fusion. '
+            'EGA v4 E3 extends this to '
             'E1+E2+E3; EGA v4 relational also '
             'provides explicit edge-boundary agreement and conflict channels; '
             'EGA v4 region validated adds a soft lesion-region support check '

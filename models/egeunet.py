@@ -443,9 +443,11 @@ class EGAAgreement(nn.Module):
     A mask is learned from input-image edge evidence, the boundary of the
     decoder prediction, and projected decoder context.  Optionally, an
     edge-boundary agreement is validated by a soft foreground-region support
-    map. The mask gates a projected encoder residual; the zero-initialized
-    residual scale preserves the unmodified skip feature at the start of
-    training.
+    map. The default mask gates a projected encoder residual. The lightweight
+    channel-wise variant uses a single pointwise projection to generate one
+    gate per encoder channel and modulates the encoder feature directly. In
+    both cases, the zero-initialized residual scale preserves the unmodified
+    skip feature at the start of training.
     """
 
     def __init__(
@@ -456,6 +458,9 @@ class EGAAgreement(nn.Module):
         explicit_relations=False,
         region_validated=False,
         context_dilated_edge_gate=False,
+        channelwise_lite=False,
+        channelwise_region=False,
+        decoder_context_group_norm=False,
     ):
         super().__init__()
         if channels <= 0:
@@ -466,11 +471,20 @@ class EGAAgreement(nn.Module):
             hidden_channels = max(4, channels // 2)
         if hidden_channels <= 0:
             raise ValueError("EGAAgreement hidden_channels must be positive")
+        if channelwise_region and not channelwise_lite:
+            raise ValueError("channelwise_region requires channelwise_lite=True")
+        if region_validated and decoder_context_group_norm:
+            raise ValueError(
+                "decoder_context_group_norm cannot be combined with region_validated"
+            )
 
         self.eps = eps
         self.explicit_relations = explicit_relations
         self.region_validated = region_validated
         self.context_dilated_edge_gate = context_dilated_edge_gate
+        self.channelwise_lite = channelwise_lite
+        self.channelwise_region = channelwise_region
+        self.decoder_context_group_norm = decoder_context_group_norm
         self.decoder_project = nn.Conv2d(channels, hidden_channels, kernel_size=1)
         # The validated agreement is an additional one-channel prior:
         # edge * boundary * region_support.  Keep the original channel count
@@ -482,11 +496,30 @@ class EGAAgreement(nn.Module):
             # Fall back to one group for an odd custom channel count.
             norm_groups = 2 if hidden_channels % 2 == 0 else 1
             self.context_norm = nn.GroupNorm(norm_groups, hidden_channels)
-        self.mask_fusion = nn.Conv2d(
-            hidden_channels + attention_channels, hidden_channels, kernel_size=1
-        )
-        self.mask_refine = nn.Conv2d(hidden_channels, 1, kernel_size=3, padding=1)
-        self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
+        if decoder_context_group_norm:
+            # Keep E and B as their [0, 1] spatial priors and normalize only
+            # decoder context before the original EGA v4 [E, B, D] fusion.
+            norm_groups = 2 if hidden_channels % 2 == 0 else 1
+            self.decoder_context_norm = nn.GroupNorm(norm_groups, hidden_channels)
+        if channelwise_region:
+            # The Lite-region ablation supplies a soft foreground-support map
+            # directly to the channel-wise gate, rather than modifying the
+            # edge-boundary product used by ``region_validated``.
+            attention_channels += 1
+        if channelwise_lite:
+            # EGA v4 channel-wise Lite: retain edge, boundary, and decoder
+            # context evidence, but map it directly to one gate per encoder
+            # channel. There is deliberately no GELU, 3x3 refinement, or
+            # learned value projection in this ablation.
+            self.channelwise_mask = nn.Conv2d(
+                hidden_channels + attention_channels, channels, kernel_size=1
+            )
+        else:
+            self.mask_fusion = nn.Conv2d(
+                hidden_channels + attention_channels, hidden_channels, kernel_size=1
+            )
+            self.mask_refine = nn.Conv2d(hidden_channels, 1, kernel_size=3, padding=1)
+            self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
         self.alpha = nn.Parameter(torch.tensor(0.0))
         if context_dilated_edge_gate:
             # The gate receives one input-edge channel plus the existing
@@ -545,6 +578,20 @@ class EGAAgreement(nn.Module):
         retention = edge_min + (edge_max - edge_min) * gate
         return edge_attention * retention
 
+    @staticmethod
+    def _region_support(pred_prob):
+        """Return softly expanded decoder foreground support."""
+        region_core = F.avg_pool2d(
+            pred_prob,
+            kernel_size=5,
+            stride=1,
+            padding=2,
+            # Do not treat pixels outside the image as background; a lesion
+            # touching a crop boundary can still form a valid core.
+            count_include_pad=False,
+        )
+        return F.max_pool2d(region_core, kernel_size=9, stride=1, padding=4)
+
     def forward(self, x, edge_feature, pred, decoder_feature):
         tensors = {
             "x": x,
@@ -591,23 +638,16 @@ class EGAAgreement(nn.Module):
             fused_edge_attention = self._context_gate_edge(
                 edge_attention, decoder_context
             )
-        if self.region_validated:
+        region_support = None
+        if self.region_validated or self.channelwise_region:
             # A soft foreground core must have local decoder support, unlike a
             # thin false-positive line. Expanding it provides support at the
             # nearby lesion boundary without turning it into a region branch.
-            region_core = F.avg_pool2d(
-                pred_prob,
-                kernel_size=5,
-                stride=1,
-                padding=2,
-                # Do not treat pixels outside the image as background; a
-                # lesion touching a crop boundary can still form a valid core.
-                count_include_pad=False,
-            )
-            region_support = F.max_pool2d(
-                region_core, kernel_size=9, stride=1, padding=4
-            )
+            region_support = self._region_support(pred_prob)
+        if self.region_validated:
             decoder_context = self.context_norm(decoder_context)
+        elif self.decoder_context_group_norm:
+            decoder_context = self.decoder_context_norm(decoder_context)
         # Preserve EGA v4's fusion: conditioned image edge + prediction
         # boundary + decoder context are jointly mapped to one agreement mask.
         attention_features = [fused_edge_attention, boundary_attention]
@@ -615,6 +655,8 @@ class EGAAgreement(nn.Module):
             attention_features.append(
                 fused_edge_attention * boundary_attention * region_support
             )
+        if self.channelwise_region:
+            attention_features.append(region_support)
         if self.explicit_relations:
             attention_features.extend(
                 [
@@ -623,6 +665,10 @@ class EGAAgreement(nn.Module):
                 ]
             )
         mask_input = torch.cat([*attention_features, decoder_context], dim=1)
+        if self.channelwise_lite:
+            channelwise_mask = torch.sigmoid(self.channelwise_mask(mask_input))
+            return x + self.alpha * channelwise_mask * x
+
         agreement_mask = torch.sigmoid(
             self.mask_refine(F.gelu(self.mask_fusion(mask_input)))
         )
@@ -1046,6 +1092,8 @@ class EGEUNet(nn.Module):
             "none", "artifact", "region", "combined", "attention", "ega_v3",
             "ega_v3_1", "ega_v3_1_weighted", "ega_v3_2",
             "ega_v3_2_projected", "ega_v3_dilated_fusion", "ega_v4",
+            "ega_v4_channelwise", "ega_v4_channelwise_region",
+            "ega_v4_context_gn",
             "ega_v4_e3", "ega_v4_relational", "ega_v4_region_validated",
             "ega_v4_context_dilated_edge_gate",
             "mega_bridge",
@@ -1073,9 +1121,17 @@ class EGEUNet(nn.Module):
             "ega_v3_1_weighted", "ega_v3_2", "ega_v3_2_projected",
         }
         self.use_ega_v4 = ega_enhancement in {
-            "ega_v4", "ega_v4_e3", "ega_v4_relational",
+            "ega_v4", "ega_v4_channelwise", "ega_v4_channelwise_region",
+            "ega_v4_context_gn", "ega_v4_e3", "ega_v4_relational",
             "ega_v4_region_validated", "ega_v4_context_dilated_edge_gate",
         }
+        self.use_ega_v4_channelwise = ega_enhancement in {
+            "ega_v4_channelwise", "ega_v4_channelwise_region",
+        }
+        self.use_ega_v4_channelwise_region = (
+            ega_enhancement == "ega_v4_channelwise_region"
+        )
+        self.use_ega_v4_context_gn = ega_enhancement == "ega_v4_context_gn"
         self.use_ega_v4_e3 = ega_enhancement == "ega_v4_e3"
         self.use_ega_v4_relational = ega_enhancement == "ega_v4_relational"
         self.use_ega_v4_region_validated = (
@@ -1256,6 +1312,9 @@ class EGEUNet(nn.Module):
                 ega_module = (
                     EGAAgreement(
                         c_list[channel_index],
+                        channelwise_lite=self.use_ega_v4_channelwise,
+                        channelwise_region=self.use_ega_v4_channelwise_region,
+                        decoder_context_group_norm=self.use_ega_v4_context_gn,
                         explicit_relations=self.use_ega_v4_relational,
                         region_validated=self.use_ega_v4_region_validated,
                         context_dilated_edge_gate=(

@@ -166,6 +166,77 @@ def test_ega_agreement_relational_mode_adds_explicit_relation_channels():
     torch.testing.assert_close(module(x, edge_feature, pred, decoder_feature), x)
 
 
+def test_ega_agreement_channelwise_lite_uses_direct_channel_gates():
+    module = egeunet.EGAAgreement(8, channelwise_lite=True).train()
+
+    assert module.channelwise_lite
+    assert module.channelwise_mask.in_channels == 6
+    assert module.channelwise_mask.out_channels == 8
+    assert not hasattr(module, 'mask_fusion')
+    assert not hasattr(module, 'mask_refine')
+    assert not hasattr(module, 'value_project')
+
+    x = torch.randn(2, 8, 16, 16, requires_grad=True)
+    edge_feature = torch.randn(2, 1, 32, 32)
+    pred = torch.randn(2, 1, 16, 16, requires_grad=True)
+    decoder_feature = torch.randn(2, 8, 16, 16, requires_grad=True)
+    output = module(x, edge_feature, pred, decoder_feature)
+
+    assert output.shape == x.shape
+    torch.testing.assert_close(output, x)
+    output.sum().backward()
+    assert decoder_feature.grad is not None
+    assert pred.grad is None
+    assert module.alpha.grad is not None
+
+
+def test_ega_agreement_channelwise_region_adds_soft_foreground_support():
+    module = egeunet.EGAAgreement(
+        8, channelwise_lite=True, channelwise_region=True
+    ).train()
+
+    assert module.channelwise_lite
+    assert module.channelwise_region
+    # Four decoder-context channels plus edge, boundary, and region support.
+    assert module.channelwise_mask.in_channels == 7
+    assert module.channelwise_mask.out_channels == 8
+
+    pred_prob = torch.zeros(1, 1, 17, 17)
+    pred_prob[:, :, 6:11, 6:11] = 1.
+    support = module._region_support(pred_prob)
+    assert support.shape == pred_prob.shape
+    assert support[:, :, 8, 8].item() == 1.
+    assert support[:, :, 4, 4].item() > 0.
+
+    x = torch.randn(1, 8, 16, 16)
+    edge_feature = torch.randn(1, 1, 32, 32)
+    pred = torch.randn(1, 1, 16, 16)
+    decoder_feature = torch.randn(1, 8, 16, 16)
+    torch.testing.assert_close(module(x, edge_feature, pred, decoder_feature), x)
+
+
+def test_ega_agreement_context_gn_normalizes_only_decoder_context():
+    module = egeunet.EGAAgreement(8, decoder_context_group_norm=True).train()
+
+    assert module.decoder_context_group_norm
+    assert module.decoder_context_norm.num_groups == 2
+    assert module.decoder_context_norm.num_channels == 4
+    # The original EGA v4 still receives edge, boundary, and four context
+    # channels; only the context tensor is normalized before concatenation.
+    assert module.mask_fusion.in_channels == 6
+
+    x = torch.randn(1, 8, 16, 16)
+    edge_feature = torch.randn(1, 1, 32, 32)
+    pred = torch.randn(1, 1, 16, 16)
+    decoder_feature = torch.randn(1, 8, 16, 16)
+    torch.testing.assert_close(module(x, edge_feature, pred, decoder_feature), x)
+
+    with pytest.raises(ValueError, match='cannot be combined'):
+        egeunet.EGAAgreement(
+            8, region_validated=True, decoder_context_group_norm=True
+        )
+
+
 def test_ega_agreement_context_dilated_edge_gate_is_lightweight_and_identity():
     module = egeunet.EGAAgreement(8, context_dilated_edge_gate=True).train()
 
@@ -219,6 +290,42 @@ def test_ega_v4_keeps_gab_and_starts_equivalent_to_ega_v2():
     with torch.no_grad():
         _, relational_output = v4_relational(input_tensor)
     torch.testing.assert_close(relational_output, v2_output, atol=0., rtol=0.)
+
+    torch.manual_seed(31)
+    v4_channelwise = _build_model(ega_enhancement='ega_v4_channelwise').eval()
+    assert v4_channelwise.ega_lite1.channelwise_lite
+    assert v4_channelwise.ega_lite2.channelwise_lite
+    assert v4_channelwise.ega_lite1.channelwise_mask.in_channels == 6
+    assert v4_channelwise.ega_lite1.channelwise_mask.out_channels == 8
+    assert v4_channelwise.ega_lite2.channelwise_mask.in_channels == 10
+    assert v4_channelwise.ega_lite2.channelwise_mask.out_channels == 16
+    with torch.no_grad():
+        _, channelwise_output = v4_channelwise(input_tensor)
+    torch.testing.assert_close(channelwise_output, v2_output, atol=0., rtol=0.)
+
+    torch.manual_seed(31)
+    v4_channelwise_region = _build_model(
+        ega_enhancement='ega_v4_channelwise_region'
+    ).eval()
+    assert v4_channelwise_region.ega_lite1.channelwise_region
+    assert v4_channelwise_region.ega_lite2.channelwise_region
+    assert v4_channelwise_region.ega_lite1.channelwise_mask.in_channels == 7
+    assert v4_channelwise_region.ega_lite1.channelwise_mask.out_channels == 8
+    assert v4_channelwise_region.ega_lite2.channelwise_mask.in_channels == 11
+    assert v4_channelwise_region.ega_lite2.channelwise_mask.out_channels == 16
+    with torch.no_grad():
+        _, channelwise_region_output = v4_channelwise_region(input_tensor)
+    torch.testing.assert_close(channelwise_region_output, v2_output, atol=0., rtol=0.)
+
+    torch.manual_seed(31)
+    v4_context_gn = _build_model(ega_enhancement='ega_v4_context_gn').eval()
+    assert v4_context_gn.ega_lite1.decoder_context_group_norm
+    assert v4_context_gn.ega_lite2.decoder_context_group_norm
+    assert v4_context_gn.ega_lite1.decoder_context_norm.num_channels == 4
+    assert v4_context_gn.ega_lite2.decoder_context_norm.num_channels == 8
+    with torch.no_grad():
+        _, context_gn_output = v4_context_gn(input_tensor)
+    torch.testing.assert_close(context_gn_output, v2_output, atol=0., rtol=0.)
 
     torch.manual_seed(31)
     v4_context_gate = _build_model(
