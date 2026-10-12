@@ -45,8 +45,17 @@ class LayerNorm(nn.Module):
     
 
 class group_aggregation_bridge(nn.Module):
-    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7]):
+    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7], gab_mode='independent'):
         super().__init__()
+        if gab_mode not in ('independent', 'sequential_concat'):
+            raise ValueError(
+                "gab_mode must be 'independent' or 'sequential_concat', "
+                f"got {gab_mode!r}"
+            )
+        if dim_xl % 4 != 0:
+            raise ValueError(f'dim_xl must be divisible by 4, got {dim_xl}')
+
+        self.gab_mode = gab_mode
         self.pre_project = nn.Conv2d(dim_xh, dim_xl, 1)
         group_size = dim_xl // 2
         self.g0 = nn.Sequential(
@@ -73,19 +82,49 @@ class group_aggregation_bridge(nn.Module):
                       padding=(k_size+(k_size-1)*(d_list[3]-1))//2, 
                       dilation=d_list[3], groups=group_size + 1)
         )
+        if gab_mode == 'sequential_concat':
+            # These normalizations operate after adding the preceding group's output.
+            # The LayerNorm at the beginning of g0...g3 still normalizes each raw
+            # group immediately after [xh_i, xl_i, mask] is formed.
+            self.fuse_norm1 = LayerNorm(normalized_shape=group_size+1, data_format='channels_first')
+            self.fuse_norm2 = LayerNorm(normalized_shape=group_size+1, data_format='channels_first')
+            self.fuse_norm3 = LayerNorm(normalized_shape=group_size+1, data_format='channels_first')
         self.tail_conv = nn.Sequential(
             LayerNorm(normalized_shape=dim_xl * 2 + 4, data_format='channels_first'),
             nn.Conv2d(dim_xl * 2 + 4, dim_xl, 1)
         )
+
     def forward(self, xh, xl, mask):
         xh = self.pre_project(xh)
         xh = F.interpolate(xh, size=[xl.size(2), xl.size(3)], mode ='bilinear', align_corners=True)
         xh = torch.chunk(xh, 4, dim=1)
         xl = torch.chunk(xl, 4, dim=1)
-        x0 = self.g0(torch.cat((xh[0], xl[0], mask), dim=1))
-        x1 = self.g1(torch.cat((xh[1], xl[1], mask), dim=1))
-        x2 = self.g2(torch.cat((xh[2], xl[2], mask), dim=1))
-        x3 = self.g3(torch.cat((xh[3], xl[3], mask), dim=1))
+
+        groups = [
+            torch.cat((xh[0], xl[0], mask), dim=1),
+            torch.cat((xh[1], xl[1], mask), dim=1),
+            torch.cat((xh[2], xl[2], mask), dim=1),
+            torch.cat((xh[3], xl[3], mask), dim=1),
+        ]
+
+        if self.gab_mode == 'independent':
+            x0 = self.g0(groups[0])
+            x1 = self.g1(groups[1])
+            x2 = self.g2(groups[2])
+            x3 = self.g3(groups[3])
+        else:
+            # Normalize each group before aggregation, then propagate information
+            # progressively through dilation rates 1 -> 2 -> 5 -> 7.
+            g0 = self.g0[0](groups[0])
+            g1 = self.g1[0](groups[1])
+            g2 = self.g2[0](groups[2])
+            g3 = self.g3[0](groups[3])
+
+            x0 = self.g0[1](g0)
+            x1 = self.g1[1](self.fuse_norm1(g1 + x0))
+            x2 = self.g2[1](self.fuse_norm2(g2 + x1))
+            x3 = self.g3[1](self.fuse_norm3(g3 + x2))
+
         x = torch.cat((x0,x1,x2,x3), dim=1)
         x = self.tail_conv(x)
         return x
@@ -159,11 +198,13 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 
 class EGEUNet(nn.Module):
     
-    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True):
+    def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True,
+                 gab_mode='independent'):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.gab_mode = gab_mode
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -185,12 +226,12 @@ class EGEUNet(nn.Module):
         )
 
         if bridge: 
-            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
-            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
-            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
-            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3])
-            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4])
-            print('group_aggregation_bridge was used')
+            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0], gab_mode=gab_mode)
+            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1], gab_mode=gab_mode)
+            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2], gab_mode=gab_mode)
+            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3], gab_mode=gab_mode)
+            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4], gab_mode=gab_mode)
+            print(f'group_aggregation_bridge was used (mode: {gab_mode})')
         if gt_ds:
             self.gt_conv1 = nn.Sequential(nn.Conv2d(c_list[4], 1, 1))
             self.gt_conv2 = nn.Sequential(nn.Conv2d(c_list[3], 1, 1))

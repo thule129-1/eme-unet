@@ -15,6 +15,9 @@ class setting_config:
         'c_list': [8,16,24,32,48,64], 
         'bridge': True,
         'gt_ds': True,
+        # 'independent' reproduces the original GAB; this runs the proposed
+        # sequential group aggregation and concatenates Z1...Z4 before tail_conv.
+        'gab_mode': 'sequential_concat',
     }
 
     datasets = 'isic18' 
