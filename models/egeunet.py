@@ -3,7 +3,7 @@ from torch import nn
 import torch.nn.functional as F
 from einops import rearrange
 
-from timm.models.layers import trunc_normal_
+from timm.layers import trunc_normal_
 import math
 
 
