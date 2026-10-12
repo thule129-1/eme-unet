@@ -8,6 +8,8 @@ from models.egeunet import EGEUNet
 from engine import *
 import os
 import sys
+import argparse
+from datetime import datetime
 
 from utils import *
 from configs.config_setting import setting_config
@@ -200,5 +202,31 @@ def main(config):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        '--dataset',
+        choices=('isic17', 'isic18'),
+        default=setting_config.datasets,
+        help='Dataset to train (default: config_setting.datasets).',
+    )
+    parser.add_argument(
+        '--work-dir',
+        default=None,
+        help='Directory for logs, checkpoints, and outputs. Defaults to a timestamped directory in results/.',
+    )
+    args = parser.parse_args()
+
     config = setting_config
+    config.datasets = args.dataset
+    config.data_path = {
+        'isic17': './data/isic2017/',
+        'isic18': './data/isic2018/',
+    }[args.dataset]
+    if args.work_dir is None:
+        config.work_dir = (
+            f'results/{config.network}_{args.dataset}_'
+            f'{datetime.now().strftime("%A_%d_%B_%Y_%Hh_%Mm_%Ss")}/'
+        )
+    else:
+        config.work_dir = os.path.join(args.work_dir, '')
     main(config)
