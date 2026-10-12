@@ -45,15 +45,17 @@ class LayerNorm(nn.Module):
     
 
 class group_aggregation_bridge(nn.Module):
-    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7], gab_mode='independent'):
+    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=(1, 2, 5, 7), gab_mode='independent'):
         super().__init__()
-        if gab_mode not in ('independent', 'sequential_concat'):
+        if gab_mode not in ('independent', 'gridding_gab'):
             raise ValueError(
-                "gab_mode must be 'independent' or 'sequential_concat', "
+                "gab_mode must be 'independent' or 'gridding_gab', "
                 f"got {gab_mode!r}"
             )
         if dim_xl % 4 != 0:
             raise ValueError(f'dim_xl must be divisible by 4, got {dim_xl}')
+        if len(d_list) != 4 or any(dilation < 1 for dilation in d_list):
+            raise ValueError(f'd_list must contain four positive dilation rates, got {d_list}')
 
         self.gab_mode = gab_mode
         self.pre_project = nn.Conv2d(dim_xh, dim_xl, 1)
@@ -82,7 +84,7 @@ class group_aggregation_bridge(nn.Module):
                       padding=(k_size+(k_size-1)*(d_list[3]-1))//2, 
                       dilation=d_list[3], groups=group_size + 1)
         )
-        if gab_mode == 'sequential_concat':
+        if gab_mode == 'gridding_gab':
             # These normalizations operate after adding the preceding group's output.
             # The LayerNorm at the beginning of g0...g3 still normalizes each raw
             # group immediately after [xh_i, xl_i, mask] is formed.
@@ -199,12 +201,20 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
 class EGEUNet(nn.Module):
     
     def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64], bridge=True, gt_ds=True,
-                 gab_mode='independent'):
+                 gab_mode='independent', gab_dilation_lists=None):
         super().__init__()
+
+        if gab_dilation_lists is None:
+            gab_dilation_lists = [(1, 2, 5, 7)] * 5
+        if len(gab_dilation_lists) != 5:
+            raise ValueError(
+                'gab_dilation_lists must provide five dilation lists, ordered GAB1 through GAB5'
+            )
 
         self.bridge = bridge
         self.gt_ds = gt_ds
         self.gab_mode = gab_mode
+        self.gab_dilation_lists = gab_dilation_lists
         
         self.encoder1 = nn.Sequential(
             nn.Conv2d(input_channels, c_list[0], 3, stride=1, padding=1),
@@ -226,12 +236,15 @@ class EGEUNet(nn.Module):
         )
 
         if bridge: 
-            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0], gab_mode=gab_mode)
-            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1], gab_mode=gab_mode)
-            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2], gab_mode=gab_mode)
-            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3], gab_mode=gab_mode)
-            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4], gab_mode=gab_mode)
-            print(f'group_aggregation_bridge was used (mode: {gab_mode})')
+            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0], d_list=gab_dilation_lists[0], gab_mode=gab_mode)
+            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1], d_list=gab_dilation_lists[1], gab_mode=gab_mode)
+            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2], d_list=gab_dilation_lists[2], gab_mode=gab_mode)
+            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3], d_list=gab_dilation_lists[3], gab_mode=gab_mode)
+            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4], d_list=gab_dilation_lists[4], gab_mode=gab_mode)
+            print(
+                f'group_aggregation_bridge was used '
+                f'(mode: {gab_mode}, dilations: {gab_dilation_lists})'
+            )
         if gt_ds:
             self.gt_conv1 = nn.Sequential(nn.Conv2d(c_list[4], 1, 1))
             self.gt_conv2 = nn.Sequential(nn.Conv2d(c_list[3], 1, 1))

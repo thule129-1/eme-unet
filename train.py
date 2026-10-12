@@ -96,6 +96,7 @@ def main(config):
                         bridge=model_cfg['bridge'],
                         gt_ds=model_cfg['gt_ds'],
                         gab_mode=model_cfg.get('gab_mode', 'independent'),
+                        gab_dilation_lists=model_cfg.get('gab_dilation_lists'),
                         )
     else: raise Exception('network in not right!')
     model = model.cuda()

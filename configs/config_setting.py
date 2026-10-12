@@ -15,9 +15,18 @@ class setting_config:
         'c_list': [8,16,24,32,48,64], 
         'bridge': True,
         'gt_ds': True,
-        # 'independent' reproduces the original GAB; this runs the proposed
-        # sequential group aggregation and concatenates Z1...Z4 before tail_conv.
-        'gab_mode': 'sequential_concat',
+        # 'independent' reproduces the original GAB; 'gridding_gab' runs the
+        # proposed sequential aggregation and concatenates Z1...Z4 before tail_conv.
+        'gab_mode': 'gridding_gab',
+        # Ordered GAB1 -> GAB5, from the shallowest to deepest decoder level.
+        # Smaller rates on 16x16 and 8x8 feature maps reduce padding artifacts.
+        'gab_dilation_lists': [
+            (1, 2, 5, 7),  # GAB1: H/2
+            (1, 2, 5, 7),  # GAB2: H/4
+            (1, 2, 5, 7),  # GAB3: H/8
+            (1, 2, 3, 5),  # GAB4: H/16
+            (1, 1, 2, 3),  # GAB5: H/32
+        ],
     }
 
     datasets = 'isic18' 
