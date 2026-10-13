@@ -6,14 +6,13 @@ cd "$project_dir"
 
 python_bin="${PYTHON_BIN:-$project_dir/.venv/bin/python}"
 eval_split="${EVAL_SPLIT:-test}"
-run_timestamp="${RUN_TIMESTAMP:-$(date +%Y%m%d_%H%M%S)}"
-run_root="${RUN_ROOT:-results/ega_v4_e1_isic18_${run_timestamp}}"
+run_root="${RUN_ROOT:-results_18_off}"
 data_root="./data/isic2018"
 
 # output-directory name : --ega-enhancement value
 experiments=(
     "ega_v4_e1:ega_v4_e1"
-    "ega_v4_e1_e2:ega_v4"
+    "ega_v4:ega_v4"
 )
 
 on_error() {
