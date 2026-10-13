@@ -46,7 +46,7 @@ class setting_config:
 
     # Kervadec et al. (arXiv:1812.07032): retain the regional BCE+Dice/deep
     # supervision loss and add alpha * signed-distance Boundary Loss.
-    boundary_loss_enabled = True
+    boundary_loss_enabled = False
     boundary_loss_weight = 0.095
     criterion = (
         GT_BceDiceBoundaryLoss(wb=1, wd=1, boundary_weight=boundary_loss_weight)

@@ -1092,6 +1092,7 @@ class EGEUNet(nn.Module):
             "none", "artifact", "region", "combined", "attention", "ega_v3",
             "ega_v3_1", "ega_v3_1_weighted", "ega_v3_2",
             "ega_v3_2_projected", "ega_v3_dilated_fusion", "ega_v4",
+            "ega_v4_e1",
             "ega_v4_channelwise", "ega_v4_channelwise_region",
             "ega_v4_context_gn",
             "ega_v4_e3", "ega_v4_relational", "ega_v4_region_validated",
@@ -1121,7 +1122,8 @@ class EGEUNet(nn.Module):
             "ega_v3_1_weighted", "ega_v3_2", "ega_v3_2_projected",
         }
         self.use_ega_v4 = ega_enhancement in {
-            "ega_v4", "ega_v4_channelwise", "ega_v4_channelwise_region",
+            "ega_v4", "ega_v4_e1", "ega_v4_channelwise",
+            "ega_v4_channelwise_region",
             "ega_v4_context_gn", "ega_v4_e3", "ega_v4_relational",
             "ega_v4_region_validated", "ega_v4_context_dilated_edge_gate",
         }
@@ -1132,6 +1134,7 @@ class EGEUNet(nn.Module):
             ega_enhancement == "ega_v4_channelwise_region"
         )
         self.use_ega_v4_context_gn = ega_enhancement == "ega_v4_context_gn"
+        self.use_ega_v4_e1 = ega_enhancement == "ega_v4_e1"
         self.use_ega_v4_e3 = ega_enhancement == "ega_v4_e3"
         self.use_ega_v4_relational = ega_enhancement == "ega_v4_relational"
         self.use_ega_v4_region_validated = (
@@ -1217,6 +1220,10 @@ class EGEUNet(nn.Module):
         self.ega_stage = ega_stage
         if use_ega_lite and self.use_ega_v3:
             self.ega_stages = ("e1", "e2", "e3", "e4")
+        elif use_ega_lite and self.use_ega_v4_e1:
+            # Stage ablation: use the decoder-conditioned EGA v4 gate only
+            # at the highest-resolution encoder skip (E1).
+            self.ega_stages = ("e1",)
         elif use_ega_lite and self.use_ega_v4_e3:
             # Preserve EGA v4's shallow gates and add one semantic-scale gate
             # for the E1+E2+E3 ablation.

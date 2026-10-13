@@ -368,6 +368,36 @@ def test_ega_v4_e3_adds_decoder_conditioned_e3_gate_and_starts_as_baseline():
     torch.testing.assert_close(v4_e3_output, baseline_output, atol=0., rtol=0.)
 
 
+def test_ega_v4_e1_uses_only_the_highest_resolution_encoder_gate():
+    input_tensor = torch.randn(1, 3, 64, 64)
+    torch.manual_seed(31)
+    baseline = _build_model(use_ega_lite=False).eval()
+    torch.manual_seed(31)
+    v4_e1 = _build_model(ega_enhancement='ega_v4_e1').eval()
+
+    assert v4_e1.ega_stages == ('e1',)
+    assert isinstance(v4_e1.ega_lite1, egeunet.EGAAgreement)
+    assert not hasattr(v4_e1, 'ega_lite2')
+
+    recorded_shapes = []
+
+    def record_e1(module, inputs, output):
+        recorded_shapes.append(tuple(tensor.shape for tensor in inputs))
+
+    handle = v4_e1.ega_lite1.register_forward_hook(record_e1)
+    try:
+        with torch.no_grad():
+            _, baseline_output = baseline(input_tensor)
+            _, v4_e1_output = v4_e1(input_tensor)
+    finally:
+        handle.remove()
+
+    assert recorded_shapes == [
+        ((1, 8, 32, 32), (1, 1, 32, 32), (1, 1, 32, 32), (1, 8, 32, 32))
+    ]
+    torch.testing.assert_close(v4_e1_output, baseline_output, atol=0., rtol=0.)
+
+
 def test_ega_lite_normalization_shape_and_parameter_count():
     module = egeunet.EGALite(24)
     spatial_map = torch.tensor(
