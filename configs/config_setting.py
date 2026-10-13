@@ -47,6 +47,8 @@ class setting_config:
     gpu_id = '0'
     batch_size = 8
     epochs = 300
+    top_k_checkpoints = 10
+    selection_dsc = 'pixel'  # Choose from: 'pixel', 'mean_per_image'
 
     work_dir = 'results/' + network + '_' + datasets + '_' + datetime.now().strftime('%A_%d_%B_%Y_%Hh_%Mm_%Ss') + '/'
 
