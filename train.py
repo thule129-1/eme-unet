@@ -10,9 +10,10 @@ from engine import *
 import os
 import sys
 import csv
+from datetime import datetime
 
 from utils import *
-from configs.config_setting import setting_config
+from configs.config_setting import configure_dataset, setting_config
 
 import warnings
 warnings.filterwarnings("ignore")
@@ -20,6 +21,11 @@ warnings.filterwarnings("ignore")
 
 def parse_args():
     parser = argparse.ArgumentParser(description='Train and evaluate EGE-UNet')
+    parser.add_argument(
+        '--dataset',
+        choices=('isic17', 'isic18'),
+        help='Dataset to train. Defaults to config_setting.datasets.',
+    )
     parser.add_argument(
         '--variant',
         choices=('baseline', 'ega-lite'),
@@ -120,6 +126,13 @@ def parse_args():
 
 def apply_cli_overrides(config, args):
     config.model_config = dict(config.model_config)
+    if args.dataset is not None:
+        configure_dataset(config, args.dataset)
+        if args.work_dir is None:
+            config.work_dir = (
+                f'results/{config.network}_{args.dataset}_'
+                f'{datetime.now().strftime("%A_%d_%B_%Y_%Hh_%Mm_%Ss")}/'
+            )
     if args.variant is not None:
         config.model_config['use_ega_lite'] = args.variant == 'ega-lite'
         if args.variant == 'baseline':

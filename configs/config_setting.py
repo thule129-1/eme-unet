@@ -181,3 +181,29 @@ class setting_config:
         milestones = [125, 225]
     elif sch == 'WP_CosineLR':
         warm_up_epochs = 20
+
+
+def configure_dataset(config, dataset):
+    """Apply a dataset choice, including its path and normalization transforms."""
+    data_paths = {
+        'isic17': './data/isic2017/',
+        'isic18': './data/isic2018/',
+    }
+    if dataset not in data_paths:
+        raise ValueError(f"Unsupported dataset '{dataset}'")
+
+    config.datasets = dataset
+    config.data_path = data_paths[dataset]
+    config.train_transformer = transforms.Compose([
+        myNormalize(dataset, train=True),
+        myToTensor(),
+        myRandomHorizontalFlip(p=0.5),
+        myRandomVerticalFlip(p=0.5),
+        myRandomRotation(p=0.5, degree=[0, 360]),
+        myResize(config.input_size_h, config.input_size_w),
+    ])
+    config.test_transformer = transforms.Compose([
+        myNormalize(dataset, train=False),
+        myToTensor(),
+        myResize(config.input_size_h, config.input_size_w),
+    ])
