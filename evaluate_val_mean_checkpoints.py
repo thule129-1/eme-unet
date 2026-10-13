@@ -50,6 +50,15 @@ def parse_run_configuration(run_dir: Path) -> tuple[dict, str, int, int, float]:
     for line in log_path.read_text(encoding="utf-8").splitlines():
         if prefixes["model_config"] in line and model_config is None:
             model_config = ast.literal_eval(line.split(prefixes["model_config"], 1)[1])
+            # Config logging appends a comma after the dictionary.  Python
+            # parses ``{...},`` as a one-item tuple, so normalize it back to
+            # the model-configuration dictionary expected by EGEUNet.
+            if (
+                isinstance(model_config, tuple)
+                and len(model_config) == 1
+                and isinstance(model_config[0], dict)
+            ):
+                model_config = model_config[0]
         elif prefixes["datasets"] in line and dataset is None:
             dataset = line.split(prefixes["datasets"], 1)[1].rstrip(",")
         elif prefixes["input_size_h"] in line and input_height is None:
