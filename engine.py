@@ -122,24 +122,29 @@ def val_one_epoch(test_loader,
             out = out.squeeze(1).cpu().detach().numpy()
             preds.append(out) 
 
+    pixel_dice_per_image = [
+        binary_segmentation_metrics(prediction, target, threshold=config.threshold)['dice']
+        for prediction, target in zip(preds, gts)
+    ]
+    mean_per_image_dice = float(np.mean(pixel_dice_per_image))
+    preds = np.array(preds).reshape(-1)
+    gts = np.array(gts).reshape(-1)
+
+    y_pre = np.where(preds>=config.threshold, 1, 0)
+    y_true = np.where(gts>=0.5, 1, 0)
+
+    confusion = confusion_matrix(y_true, y_pre)
+    TN, FP, FN, TP = confusion[0,0], confusion[0,1], confusion[1,0], confusion[1,1]
+
+    accuracy = float(TN + TP) / float(np.sum(confusion)) if float(np.sum(confusion)) != 0 else 0
+    sensitivity = float(TP) / float(TP + FN) if float(TP + FN) != 0 else 0
+    specificity = float(TN) / float(TN + FP) if float(TN + FP) != 0 else 0
+    f1_or_dsc = float(2 * TP) / float(2 * TP + FP + FN) if float(2 * TP + FP + FN) != 0 else 0
+    miou = float(TP) / float(TP + FP + FN) if float(TP + FP + FN) != 0 else 0
+
     if epoch % config.val_interval == 0:
-        preds = np.array(preds).reshape(-1)
-        gts = np.array(gts).reshape(-1)
-
-        y_pre = np.where(preds>=config.threshold, 1, 0)
-        y_true = np.where(gts>=0.5, 1, 0)
-
-        confusion = confusion_matrix(y_true, y_pre)
-        TN, FP, FN, TP = confusion[0,0], confusion[0,1], confusion[1,0], confusion[1,1] 
-
-        accuracy = float(TN + TP) / float(np.sum(confusion)) if float(np.sum(confusion)) != 0 else 0
-        sensitivity = float(TP) / float(TP + FN) if float(TP + FN) != 0 else 0
-        specificity = float(TN) / float(TN + FP) if float(TN + FP) != 0 else 0
-        f1_or_dsc = float(2 * TP) / float(2 * TP + FP + FN) if float(2 * TP + FP + FN) != 0 else 0
-        miou = float(TP) / float(TP + FP + FN) if float(TP + FP + FN) != 0 else 0
-
         log_info = f'val epoch: {epoch}, loss: {np.mean(loss_list):.4f}, miou: {miou}, f1_or_dsc: {f1_or_dsc}, accuracy: {accuracy}, \
-                specificity: {specificity}, sensitivity: {sensitivity}, confusion_matrix: {confusion}'
+                specificity: {specificity}, sensitivity: {sensitivity}, mean_per_image_dice: {mean_per_image_dice}, confusion_matrix: {confusion}'
         print(log_info)
         logger.info(log_info)
 
@@ -148,7 +153,11 @@ def val_one_epoch(test_loader,
         print(log_info)
         logger.info(log_info)
     
-    return np.mean(loss_list)
+    return {
+        'loss': float(np.mean(loss_list)),
+        'pixel_dsc': f1_or_dsc,
+        'mean_per_image_dsc': mean_per_image_dice,
+    }
 
 
 def test_one_epoch(test_loader,
@@ -157,7 +166,9 @@ def test_one_epoch(test_loader,
                     logger,
                     config,
                     test_data_name=None,
-                    metrics_path=None):
+                    metrics_path=None,
+                    save_outputs=True,
+                    model_name='best model'):
     # switch to evaluate mode
     model.eval()
     preds = []
@@ -190,7 +201,7 @@ def test_one_epoch(test_loader,
                     prediction, target, threshold=config.threshold
                 )
                 per_image_rows.append({'image_id': image_id, **metrics})
-            if i % config.save_interval == 0:
+            if save_outputs and i % config.save_interval == 0:
                 save_imgs(img, msk, out, i, config.work_dir + 'outputs/', config.datasets, config.threshold, test_data_name=test_data_name)
 
         preds = np.array(preds).reshape(-1)
@@ -212,7 +223,7 @@ def test_one_epoch(test_loader,
             log_info = f'test_datasets_name: {test_data_name}'
             print(log_info)
             logger.info(log_info)
-        log_info = f'test of best model, loss: {np.mean(loss_list):.4f},miou: {miou}, f1_or_dsc: {f1_or_dsc}, accuracy: {accuracy}, \
+        log_info = f'test of {model_name}, loss: {np.mean(loss_list):.4f},miou: {miou}, f1_or_dsc: {f1_or_dsc}, accuracy: {accuracy}, \
                 specificity: {specificity}, sensitivity: {sensitivity}, confusion_matrix: {confusion}'
         print(log_info)
         logger.info(log_info)
@@ -228,4 +239,11 @@ def test_one_epoch(test_loader,
             print(log_info)
             logger.info(log_info)
 
-    return np.mean(loss_list)
+    return {
+        'loss': float(np.mean(loss_list)),
+        'miou': miou,
+        'dsc': f1_or_dsc,
+        'accuracy': accuracy,
+        'specificity': specificity,
+        'sensitivity': sensitivity,
+    }
