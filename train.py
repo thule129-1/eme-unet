@@ -67,6 +67,18 @@ ABLATION_OPTIONS = {
         'share_cross_feature_projector': True,
         'cross_feature_x1_spatial_pool': True,
     },
+    # Replace X1's direct X1 * M1 spatial residual with a local/coarse
+    # fusion.  Separate LayerNorms balance Local(X1) and the pooled map M1
+    # before R1 mixes them; Y1 then adds X1 * R1 to cross-share fusion.
+    'gsab-cross-share-x1-spatial-pool-local-fusion': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_spatial_pool_local_fusion': True,
+    },
     # Apply the same coarse XY refinement to every directional group.  x1,
     # x2, and x3 have independent pool -> DWConv3x3 -> GELU -> Conv1x1
     # projectors; each residual is added to its own cross-share fusion.

@@ -178,6 +178,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_x1_spatial_pool=False,
+                 cross_feature_x1_spatial_pool_local_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
                  cross_feature_x4_spatial_pool=False,
@@ -219,6 +220,12 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross_feature_x1_spatial_pool requires cross_feature_gate=True"
             )
+        if (cross_feature_x1_spatial_pool_local_fusion
+                and not cross_feature_x1_spatial_pool):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_local_fusion requires "
+                "cross_feature_x1_spatial_pool=True"
+            )
         if cross_feature_x123_spatial_pool and not cross_feature_gate:
             raise ValueError(
                 "cross_feature_x123_spatial_pool requires cross_feature_gate=True"
@@ -256,6 +263,13 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross_feature_x1_spatial_pool_alpha requires "
                 "cross_feature_x1_spatial_pool_sigmoid=True"
+            )
+        if (cross_feature_x1_spatial_pool_local_fusion
+                and (cross_feature_x1_spatial_pool_sigmoid
+                     or cross_feature_x1_spatial_pool_alpha)):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_local_fusion is the raw "
+                "R1 * X1 ablation and cannot use the sigmoid/alpha variants"
             )
         if (cross_feature_x1_spatial_pool or cross_feature_x123_spatial_pool
                 or cross_feature_x4_spatial_pool) and (
@@ -357,6 +371,9 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_local_postmix = cross_feature_local_postmix
         self.cross_feature_qkv_attention = cross_feature_qkv_attention
         self.cross_feature_x1_spatial_pool = cross_feature_x1_spatial_pool
+        self.cross_feature_x1_spatial_pool_local_fusion = (
+            cross_feature_x1_spatial_pool_local_fusion
+        )
         self.cross_feature_x123_spatial_pool = cross_feature_x123_spatial_pool
         self.cross_feature_x123_spatial_alpha = cross_feature_x123_spatial_alpha
         self.cross_feature_x4_spatial_pool = cross_feature_x4_spatial_pool
@@ -500,11 +517,33 @@ class SharedPDirectionalGHPA(nn.Module):
                     nn.GELU(),
                     nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
                 )
-                if self.cross_feature_x1_spatial_pool_alpha:
-                    # Keep the sigmoid variant functionally identical to
-                    # cross-share at initialization.  Alpha learns how much
-                    # of its bounded XY branch should be injected.
-                    self.x1_spatial_scale = nn.Parameter(torch.zeros(1))
+            if self.cross_feature_x1_spatial_pool_local_fusion:
+                # Local(X1) retains full-resolution XY detail.  Concatenating
+                # it with the pooled coarse map lets a 1x1 mixer form R1.
+                # Normalize the two branches separately before concatenation
+                # so neither branch dominates merely through scale.
+                self.x1_local_projection = nn.Sequential(
+                    nn.Conv2d(
+                        c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                        groups=c_dim_in, bias=True,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                )
+                self.x1_local_norm = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.x1_spatial_norm = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.x1_spatial_fusion = nn.Conv2d(
+                    2 * c_dim_in, c_dim_in, kernel_size=1, bias=True,
+                )
+            if self.cross_feature_x1_spatial_pool_alpha:
+                # Keep the sigmoid variant functionally identical to
+                # cross-share at initialization.  Alpha learns how much
+                # of its bounded XY branch should be injected.
+                self.x1_spatial_scale = nn.Parameter(torch.zeros(1))
             if self.cross_feature_x123_spatial_pool:
                 # x1/x2/x3 each receive their own coarse XY branch.  The
                 # projectors deliberately remain group-specific, like the
@@ -695,10 +734,20 @@ class SharedPDirectionalGHPA(nn.Module):
                 spatial_map, size=x1.shape[2:], mode='bilinear',
                 align_corners=True,
             )
-            if self.cross_feature_x1_spatial_pool_sigmoid:
+            if self.cross_feature_x1_spatial_pool_local_fusion:
+                local_map = self.x1_local_norm(self.x1_local_projection(x1))
+                spatial_map = self.x1_spatial_norm(spatial_map)
+                residual_map = self.x1_spatial_fusion(torch.cat(
+                    [local_map, spatial_map], dim=1,
+                ))
+                x1_spatial = x1 * residual_map
+            elif self.cross_feature_x1_spatial_pool_sigmoid:
                 spatial_map = torch.sigmoid(spatial_map)
-            x1_spatial = x1 * spatial_map
-            if self.cross_feature_x1_spatial_pool_alpha:
+                x1_spatial = x1 * spatial_map
+            else:
+                x1_spatial = x1 * spatial_map
+            if (self.cross_feature_x1_spatial_pool_alpha
+                    and not self.cross_feature_x1_spatial_pool_local_fusion):
                 x1_spatial = self.x1_spatial_scale * x1_spatial
         x123_spatial = None
         if self.cross_feature_x123_spatial_pool:
@@ -1019,6 +1068,7 @@ class EGEUNet(nn.Module):
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_x1_spatial_pool=False,
+                 cross_feature_x1_spatial_pool_local_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
                  cross_feature_x4_spatial_pool=False,
@@ -1061,6 +1111,9 @@ class EGEUNet(nn.Module):
                 cross_feature_local_postmix=cross_feature_local_postmix,
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
                 cross_feature_x1_spatial_pool=cross_feature_x1_spatial_pool,
+                cross_feature_x1_spatial_pool_local_fusion=(
+                    cross_feature_x1_spatial_pool_local_fusion
+                ),
                 cross_feature_x123_spatial_pool=cross_feature_x123_spatial_pool,
                 cross_feature_x123_spatial_alpha=(
                     cross_feature_x123_spatial_alpha
