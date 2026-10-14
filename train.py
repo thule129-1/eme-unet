@@ -21,6 +21,23 @@ warnings.filterwarnings("ignore")
 
 
 ABLATION_OPTIONS = {
+    # Replace fixed GHPA priors and GSAB cross-share with input-adaptive axis
+    # gates: x1 uses a pooled XY map; x2/x3 use pooled row/column descriptors.
+    'input-adaptive-multi-axis-ghpa': {
+        'input_adaptive_multi_axis_ghpa': True,
+    },
+    # Identity-initialized residual version of input-adaptive multi-axis GHPA.
+    # It learns one scalar residual scale for each XY/ZX/ZY gate per block.
+    'input-adaptive-multi-axis-ghpa-residual-gates': {
+        'input_adaptive_multi_axis_ghpa': True,
+        'input_adaptive_multi_axis_residual_gates': True,
+    },
+    # Restore directional cross-share only for x1, then add it to x1's
+    # input-adaptive XY spatial gate. x2/x3 retain their axis-only gates.
+    'input-adaptive-multi-axis-ghpa-x1-cross-share': {
+        'input_adaptive_multi_axis_ghpa': True,
+        'input_adaptive_multi_axis_x1_cross_share': True,
+    },
     # Image-adaptive mixture of the original coarse X1 spatial residual and
     # local-fusion residual. A zero-initialized GAP/GMP gate starts at 0.5.
     'gsab-cross-share-x1-spatial-pool-adaptive-fusion': {
@@ -139,6 +156,18 @@ ABLATION_OPTIONS = {
         'share_cross_feature_projector': True,
         'cross_feature_x1_spatial_pool': True,
     },
+    # Keep the x1-only 8x8 spatial residual, but process x4 with its own
+    # horizontal/vertical feature projectors and the shared cross gate, just
+    # like x2/x3. This replaces x4's independent 1x1 -> DWConv3x3 branch.
+    'gsab-cross-share-x1-spatial-pool-all-groups': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_gate_all_groups': True,
+    },
     # Replace X1's direct X1 * M1 spatial residual with a local/coarse
     # fusion.  Separate LayerNorms balance Local(X1) and the pooled map M1
     # before R1 mixes them; Y1 then adds X1 * R1 to cross-share fusion.
@@ -150,6 +179,18 @@ ABLATION_OPTIONS = {
         'share_cross_feature_projector': True,
         'cross_feature_x1_spatial_pool': True,
         'cross_feature_x1_spatial_pool_local_fusion': True,
+    },
+    # Use the existing axial GSAB features as X1's local map: LN(H1 + V1)
+    # is fused with the normalized 8x8 coarse map. No local 3x3 projector.
+    'gsab-cross-share-x1-spatial-pool-axial-local-fusion-ln': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_spatial_pool_local_fusion': True,
+        'cross_feature_x1_spatial_pool_axial_local_fusion': True,
     },
     # Apply the same coarse XY refinement to every directional group.  x1,
     # x2, and x3 have independent pool -> DWConv3x3 -> GELU -> Conv1x1

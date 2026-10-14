@@ -221,6 +221,149 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
         return x
 
 
+class InputAdaptiveMultiAxisGHPA(nn.Module):
+    """GHPA whose three axis priors are generated from each input feature.
+
+    Unlike the original GHPA, this block has no learned fixed ``P_xy``,
+    ``P_zx``, or ``P_zy`` tensors and no directional/cross-share feature
+    paths by default. ``x1`` receives a pooled 2-D gate, while ``x2`` and
+    ``x3`` receive channel-aware gates that vary respectively along height and
+    width. An optional x1-only cross-share path restores directional detail.
+    """
+
+    def __init__(self, dim_in, dim_out, pool_size=8, residual_gates=False,
+                 x1_cross_share=False):
+        super().__init__()
+        if dim_in % 4 != 0:
+            raise ValueError("dim_in must be divisible by 4")
+
+        c_dim_in = dim_in // 4
+        self.residual_gates = residual_gates
+        self.x1_cross_share = x1_cross_share
+        self.xy_pool = nn.AdaptiveAvgPool2d((pool_size, pool_size))
+        self.xy_projection = nn.Sequential(
+            nn.Conv2d(
+                c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                groups=c_dim_in, bias=True,
+            ),
+            nn.GELU(),
+            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+        )
+
+        # Pooling over W (for x2) yields one descriptor per row. Pooling over
+        # H (for x3) analogously yields one descriptor per column.
+        self.zx_pool = nn.AdaptiveAvgPool1d(pool_size)
+        self.zx_projection = nn.Sequential(
+            nn.Conv1d(
+                c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                groups=c_dim_in, bias=True,
+            ),
+            nn.GELU(),
+            nn.Conv1d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+        )
+        self.zy_pool = nn.AdaptiveAvgPool1d(pool_size)
+        self.zy_projection = nn.Sequential(
+            nn.Conv1d(
+                c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                groups=c_dim_in, bias=True,
+            ),
+            nn.GELU(),
+            nn.Conv1d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+        )
+        if self.residual_gates:
+            # Each axis begins as an identity path: y_i = x_i. Gradients first
+            # open the scalar residual scale, then tune the corresponding gate.
+            self.axis_residual_scales = nn.Parameter(torch.zeros(3))
+        if self.x1_cross_share:
+            self.x1_feature_1x3 = nn.Sequential(
+                nn.Conv2d(
+                    c_dim_in, c_dim_in, kernel_size=(1, 3), padding=(0, 1),
+                    groups=c_dim_in, bias=True,
+                ),
+                nn.GELU(),
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+            )
+            self.x1_feature_3x1 = nn.Sequential(
+                nn.Conv2d(
+                    c_dim_in, c_dim_in, kernel_size=(3, 1), padding=(1, 0),
+                    groups=c_dim_in, bias=True,
+                ),
+                nn.GELU(),
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+            )
+            # The same pointwise projector gates both directional paths.
+            self.x1_cross_projection = nn.Conv2d(
+                c_dim_in, c_dim_in, kernel_size=1, bias=True,
+            )
+
+        self.dw = nn.Sequential(
+            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1),
+            nn.GELU(),
+            nn.Conv2d(
+                c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                groups=c_dim_in,
+            ),
+        )
+        self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.ldw = nn.Sequential(
+            nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
+            nn.GELU(),
+            nn.Conv2d(dim_in, dim_out, kernel_size=1),
+        )
+
+    def forward(self, x):
+        x1, x2, x3, x4 = torch.chunk(self.norm1(x), 4, dim=1)
+
+        xy_gate = self.xy_projection(self.xy_pool(x1))
+        xy_gate = F.interpolate(
+            xy_gate, size=x1.shape[2:], mode='bilinear', align_corners=True,
+        )
+        if self.residual_gates:
+            y1 = x1 * (1.0 + self.axis_residual_scales[0] * torch.tanh(xy_gate))
+        else:
+            y1 = x1 * xy_gate
+        if self.x1_cross_share:
+            feature_1x3 = self.x1_feature_1x3(x1)
+            feature_3x1 = self.x1_feature_3x1(x1)
+            gate_from_1x3 = torch.sigmoid(
+                self.x1_cross_projection(feature_1x3)
+            )
+            gate_from_3x1 = torch.sigmoid(
+                self.x1_cross_projection(feature_3x1)
+            )
+            y1 = y1 + (
+                feature_1x3 + feature_3x1
+                + feature_1x3 * gate_from_3x1
+                + feature_3x1 * gate_from_1x3
+            )
+
+        # x2's gate is constant along W but varies by channel and row.
+        zx_descriptor = x2.mean(dim=3)
+        zx_gate = self.zx_projection(self.zx_pool(zx_descriptor))
+        zx_gate = F.interpolate(
+            zx_gate, size=x2.shape[2], mode='linear', align_corners=True,
+        ).unsqueeze(-1)
+        if self.residual_gates:
+            y2 = x2 * (1.0 + self.axis_residual_scales[1] * torch.tanh(zx_gate))
+        else:
+            y2 = x2 * zx_gate
+
+        # x3's gate is constant along H but varies by channel and column.
+        zy_descriptor = x3.mean(dim=2)
+        zy_gate = self.zy_projection(self.zy_pool(zy_descriptor))
+        zy_gate = F.interpolate(
+            zy_gate, size=x3.shape[3], mode='linear', align_corners=True,
+        ).unsqueeze(2)
+        if self.residual_gates:
+            y3 = x3 * (1.0 + self.axis_residual_scales[2] * torch.tanh(zy_gate))
+        else:
+            y3 = x3 * zy_gate
+
+        y4 = self.dw(x4)
+        return self.ldw(self.norm2(torch.cat([y1, y2, y3, y4], dim=1)))
+
+
 class SharedPDirectionalGHPA(nn.Module):
     """GHPA ablation with one spatial prior shared by directional groups 1--3.
 
@@ -249,6 +392,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_spatial_pool_local_fusion=False,
+                 cross_feature_x1_spatial_pool_axial_local_fusion=False,
                  cross_feature_x1_spatial_pool_adaptive_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
@@ -309,11 +453,23 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_x1_spatial_pool_local_fusion requires "
                 "cross_feature_x1_spatial_pool=True"
             )
+        if (cross_feature_x1_spatial_pool_axial_local_fusion
+                and not cross_feature_x1_spatial_pool_local_fusion):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_axial_local_fusion requires "
+                "cross_feature_x1_spatial_pool_local_fusion=True"
+            )
         if (cross_feature_x1_spatial_pool_adaptive_fusion
                 and not cross_feature_x1_spatial_pool_local_fusion):
             raise ValueError(
                 "cross_feature_x1_spatial_pool_adaptive_fusion requires "
                 "cross_feature_x1_spatial_pool_local_fusion=True"
+            )
+        if (cross_feature_x1_spatial_pool_adaptive_fusion
+                and cross_feature_x1_spatial_pool_axial_local_fusion):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_adaptive_fusion is not "
+                "defined for axial local fusion"
             )
         if cross_feature_x123_spatial_pool and not cross_feature_gate:
             raise ValueError(
@@ -495,6 +651,9 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_x1_spatial_pool_local_fusion = (
             cross_feature_x1_spatial_pool_local_fusion
         )
+        self.cross_feature_x1_spatial_pool_axial_local_fusion = (
+            cross_feature_x1_spatial_pool_axial_local_fusion
+        )
         self.cross_feature_x1_spatial_pool_adaptive_fusion = (
             cross_feature_x1_spatial_pool_adaptive_fusion
         )
@@ -674,18 +833,20 @@ class SharedPDirectionalGHPA(nn.Module):
                     c_dim_in, eps=1e-6, data_format='channels_first'
                 )
             if self.cross_feature_x1_spatial_pool_local_fusion:
-                # Local(X1) retains full-resolution XY detail.  Concatenating
-                # it with the pooled coarse map lets a 1x1 mixer form R1.
-                # Normalize the two branches separately before concatenation
-                # so neither branch dominates merely through scale.
-                self.x1_local_projection = nn.Sequential(
-                    nn.Conv2d(
-                        c_dim_in, c_dim_in, kernel_size=3, padding=1,
-                        groups=c_dim_in, bias=True,
-                    ),
-                    nn.GELU(),
-                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
-                )
+                # The regular variant projects X1 locally. The axial variant
+                # reuses H1 + V1 from cross-share, so it needs no local
+                # convolutional projector.
+                if not self.cross_feature_x1_spatial_pool_axial_local_fusion:
+                    self.x1_local_projection = nn.Sequential(
+                        nn.Conv2d(
+                            c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                            groups=c_dim_in, bias=True,
+                        ),
+                        nn.GELU(),
+                        nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                    )
+                # Normalize local and coarse maps separately before their
+                # 1x1 fusion, regardless of the local-map source.
                 self.x1_local_norm = LayerNorm(
                     c_dim_in, eps=1e-6, data_format='channels_first'
                 )
@@ -898,6 +1059,7 @@ class SharedPDirectionalGHPA(nn.Module):
         )
         outputs = []
         x1_spatial = None
+        x1_axial_coarse_map = None
         if self.cross_feature_x1_spatial_pool:
             spatial_map = self.x1_spatial_projection(self.x1_spatial_pool(x1))
             spatial_map = F.interpolate(
@@ -932,27 +1094,34 @@ class SharedPDirectionalGHPA(nn.Module):
                 )
                 x1_spatial = x1 * residual_map
             elif self.cross_feature_x1_spatial_pool_local_fusion:
-                local_map = self.x1_local_norm(self.x1_local_projection(x1))
-                coarse_map = spatial_map
-                spatial_map = self.x1_spatial_norm(spatial_map)
-                residual_map = self.x1_spatial_fusion(torch.cat(
-                    [local_map, spatial_map], dim=1,
-                ))
-                if self.cross_feature_x1_spatial_pool_adaptive_fusion:
-                    magnitude = x1.abs()
-                    scale_descriptor = torch.cat([
-                        F.adaptive_avg_pool2d(magnitude, output_size=1),
-                        F.adaptive_max_pool2d(magnitude, output_size=1),
-                    ], dim=1)
-                    gate = torch.sigmoid(
-                        self.x1_spatial_scale_gate(scale_descriptor)
-                    )
-                    spatial_residual = (
-                        gate * coarse_map + (1.0 - gate) * residual_map
-                    )
-                    x1_spatial = x1 * spatial_residual
+                if self.cross_feature_x1_spatial_pool_axial_local_fusion:
+                    # H1/V1 are computed by the ordinary GSAB path below;
+                    # delay local/coarse fusion until they are available.
+                    x1_axial_coarse_map = spatial_map
                 else:
-                    x1_spatial = x1 * residual_map
+                    local_map = self.x1_local_norm(
+                        self.x1_local_projection(x1)
+                    )
+                    coarse_map = spatial_map
+                    spatial_map = self.x1_spatial_norm(spatial_map)
+                    residual_map = self.x1_spatial_fusion(torch.cat(
+                        [local_map, spatial_map], dim=1,
+                    ))
+                    if self.cross_feature_x1_spatial_pool_adaptive_fusion:
+                        magnitude = x1.abs()
+                        scale_descriptor = torch.cat([
+                            F.adaptive_avg_pool2d(magnitude, output_size=1),
+                            F.adaptive_max_pool2d(magnitude, output_size=1),
+                        ], dim=1)
+                        gate = torch.sigmoid(
+                            self.x1_spatial_scale_gate(scale_descriptor)
+                        )
+                        spatial_residual = (
+                            gate * coarse_map + (1.0 - gate) * residual_map
+                        )
+                        x1_spatial = x1 * spatial_residual
+                    else:
+                        x1_spatial = x1 * residual_map
             elif self.cross_feature_x1_spatial_pool_sigmoid:
                 spatial_map = torch.sigmoid(spatial_map)
                 x1_spatial = x1 * spatial_map
@@ -1059,8 +1228,20 @@ class SharedPDirectionalGHPA(nn.Module):
                         + feature_1x3 * gate_from_3x1
                         + feature_3x1 * gate_from_1x3
                     )
-                    if i == 0 and x1_spatial is not None:
-                        fused = fused + x1_spatial
+                    if i == 0:
+                        if self.cross_feature_x1_spatial_pool_axial_local_fusion:
+                            local_map = self.x1_local_norm(
+                                feature_1x3 + feature_3x1
+                            )
+                            coarse_map = self.x1_spatial_norm(
+                                x1_axial_coarse_map
+                            )
+                            residual_map = self.x1_spatial_fusion(torch.cat(
+                                [local_map, coarse_map], dim=1,
+                            ))
+                            x1_spatial = x1 * residual_map
+                        if x1_spatial is not None:
+                            fused = fused + x1_spatial
                     elif x123_spatial is not None:
                         fused = fused + x123_spatial[i]
                     outputs.append(fused)
@@ -1286,6 +1467,7 @@ class EGEUNet(nn.Module):
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_spatial_pool_local_fusion=False,
+                 cross_feature_x1_spatial_pool_axial_local_fusion=False,
                  cross_feature_x1_spatial_pool_adaptive_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
@@ -1294,6 +1476,9 @@ class EGEUNet(nn.Module):
                  cross_feature_x123_spatial_feature_only=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
+                 input_adaptive_multi_axis_ghpa=False,
+                 input_adaptive_multi_axis_residual_gates=False,
+                 input_adaptive_multi_axis_x1_cross_share=False,
                  cross_feature_gate_sigmoid=True,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
@@ -1332,9 +1517,35 @@ class EGEUNet(nn.Module):
                 "select either cross_feature_x123_spatial_only or "
                 "cross_feature_x123_spatial_feature_only, not both"
             )
+        if input_adaptive_multi_axis_ghpa and any((
+                cross_feature_x123_spatial_only,
+                cross_feature_x123_spatial_feature_only,
+        )):
+            raise ValueError(
+                "input_adaptive_multi_axis_ghpa cannot be combined with "
+                "the x123 spatial-only variants"
+            )
+        if (input_adaptive_multi_axis_residual_gates
+                and not input_adaptive_multi_axis_ghpa):
+            raise ValueError(
+                "input_adaptive_multi_axis_residual_gates requires "
+                "input_adaptive_multi_axis_ghpa=True"
+            )
+        if (input_adaptive_multi_axis_x1_cross_share
+                and not input_adaptive_multi_axis_ghpa):
+            raise ValueError(
+                "input_adaptive_multi_axis_x1_cross_share requires "
+                "input_adaptive_multi_axis_ghpa=True"
+            )
         def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3),
                  use_x1_dual_resolution_pool=False,
                  use_x1_avg_max_pool=False):
+            if input_adaptive_multi_axis_ghpa:
+                return InputAdaptiveMultiAxisGHPA(
+                    dim_in, dim_out,
+                    residual_gates=input_adaptive_multi_axis_residual_gates,
+                    x1_cross_share=input_adaptive_multi_axis_x1_cross_share,
+                )
             if cross_feature_x123_spatial_only:
                 return X123SpatialPoolOnlyGHPA(dim_in, dim_out)
             if cross_feature_x123_spatial_feature_only:
@@ -1367,6 +1578,9 @@ class EGEUNet(nn.Module):
                 ),
                 cross_feature_x1_spatial_pool_local_fusion=(
                     cross_feature_x1_spatial_pool_local_fusion
+                ),
+                cross_feature_x1_spatial_pool_axial_local_fusion=(
+                    cross_feature_x1_spatial_pool_axial_local_fusion
                 ),
                 cross_feature_x1_spatial_pool_adaptive_fusion=(
                     cross_feature_x1_spatial_pool_adaptive_fusion
@@ -1497,8 +1711,11 @@ class EGEUNet(nn.Module):
             if isinstance(m, nn.Linear) and m.bias is not None:
                 nn.init.constant_(m.bias, 0)
         elif isinstance(m, nn.Conv1d):
-                n = m.kernel_size[0] * m.out_channels
-                m.weight.data.normal_(0, math.sqrt(2. / n))
+            fan_out = m.kernel_size[0] * m.out_channels
+            fan_out //= m.groups
+            m.weight.data.normal_(0, math.sqrt(2.0 / fan_out))
+            if m.bias is not None:
+                m.bias.data.zero_()
         elif isinstance(m, nn.Conv2d):
             fan_out = m.kernel_size[0] * m.kernel_size[1] * m.out_channels
             fan_out //= m.groups
