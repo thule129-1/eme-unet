@@ -15,6 +15,19 @@ class setting_config:
         'c_list': [8,16,24,32,48,64], 
         'bridge': True,
         'gt_ds': True,
+        'use_ega_lite': True,
+        'ega_stage': None,
+        'ega_enhancement': 'none',
+        'artifact_hair_kernel_size': 7,
+        'artifact_hair_threshold': 0.08,
+        'artifact_hair_temperature': 0.02,
+        'artifact_hair_density_kernel_size': 9,
+        'artifact_hair_density_threshold': 0.5,
+        'artifact_hair_density_temperature': 0.15,
+        'artifact_hair_min_length': 17,
+        'artifact_corner_threshold': 0.12,
+        'artifact_corner_temperature': 0.02,
+        'artifact_corner_margin_ratio': 0.25,
     }
 
     datasets = 'isic18' 
@@ -28,9 +41,17 @@ class setting_config:
     train_split = 'train'
     val_split = 'val'
     test_split = 'test'
+    eval_split = 'test'
     test_metrics_filename = 'test_per_image_metrics.csv'
 
-    criterion = GT_BceDiceLoss(wb=1, wd=1)
+    # Kervadec et al. (arXiv:1812.07032): retain the regional BCE+Dice/deep
+    # supervision loss and add alpha * signed-distance Boundary Loss.
+    boundary_loss_enabled = False
+    boundary_loss_weight = 0.095
+    criterion = (
+        GT_BceDiceBoundaryLoss(wb=1, wd=1, boundary_weight=boundary_loss_weight)
+        if boundary_loss_enabled else GT_BceDiceLoss(wb=1, wd=1)
+    )
 
     pretrained_path = './pre_trained/'
     num_classes = 1
@@ -48,7 +69,7 @@ class setting_config:
     batch_size = 8
     epochs = 300
     top_k_checkpoints = 10
-    selection_dsc = 'pixel'  # Choose from: 'pixel', 'mean_per_image'
+    selection_dsc = 'mean_per_image'  # Choose from: 'pixel', 'mean_per_image'
 
     work_dir = 'results/' + network + '_' + datasets + '_' + datetime.now().strftime('%A_%d_%B_%Y_%Hh_%Mm_%Ss') + '/'
 
@@ -160,3 +181,29 @@ class setting_config:
         milestones = [125, 225]
     elif sch == 'WP_CosineLR':
         warm_up_epochs = 20
+
+
+def configure_dataset(config, dataset):
+    """Apply a dataset choice, including its path and normalization transforms."""
+    data_paths = {
+        'isic17': './data/isic2017/',
+        'isic18': './data/isic2018/',
+    }
+    if dataset not in data_paths:
+        raise ValueError(f"Unsupported dataset '{dataset}'")
+
+    config.datasets = dataset
+    config.data_path = data_paths[dataset]
+    config.train_transformer = transforms.Compose([
+        myNormalize(dataset, train=True),
+        myToTensor(),
+        myRandomHorizontalFlip(p=0.5),
+        myRandomVerticalFlip(p=0.5),
+        myRandomRotation(p=0.5, degree=[0, 360]),
+        myResize(config.input_size_h, config.input_size_w),
+    ])
+    config.test_transformer = transforms.Compose([
+        myNormalize(dataset, train=False),
+        myToTensor(),
+        myResize(config.input_size_h, config.input_size_w),
+    ])

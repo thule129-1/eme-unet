@@ -1,306 +1,192 @@
+import argparse
 import torch
 from torch.utils.data import DataLoader
 import timm
 from datasets.dataset import NPY_datasets
 from tensorboardX import SummaryWriter
-from models.egeunet import EGEUNet
+from models.egeunet import EGALite, EGEUNet
 
 from engine import *
 import os
 import sys
-import argparse
-import random
-from torchvision import transforms
 import csv
+from datetime import datetime
 
 from utils import *
-from configs.config_setting import setting_config
+from configs.config_setting import configure_dataset, setting_config
+from gsab_options import ABLATION_OPTIONS
 
 import warnings
 warnings.filterwarnings("ignore")
 
 
-ABLATION_OPTIONS = {
-    # Reference spatial-prior structure: 3/3/3 feature kernels at every GHPA,
-    # with DW -> GELU -> 1x1 channel mixing in feature and prior branches.
-    'gsab': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'prior_channel_mixing': True,
-    },
-    # Directional feature projectors only: omit spatial prior P and all prior
-    # modulation, yielding Y_i = F_i,1x3 + F_i,3x1 for i in {1, 2, 3}.
-    'gsab-feature-only': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-    },
-    # Feature-only dual cross-axis QKV attention.  For each x1/x2/x3 group,
-    # horizontal features query vertical features along width and vice versa
-    # along height.  The 1x1 Q/K/V/output projectors are shared across the
-    # three groups.  Its residual scale starts at zero, so initialization is
-    # exactly the feature-only ablation.
-    'gsab-cross-qkv': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_qkv_attention': True,
-        'share_cross_feature_projector': True,
-    },
-    # Feature-only cross-direction gating. A single 1x1 projector in each
-    # GSAB block is reused for the x1/x2/x3 groups and both directions.
-    'gsab-cross-feature-gate-shared-projection': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-    },
-    # Cross share plus an XY branch for x1 only: adaptive pool to 8x8,
-    # DWConv3x3 -> GELU -> Conv1x1, bilinear upsample, and multiplication
-    # with x1.  Its result is added to x1's regular cross-share fusion.
-    'gsab-cross-share-x1-spatial-pool': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_x1_spatial_pool': True,
-    },
-    # Apply the same coarse XY refinement to every directional group.  x1,
-    # x2, and x3 have independent pool -> DWConv3x3 -> GELU -> Conv1x1
-    # projectors; each residual is added to its own cross-share fusion.
-    'gsab-self-prior-plus-feature-plus-sigmoid-cross-share': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_x123_spatial_pool': True,
-    },
-    # Start as X1-only self-prior injection and let each GHPA block learn
-    # whether to admit x2/x3 spatial residuals.  Alpha starts at [1, 1e-5, 1e-5].
-    'gsab-self-prior-plus-feature-plus-sigmoid-cross-share-alpha': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_x123_spatial_pool': True,
-        'cross_feature_x123_spatial_alpha': True,
-    },
-    # Keep x1/x2/x3 as ordinary sigmoid cross-share.  Add a single coarse XY
-    # spatial residual to the otherwise independent x4 branch: Y4 = D4 + S4.
-    'gsab-cross-share-x4-spatial-pool': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_x4_spatial_pool': True,
-    },
-    # Same self-prior + feature + cross-share architecture, except the shared
-    # cross-feature projector is used directly rather than through sigmoid.
-    'gsab-self-prior-plus-feature-plus-cross-share': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_x123_spatial_pool': True,
-        'cross_feature_gate_sigmoid': False,
-    },
-    # Spatial-only control for the x123 spatial-pool ablation.  It removes
-    # the directional feature paths and cross-share fusion entirely: Yi = Si.
-    'gsab-cross-share-x123-spatial-only': {
-        'cross_feature_x123_spatial_only': True,
-    },
-    # Add independent feature-only paths to self-prior-only.  For each of
-    # x1/x2/x3: Yi = Fi,1x3 + Fi,3x1 + Si.  There is no cross-share gate.
-    'gsab-self-prior-plus-feature': {
-        'cross_feature_x123_spatial_feature_only': True,
-    },
-    # Same X1 spatial branch, but use a bounded [0, 1] spatial gate before
-    # multiplying X1 and add it directly to the cross-share fusion.
-    'gsab-cross-share-x1-spatial-pool-sigmoid-no-alpha': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_x1_spatial_pool': True,
-        'cross_feature_x1_spatial_pool_sigmoid': True,
-    },
-    # Same bounded X1 spatial gate, but a per-block alpha starts at zero.
-    # This begins as ordinary cross share and learns whether to inject the
-    # spatial branch.
-    'gsab-cross-share-x1-spatial-pool-sigmoid-alpha': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_x1_spatial_pool': True,
-        'cross_feature_x1_spatial_pool_sigmoid': True,
-        'cross_feature_x1_spatial_pool_alpha': True,
-    },
-    # Preserve the shared sigmoid gate and add an independent identity-
-    # initialized 1x1 channel mixer after H_i + V_i for each x1/x2/x3 group.
-    'gsab-cross-share-postmix': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_postmix': True,
-    },
-    # Preserve the shared sigmoid gate, then give each x1/x2/x3 group its own
-    # local post-fusion mixer: DWConv3x3 -> GELU -> Conv1x1.
-    'gsab-cross-share-local-postmix': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_local_postmix': True,
-    },
-    # Apply the same shared sigmoid cross-feature gate to all four channel
-    # groups.  x4 therefore uses directional feature branches instead of its
-    # separate depthwise branch.
-    'gsab-cross-share-all-groups': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_gate_all_groups': True,
-    },
-    # Preserve the shared sigmoid cross gate, then learn a residual fusion of
-    # its horizontal/vertical outputs: x_i + Conv1x1([H_i, V_i]).  The fusion
-    # projector is shared across x1/x2/x3 in each GHPA block.
-    'gsab-cross-share-residual': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_residual_fusion': True,
-    },
-    # Target-oriented local cross gates. The DWConv(1x3) projector receives
-    # F_y to gate F_x; the DWConv(3x1) projector receives F_x to gate F_y.
-    # Both projectors are shared across x1/x2/x3, but not with each other.
-    'gsab-cross-axel-attention': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_gate_kernel': 'directional',
-    },
-    # Local cross gate with DWConv(3x3) -> GELU -> 1x1.  One projector is
-    # shared by both directions and by x1/x2/x3 in every GSAB block.
-    'gsab-cross-spatial-attention': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_gate_kernel': 'spatial',
-    },
-    # Cross-feature gating with zero-initialized residual scales. This starts
-    # exactly as feature-only and learns whether to amplify or suppress each
-    # cross-direction gate.
-    'gsab-cross-shared-gated': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': True,
-        'cross_feature_residual_scaling': True,
-    },
-    # As above, but x1, x2, and x3 have independent 1x1 gate projectors.
-    'gsab-cross-feature-gate-separate-projection': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'use_spatial_prior': False,
-        'cross_feature_gate': True,
-        'share_cross_feature_projector': False,
-    },
-    # Same-axis prior modulation: 1x3 features use the 1x3 prior and 3x1
-    # features use the 3x1 prior, instead of GSAB's cross-axis pairing.
-    'gsab-same-axis-prior': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'prior_channel_mixing': True,
-        'cross_axis_modulation': False,
-    },
-    # GSAB with bounded, residual spatial modulation.  Each directional
-    # prior is sigmoid-normalized and has a learnable gate initialized at 0.
-    'gsab-gated': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'prior_channel_mixing': True,
-        'gated_spatial_modulation': True,
-    },
-    # x1, x2, and x3 share one directional feature projector per GSAB block;
-    # spatial-prior projectors remain group-specific.
-    'gsab-shared-projection': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'prior_channel_mixing': True,
-        'share_feature_projectors': True,
-    },
-    # Parameter-reduced GSAB with the same bounded residual modulation as
-    # gsab-gated. Feature projectors are shared; prior projectors are not.
-    'gsab-shared-projection-gated': {
-        'encoder4_feature_kernel_sizes': (3, 3, 3),
-        'feature_channel_mixing': True,
-        'prior_channel_mixing': True,
-        'share_feature_projectors': True,
-        'gated_spatial_modulation': True,
-    },
-}
-
-# Backward-compatible aliases for commands created before the experiments were
-# renamed. New runs should use the two attention names above.
-ABLATION_OPTIONS['gsab-cross-directional-local-shared'] = (
-    ABLATION_OPTIONS['gsab-cross-axel-attention']
-)
-ABLATION_OPTIONS['gsab-cross-3x3-local-shared'] = (
-    ABLATION_OPTIONS['gsab-cross-spatial-attention']
-)
+def parse_args():
+    parser = argparse.ArgumentParser(description='Train and evaluate EGE-UNet')
+    parser.add_argument(
+        '--dataset',
+        choices=('isic17', 'isic18'),
+        help='Dataset to train. Defaults to config_setting.datasets.',
+    )
+    parser.add_argument(
+        '--variant',
+        choices=('baseline', 'ega-lite'),
+        help='Override use_ega_lite from the config for this run.',
+    )
+    parser.add_argument(
+        '--ghpa-ablation',
+        choices=tuple(ABLATION_OPTIONS),
+        help='Optional GSAB/GHPA ablation. It can be combined with EGA.',
+    )
+    parser.add_argument(
+        '--work-dir',
+        help='Explicit result directory. Useful for automated comparisons.',
+    )
+    parser.add_argument(
+        '--ega-stage',
+        choices=('e1', 'e2', 'e3', 'e4', 'd3'),
+        help=(
+            'Enable EGA-Lite at exactly one stage. Without this option, the '
+            'ega-lite variant keeps the original E1+E2 placement.'
+        ),
+    )
+    parser.add_argument(
+        '--ega-enhancement',
+        choices=(
+            'none', 'artifact', 'region', 'combined', 'attention', 'ega_v3',
+            'ega_v3_1', 'ega_v3_1_weighted', 'ega_v3_2',
+            'ega_v3_2_projected', 'ega_v3_dilated_fusion', 'ega_v4',
+            'ega_v4_e1',
+            'ega_v4_channelwise', 'ega_v4_channelwise_region',
+            'ega_v4_context_gn',
+            'ega_v4_e3', 'ega_v4_relational', 'ega_v4_region_validated',
+            'ega_v4_context_dilated_edge_gate',
+            'mega_bridge',
+        ),
+        help=(
+            'Enhance the default E1+E2 EGA-Lite placement with artifact-mask '
+            'edge suppression, soft region attention, their combination, or '
+            'the original EGA-style fused spatial attention mask, or a '
+            'EGA v3: E1--E4 edge-region bridge that replaces GAB. '
+            'EGA v3 dilated fusion adds grouped depth-wise fusion with '
+            'dilation rates 1, 2, 5, and 7. '
+            'EGA v3.1 adds the refined encoder feature directly to every '
+            'edge-region bridge output. '
+            'EGA v3.1 weighted learns residual scales for encoder, decoder, '
+            'and fusion. EGA v3.2 learns encoder and decoder scales without '
+            'a fusion branch; EGA v3.2 projected fuses them with Conv1x1. '
+            'EGA v4 retains E1+E2 and GAB, and learns an edge-boundary '
+            'agreement mask from image edges, decoder boundaries, and decoder '
+            'context to gate an encoder residual. EGA v4 E1 applies that '
+            'gate only at E1. EGA v4 channel-wise uses a '
+            'single Conv1x1 to generate one direct encoder gate per channel. '
+            'EGA v4 channel-wise region additionally provides a soft decoder '
+            'foreground-support map to that gate. '
+            'EGA v4 context GN normalizes projected decoder context before '
+            'the original edge-boundary-context fusion. '
+            'EGA v4 E3 extends this to '
+            'E1+E2+E3; EGA v4 relational also '
+            'provides explicit edge-boundary agreement and conflict channels; '
+            'EGA v4 region validated adds a soft lesion-region support check '
+            'to the edge-boundary agreement; EGA v4 context dilated edge gate '
+            'uses decoder context and lightweight multi-scale dilated filtering '
+            'to suppress unreliable input-image edges. '
+            '`mega_bridge` is retained as a legacy alias for EGA v3.'
+        ),
+    )
+    parser.add_argument(
+        '--eval-split',
+        choices=('val', 'test'),
+        default='test',
+        help=(
+            'Split used to evaluate the best checkpoint after training. Use '
+            'val for stage screening and reserve test for the final model.'
+        ),
+    )
+    parser.add_argument(
+        '--loss',
+        choices=('bce-dice', 'bce-tversky', 'bce-focal-tversky'),
+        default='bce-dice',
+        help=(
+            'Segmentation loss for the final and deep-supervision outputs. '
+            'The default preserves the existing BCE + Dice training setup.'
+        ),
+    )
+    parser.add_argument(
+        '--tversky-alpha',
+        type=float,
+        default=0.5,
+        help='False-positive weight in Tversky loss (default: 0.5).',
+    )
+    parser.add_argument(
+        '--tversky-beta',
+        type=float,
+        default=0.5,
+        help='False-negative weight in Tversky loss (default: 0.5).',
+    )
+    parser.add_argument(
+        '--focal-tversky-gamma',
+        type=float,
+        default=1.33,
+        help='Exponent for bce-focal-tversky (default: 1.33).',
+    )
+    return parser.parse_args()
 
 
-def configure_run(config, args):
-    """Apply command-line run settings before configuration is logged."""
+def apply_cli_overrides(config, args):
     config.model_config = dict(config.model_config)
-    config.model_config.update(ABLATION_OPTIONS[args.ghpa_ablation])
-
+    if args.ghpa_ablation is not None:
+        config.model_config.update(ABLATION_OPTIONS[args.ghpa_ablation])
     if args.dataset is not None:
-        config.datasets = args.dataset
-        config.data_path = {
-            'isic17': './data/isic2017/',
-            'isic18': './data/isic2018/',
-        }[args.dataset]
-        # myRandomRotation samples its fixed angle at construction time.  Seed
-        # before rebuilding transforms so sequential ablations share that angle.
-        random.seed(config.seed)
-        config.train_transformer = transforms.Compose([
-            myNormalize(args.dataset, train=True),
-            myToTensor(),
-            myRandomHorizontalFlip(p=0.5),
-            myRandomVerticalFlip(p=0.5),
-            myRandomRotation(p=0.5, degree=[0, 360]),
-            myResize(config.input_size_h, config.input_size_w),
-        ])
-        config.test_transformer = transforms.Compose([
-            myNormalize(args.dataset, train=False),
-            myToTensor(),
-            myResize(config.input_size_h, config.input_size_w),
-        ])
-
+        configure_dataset(config, args.dataset)
+        if args.work_dir is None:
+            config.work_dir = (
+                f'results/{config.network}_{args.dataset}_'
+                f'{datetime.now().strftime("%A_%d_%B_%Y_%Hh_%Mm_%Ss")}/'
+            )
+    if args.variant is not None:
+        config.model_config['use_ega_lite'] = args.variant == 'ega-lite'
+        if args.variant == 'baseline':
+            config.model_config['ega_stage'] = None
+            config.model_config['ega_enhancement'] = 'none'
+    if args.ega_stage is not None:
+        if args.variant == 'baseline':
+            raise ValueError('--ega-stage cannot be combined with --variant baseline')
+        config.model_config['use_ega_lite'] = True
+        config.model_config['ega_stage'] = args.ega_stage
+    if args.ega_enhancement is not None:
+        if args.variant == 'baseline':
+            raise ValueError(
+                '--ega-enhancement cannot be combined with --variant baseline'
+            )
+        if args.ega_stage is not None:
+            raise ValueError('--ega-enhancement cannot be combined with --ega-stage')
+        config.model_config['use_ega_lite'] = True
+        config.model_config['ega_stage'] = None
+        config.model_config['ega_enhancement'] = args.ega_enhancement
     if args.work_dir is not None:
-        config.work_dir = args.work_dir.rstrip('/') + '/'
+        config.work_dir = os.path.join(args.work_dir, '')
+    if args.tversky_alpha < 0 or args.tversky_beta < 0:
+        raise ValueError('Tversky alpha and beta must be non-negative')
+    if args.tversky_alpha + args.tversky_beta == 0:
+        raise ValueError('At least one Tversky weight must be positive')
+    if args.focal_tversky_gamma <= 0:
+        raise ValueError('Focal Tversky gamma must be positive')
+    config.loss_name = args.loss
+    config.tversky_alpha = args.tversky_alpha
+    config.tversky_beta = args.tversky_beta
+    config.focal_tversky_gamma = args.focal_tversky_gamma
+    if args.loss == 'bce-tversky':
+        config.criterion = GT_BceTverskyLoss(
+            alpha=args.tversky_alpha, beta=args.tversky_beta
+        )
+    elif args.loss == 'bce-focal-tversky':
+        config.criterion = GT_BceTverskyLoss(
+            alpha=args.tversky_alpha,
+            beta=args.tversky_beta,
+            gamma=args.focal_tversky_gamma,
+        )
+    config.eval_split = args.eval_split
+    return config
 
 
 
@@ -355,18 +241,21 @@ def main(config):
                                 pin_memory=True,
                                 num_workers=config.num_workers,
                                 drop_last=False)
-    test_dataset = NPY_datasets(
-        config.data_path,
-        config,
-        split=config.test_split,
-        return_id=True,
-    )
-    test_loader = DataLoader(test_dataset,
-                                batch_size=1,
-                                shuffle=False,
-                                pin_memory=True,
-                                num_workers=config.num_workers,
-                                drop_last=False)
+    if config.eval_split == 'test':
+        eval_dataset = NPY_datasets(
+            config.data_path,
+            config,
+            split=config.test_split,
+            return_id=True,
+        )
+        eval_loader = DataLoader(eval_dataset,
+                                    batch_size=1,
+                                    shuffle=False,
+                                    pin_memory=True,
+                                    num_workers=config.num_workers,
+                                    drop_last=False)
+    else:
+        eval_loader = val_loader
 
 
 
@@ -402,7 +291,13 @@ def main(config):
 
     if os.path.exists(resume_model):
         print('#----------Resume Model and Other params----------#')
-        checkpoint = torch.load(resume_model, map_location=torch.device('cpu'))
+        checkpoint = torch.load(
+            resume_model,
+            map_location=torch.device('cpu'),
+            # latest.pth is a locally created training checkpoint containing
+            # optimizer/scheduler state, not a weights-only state dict.
+            weights_only=False,
+        )
         model.load_state_dict(checkpoint['model_state_dict'])
         optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
         scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
@@ -483,7 +378,7 @@ def main(config):
                 'model_state_dict': model.state_dict(),
                 'optimizer_state_dict': optimizer.state_dict(),
                 'scheduler_state_dict': scheduler.state_dict(),
-            }, os.path.join(checkpoint_dir, 'latest.pth'))
+            }, os.path.join(checkpoint_dir, 'latest.pth')) 
 
     if top_candidates:
         selection_dsc_fields = {
@@ -530,15 +425,47 @@ def main(config):
             f"candidate validation metrics saved to: {results_path}"
         )
 
-        selected_weight = torch.load(selected['path'], map_location=torch.device('cpu'))
+        selected_weight = torch.load(
+            selected['path'], map_location=torch.device('cpu'), weights_only=False
+        )
         model.load_state_dict(selected_weight)
+        learned_alphas = {
+            name: module.alpha.detach().cpu().item()
+            for name, module in model.named_modules()
+            if isinstance(module, EGALite) and hasattr(module, 'alpha')
+        }
+        if learned_alphas:
+            alpha_info = ', '.join(
+                f'{name}.alpha={value:.6f}'
+                for name, value in learned_alphas.items()
+            )
+            logger.info(f'learned EGA residual scales: {alpha_info}')
+        branch_norms = []
+        for name, module in model.named_modules():
+            if not isinstance(module, EGALite):
+                continue
+            channels = module.fusion.out_channels
+            for branch_index, branch_name in enumerate(module.branch_names):
+                branch_weight = module.fusion.weight[
+                    :, branch_index * channels : (branch_index + 1) * channels
+                ]
+                branch_norms.append(
+                    f'{name}.{branch_name}={branch_weight.norm().item():.6f}'
+                )
+        if branch_norms:
+            logger.info(
+                'EGA fusion branch weight norms: ' + ', '.join(branch_norms)
+            )
         test_one_epoch(
-            test_loader,
+            eval_loader,
             model,
             criterion,
             logger,
             config,
-            metrics_path=os.path.join(config.work_dir, config.test_metrics_filename),
+            test_data_name=config.eval_split,
+            metrics_path=os.path.join(
+                config.work_dir, f'{config.eval_split}_per_image_metrics.csv'
+            ),
             model_name=f"selected epoch {selected['epoch']}",
         )
         torch.save(
@@ -551,21 +478,5 @@ def main(config):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        '--ghpa-ablation', choices=ABLATION_OPTIONS,
-        default='gsab',
-        help='GHPA ablation variant to train.',
-    )
-    parser.add_argument(
-        '--dataset', choices=('isic17', 'isic18'),
-        help='Override the dataset configured in config_setting.py.',
-    )
-    parser.add_argument(
-        '--work-dir',
-        help='Result directory for this run. A trailing slash is optional.',
-    )
-    args = parser.parse_args()
-    config = setting_config
-    configure_run(config, args)
+    config = apply_cli_overrides(setting_config, parse_args())
     main(config)
