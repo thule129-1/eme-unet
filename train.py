@@ -21,6 +21,18 @@ warnings.filterwarnings("ignore")
 
 
 ABLATION_OPTIONS = {
+    # Image-adaptive mixture of the original coarse X1 spatial residual and
+    # local-fusion residual. A zero-initialized GAP/GMP gate starts at 0.5.
+    'gsab-cross-share-x1-spatial-pool-adaptive-fusion': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_spatial_pool_local_fusion': True,
+        'cross_feature_x1_spatial_pool_adaptive_fusion': True,
+    },
     # X1's existing AvgPool(8x8) branch is paired with an AdaptiveMaxPool(8x8)
     # branch only where X1 is larger than 8x8. Both use the same projector;
     # separate LayerNorms are summed directly, without a learned fusion layer.

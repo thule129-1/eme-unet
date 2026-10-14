@@ -249,6 +249,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_spatial_pool_local_fusion=False,
+                 cross_feature_x1_spatial_pool_adaptive_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
                  cross_feature_x4_spatial_pool=False,
@@ -307,6 +308,12 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross_feature_x1_spatial_pool_local_fusion requires "
                 "cross_feature_x1_spatial_pool=True"
+            )
+        if (cross_feature_x1_spatial_pool_adaptive_fusion
+                and not cross_feature_x1_spatial_pool_local_fusion):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_adaptive_fusion requires "
+                "cross_feature_x1_spatial_pool_local_fusion=True"
             )
         if cross_feature_x123_spatial_pool and not cross_feature_gate:
             raise ValueError(
@@ -371,6 +378,13 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_x1_avg_max_spatial_pool is the raw "
                 "AvgPool8 + MaxPool8 ablation and cannot be combined with "
                 "dual-resolution, local-fusion, sigmoid, or alpha variants"
+            )
+        if (cross_feature_x1_spatial_pool_adaptive_fusion
+                and (cross_feature_x1_dual_resolution_spatial_pool
+                     or cross_feature_x1_avg_max_spatial_pool)):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_adaptive_fusion cannot be "
+                "combined with dual-resolution or Avg-Max pooling variants"
             )
         if (cross_feature_x1_spatial_pool or cross_feature_x123_spatial_pool
                 or cross_feature_x4_spatial_pool) and (
@@ -480,6 +494,9 @@ class SharedPDirectionalGHPA(nn.Module):
         )
         self.cross_feature_x1_spatial_pool_local_fusion = (
             cross_feature_x1_spatial_pool_local_fusion
+        )
+        self.cross_feature_x1_spatial_pool_adaptive_fusion = (
+            cross_feature_x1_spatial_pool_adaptive_fusion
         )
         self.cross_feature_x123_spatial_pool = cross_feature_x123_spatial_pool
         self.cross_feature_x123_spatial_alpha = cross_feature_x123_spatial_alpha
@@ -678,6 +695,12 @@ class SharedPDirectionalGHPA(nn.Module):
                 self.x1_spatial_fusion = nn.Conv2d(
                     2 * c_dim_in, c_dim_in, kernel_size=1, bias=True,
                 )
+            if self.cross_feature_x1_spatial_pool_adaptive_fusion:
+                # A per-image scalar chooses between the original coarse
+                # residual M8 and the local-fusion residual R1.
+                self.x1_spatial_scale_gate = nn.Conv2d(
+                    2 * c_dim_in, 1, kernel_size=1, bias=True,
+                )
             if self.cross_feature_x1_spatial_pool_alpha:
                 # Keep the sigmoid variant functionally identical to
                 # cross-share at initialization.  Alpha learns how much
@@ -860,6 +883,14 @@ class SharedPDirectionalGHPA(nn.Module):
             if projector.bias is not None:
                 nn.init.zeros_(projector.bias)
 
+    def reset_x1_spatial_adaptive_fusion_gate(self):
+        """Start adaptive coarse/local fusion from an equal 0.5 mixture."""
+        if not self.cross_feature_x1_spatial_pool_adaptive_fusion:
+            return
+        nn.init.zeros_(self.x1_spatial_scale_gate.weight)
+        if self.x1_spatial_scale_gate.bias is not None:
+            nn.init.zeros_(self.x1_spatial_scale_gate.bias)
+
     def forward(self, x):
         x1, x2, x3, x4 = torch.chunk(self.norm1(x), 4, dim=1)
         groups = (x1, x2, x3, x4) if self.cross_feature_gate_all_groups else (
@@ -902,11 +933,26 @@ class SharedPDirectionalGHPA(nn.Module):
                 x1_spatial = x1 * residual_map
             elif self.cross_feature_x1_spatial_pool_local_fusion:
                 local_map = self.x1_local_norm(self.x1_local_projection(x1))
+                coarse_map = spatial_map
                 spatial_map = self.x1_spatial_norm(spatial_map)
                 residual_map = self.x1_spatial_fusion(torch.cat(
                     [local_map, spatial_map], dim=1,
                 ))
-                x1_spatial = x1 * residual_map
+                if self.cross_feature_x1_spatial_pool_adaptive_fusion:
+                    magnitude = x1.abs()
+                    scale_descriptor = torch.cat([
+                        F.adaptive_avg_pool2d(magnitude, output_size=1),
+                        F.adaptive_max_pool2d(magnitude, output_size=1),
+                    ], dim=1)
+                    gate = torch.sigmoid(
+                        self.x1_spatial_scale_gate(scale_descriptor)
+                    )
+                    spatial_residual = (
+                        gate * coarse_map + (1.0 - gate) * residual_map
+                    )
+                    x1_spatial = x1 * spatial_residual
+                else:
+                    x1_spatial = x1 * residual_map
             elif self.cross_feature_x1_spatial_pool_sigmoid:
                 spatial_map = torch.sigmoid(spatial_map)
                 x1_spatial = x1 * spatial_map
@@ -1240,6 +1286,7 @@ class EGEUNet(nn.Module):
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_spatial_pool_local_fusion=False,
+                 cross_feature_x1_spatial_pool_adaptive_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
                  cross_feature_x4_spatial_pool=False,
@@ -1320,6 +1367,9 @@ class EGEUNet(nn.Module):
                 ),
                 cross_feature_x1_spatial_pool_local_fusion=(
                     cross_feature_x1_spatial_pool_local_fusion
+                ),
+                cross_feature_x1_spatial_pool_adaptive_fusion=(
+                    cross_feature_x1_spatial_pool_adaptive_fusion
                 ),
                 cross_feature_x123_spatial_pool=cross_feature_x123_spatial_pool,
                 cross_feature_x123_spatial_alpha=(
@@ -1439,6 +1489,7 @@ class EGEUNet(nn.Module):
         for module in self.modules():
             if isinstance(module, SharedPDirectionalGHPA):
                 module.reset_cross_feature_postmix()
+                module.reset_x1_spatial_adaptive_fusion_gate()
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
