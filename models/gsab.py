@@ -5,6 +5,41 @@ import torch.nn.functional as F
 
 from models.egeunet import LayerNorm
 
+
+class DeterministicGridAvgPool2d(nn.Module):
+    """Pool to a fixed grid without CUDA's non-deterministic adaptive backward.
+
+    EGE-UNet trains on 256x256 inputs, so each GHPA spatial branch has a
+    feature-map size of 32, 16, or 8.  Those sizes divide the 8x8 target grid
+    exactly.  A regular non-overlapping average pool is mathematically the
+    same operation as adaptive average pooling in that case, but it has a
+    deterministic CUDA backward implementation.
+
+    The adaptive fallback preserves forward compatibility for atypical sizes;
+    strict deterministic training should use the configured 256x256 input.
+    """
+
+    def __init__(self, output_size=(8, 8)):
+        super().__init__()
+        self.output_size = tuple(output_size)
+
+    def forward(self, x):
+        output_height, output_width = self.output_size
+        input_height, input_width = x.shape[-2:]
+        if (
+            input_height >= output_height
+            and input_width >= output_width
+            and input_height % output_height == 0
+            and input_width % output_width == 0
+        ):
+            kernel_size = (
+                input_height // output_height,
+                input_width // output_width,
+            )
+            return F.avg_pool2d(x, kernel_size=kernel_size, stride=kernel_size)
+        return F.adaptive_avg_pool2d(x, self.output_size)
+
+
 class SharedPDirectionalGHPA(nn.Module):
     """GHPA ablation with one spatial prior shared by directional groups 1--3.
 
@@ -343,7 +378,7 @@ class SharedPDirectionalGHPA(nn.Module):
                 # A compact XY spatial branch for x1 only.  It restores
                 # low-resolution spatial context without reintroducing the
                 # learned spatial-prior tensor used by the paper GHPA.
-                self.x1_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                self.x1_spatial_pool = DeterministicGridAvgPool2d((8, 8))
                 self.x1_spatial_projection = nn.Sequential(
                     nn.Conv2d(
                         c_dim_in, c_dim_in, kernel_size=3, padding=1,
@@ -361,7 +396,7 @@ class SharedPDirectionalGHPA(nn.Module):
                 # x1/x2/x3 each receive their own coarse XY branch.  The
                 # projectors deliberately remain group-specific, like the
                 # directional feature projectors in the cross-share block.
-                self.x123_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                self.x123_spatial_pool = DeterministicGridAvgPool2d((8, 8))
                 self.x123_spatial_projection = nn.ModuleList([
                     nn.Sequential(
                         nn.Conv2d(
@@ -382,7 +417,7 @@ class SharedPDirectionalGHPA(nn.Module):
                     )
             if self.cross_feature_x4_spatial_pool:
                 # Preserve x4's paper branch and add one coarse XY residual.
-                self.x4_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                self.x4_spatial_pool = DeterministicGridAvgPool2d((8, 8))
                 self.x4_spatial_projection = nn.Sequential(
                     nn.Conv2d(
                         c_dim_in, c_dim_in, kernel_size=3, padding=1,
@@ -729,7 +764,7 @@ class X123SpatialPoolOnlyGHPA(nn.Module):
         c_dim_in = dim_in // 4
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
         self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
-        self.spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+        self.spatial_pool = DeterministicGridAvgPool2d((8, 8))
         self.spatial_projection = nn.ModuleList([
             nn.Sequential(
                 nn.Conv2d(
@@ -810,7 +845,7 @@ class X123SpatialPoolFeatureOnlyGHPA(nn.Module):
         self.feature_conv_3x1 = nn.ModuleList([
             directional_projection(3, 'vertical') for _ in range(3)
         ])
-        self.spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+        self.spatial_pool = DeterministicGridAvgPool2d((8, 8))
         self.spatial_projection = nn.ModuleList([
             nn.Sequential(
                 nn.Conv2d(
