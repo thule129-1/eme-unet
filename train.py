@@ -21,6 +21,42 @@ warnings.filterwarnings("ignore")
 
 
 ABLATION_OPTIONS = {
+    # Original GAB receptive-field rates are retained at every decoder stage.
+    # Within a bridge, the 1 -> 2 -> 5 -> 7 branches are connected
+    # sequentially: each later group receives the preceding branch output.
+    'gridding-gab': {
+        'gab_mode': 'gridding_gab',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+    },
+    # Joint experiment: the X1 spatial-pool residual in GSAB and gridding GAB
+    # throughout the decoder. All five GABs use identical (1, 2, 5, 7) rates.
+    'gsab-cross-share-x1-spatial-pool-gridding-gab': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'gab_mode': 'gridding_gab',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+    },
+    # Replace only GAB1/GAB2/GAB3 with a pooled spatial pyramid.  Each bridge uses
+    # one full-resolution branch and AvgPool x2/x4/x8 branches, all followed
+    # by DWConv3x3; pooled outputs are bilinearly restored before fusion.
+    'gab-pooled-pyramid-shallow': {
+        'gab_pooled_pyramid_stages': (1, 2, 3),
+    },
+    # Joint ablation: GSAB's original X1 spatial-pool residual plus the
+    # shallow GAB pooled pyramid. GAB4/GAB5 retain the paper dilation paths.
+    'gsab-cross-share-x1-spatial-pool-gab-pooled-pyramid-shallow': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'gab_pooled_pyramid_stages': (1, 2, 3),
+    },
     # Reference spatial-prior structure: 3/3/3 feature kernels at every GHPA,
     # with DW -> GELU -> 1x1 channel mixing in feature and prior branches.
     'gsab': {

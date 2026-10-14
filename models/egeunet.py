@@ -45,47 +45,115 @@ class LayerNorm(nn.Module):
     
 
 class group_aggregation_bridge(nn.Module):
-    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7]):
+    def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7],
+                 pooled_pyramid=False, gab_mode='independent'):
         super().__init__()
+        if gab_mode not in ('independent', 'gridding_gab'):
+            raise ValueError(
+                "gab_mode must be 'independent' or 'gridding_gab', "
+                f"got {gab_mode!r}"
+            )
+        if len(d_list) != 4:
+            raise ValueError(f"d_list must contain four dilations, got {d_list}")
+        if pooled_pyramid and gab_mode == 'gridding_gab':
+            raise ValueError(
+                'pooled_pyramid and gridding_gab are distinct GAB ablations '
+                'and cannot be enabled together'
+            )
+        self.pooled_pyramid = pooled_pyramid
+        self.gab_mode = gab_mode
+        self.pool_scales = (1, 2, 4, 8)
+        dilations = (1, 1, 1, 1) if pooled_pyramid else d_list
         self.pre_project = nn.Conv2d(dim_xh, dim_xl, 1)
         group_size = dim_xl // 2
         self.g0 = nn.Sequential(
             LayerNorm(normalized_shape=group_size+1, data_format='channels_first'),
             nn.Conv2d(group_size + 1, group_size + 1, kernel_size=3, stride=1, 
-                      padding=(k_size+(k_size-1)*(d_list[0]-1))//2, 
-                      dilation=d_list[0], groups=group_size + 1)
+                      padding=(k_size+(k_size-1)*(dilations[0]-1))//2,
+                      dilation=dilations[0], groups=group_size + 1)
         )
         self.g1 = nn.Sequential(
             LayerNorm(normalized_shape=group_size+1, data_format='channels_first'),
             nn.Conv2d(group_size + 1, group_size + 1, kernel_size=3, stride=1, 
-                      padding=(k_size+(k_size-1)*(d_list[1]-1))//2, 
-                      dilation=d_list[1], groups=group_size + 1)
+                      padding=(k_size+(k_size-1)*(dilations[1]-1))//2,
+                      dilation=dilations[1], groups=group_size + 1)
         )
         self.g2 = nn.Sequential(
             LayerNorm(normalized_shape=group_size+1, data_format='channels_first'),
             nn.Conv2d(group_size + 1, group_size + 1, kernel_size=3, stride=1, 
-                      padding=(k_size+(k_size-1)*(d_list[2]-1))//2, 
-                      dilation=d_list[2], groups=group_size + 1)
+                      padding=(k_size+(k_size-1)*(dilations[2]-1))//2,
+                      dilation=dilations[2], groups=group_size + 1)
         )
         self.g3 = nn.Sequential(
             LayerNorm(normalized_shape=group_size+1, data_format='channels_first'),
             nn.Conv2d(group_size + 1, group_size + 1, kernel_size=3, stride=1, 
-                      padding=(k_size+(k_size-1)*(d_list[3]-1))//2, 
-                      dilation=d_list[3], groups=group_size + 1)
+                      padding=(k_size+(k_size-1)*(dilations[3]-1))//2,
+                      dilation=dilations[3], groups=group_size + 1)
         )
+        if self.gab_mode == 'gridding_gab':
+            # Normalize the sum before each later receptive-field branch.
+            # The first LayerNorm in g0..g3 normalizes its raw group input.
+            self.fuse_norm1 = LayerNorm(
+                normalized_shape=group_size + 1, data_format='channels_first'
+            )
+            self.fuse_norm2 = LayerNorm(
+                normalized_shape=group_size + 1, data_format='channels_first'
+            )
+            self.fuse_norm3 = LayerNorm(
+                normalized_shape=group_size + 1, data_format='channels_first'
+            )
         self.tail_conv = nn.Sequential(
             LayerNorm(normalized_shape=dim_xl * 2 + 4, data_format='channels_first'),
             nn.Conv2d(dim_xl * 2 + 4, dim_xl, 1)
         )
+
+    def _pyramid_branch(self, branch, x, scale):
+        """Process one GAB channel group at a pooled spatial scale."""
+        if scale == 1:
+            return branch(x)
+        spatial_size = x.shape[2:]
+        x = F.avg_pool2d(x, kernel_size=scale, stride=scale)
+        x = branch(x)
+        return F.interpolate(
+            x, size=spatial_size, mode='bilinear', align_corners=True,
+        )
+
     def forward(self, xh, xl, mask):
         xh = self.pre_project(xh)
         xh = F.interpolate(xh, size=[xl.size(2), xl.size(3)], mode ='bilinear', align_corners=True)
         xh = torch.chunk(xh, 4, dim=1)
         xl = torch.chunk(xl, 4, dim=1)
-        x0 = self.g0(torch.cat((xh[0], xl[0], mask), dim=1))
-        x1 = self.g1(torch.cat((xh[1], xl[1], mask), dim=1))
-        x2 = self.g2(torch.cat((xh[2], xl[2], mask), dim=1))
-        x3 = self.g3(torch.cat((xh[3], xl[3], mask), dim=1))
+        group_inputs = tuple(
+            torch.cat((high, low, mask), dim=1)
+            for high, low in zip(xh, xl)
+        )
+        if self.pooled_pyramid:
+            x0, x1, x2, x3 = (
+                self._pyramid_branch(branch, group_input, scale)
+                for branch, group_input, scale in zip(
+                    (self.g0, self.g1, self.g2, self.g3),
+                    group_inputs,
+                    self.pool_scales,
+                )
+            )
+        elif self.gab_mode == 'gridding_gab':
+            # Each raw group has its own LN.  The result of the smaller
+            # dilation branch is then injected into the next group, followed
+            # by a second LN before that group's depth-wise convolution.
+            z0 = self.g0[0](group_inputs[0])
+            z1 = self.g1[0](group_inputs[1])
+            z2 = self.g2[0](group_inputs[2])
+            z3 = self.g3[0](group_inputs[3])
+            x0 = self.g0[1](z0)
+            x1 = self.g1[1](self.fuse_norm1(z1 + x0))
+            x2 = self.g2[1](self.fuse_norm2(z2 + x1))
+            x3 = self.g3[1](self.fuse_norm3(z3 + x2))
+        else:
+            x0, x1, x2, x3 = (
+                branch(group_input)
+                for branch, group_input in zip(
+                    (self.g0, self.g1, self.g2, self.g3), group_inputs)
+            )
         x = torch.cat((x0,x1,x2,x3), dim=1)
         x = self.tail_conv(x)
         return x
@@ -1054,6 +1122,9 @@ class EGEUNet(nn.Module):
     
     def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64],
                  bridge=True, gt_ds=True, encoder4_feature_kernel_sizes=(3, 3, 3),
+                 gab_pooled_pyramid_stages=(),
+                 gab_mode='independent',
+                 gab_dilation_lists=((1, 2, 5, 7),) * 5,
                  feature_channel_mixing=False, prior_channel_mixing=False,
                  gated_spatial_modulation=False,
                  share_feature_projectors=False,
@@ -1082,6 +1153,32 @@ class EGEUNet(nn.Module):
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        if gab_mode not in ('independent', 'gridding_gab'):
+            raise ValueError(
+                "gab_mode must be 'independent' or 'gridding_gab', "
+                f"got {gab_mode!r}"
+            )
+        if len(gab_dilation_lists) != 5 or any(
+                len(dilation_list) != 4 for dilation_list in gab_dilation_lists):
+            raise ValueError(
+                'gab_dilation_lists must contain five four-element dilation lists'
+            )
+        self.gab_mode = gab_mode
+        self.gab_dilation_lists = tuple(
+            tuple(dilation_list) for dilation_list in gab_dilation_lists
+        )
+        invalid_gab_stages = set(gab_pooled_pyramid_stages).difference({1, 2, 3, 4, 5})
+        if invalid_gab_stages:
+            raise ValueError(
+                "gab_pooled_pyramid_stages contains invalid stages: "
+                f"{sorted(invalid_gab_stages)}"
+            )
+        self.gab_pooled_pyramid_stages = frozenset(gab_pooled_pyramid_stages)
+        if self.gab_mode == 'gridding_gab' and self.gab_pooled_pyramid_stages:
+            raise ValueError(
+                'gab_mode=gridding_gab cannot be combined with '
+                'gab_pooled_pyramid_stages'
+            )
         if (cross_feature_x123_spatial_only
                 and cross_feature_x123_spatial_feature_only):
             raise ValueError(
@@ -1151,11 +1248,36 @@ class EGEUNet(nn.Module):
         )
 
         if bridge: 
-            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
-            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
-            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
-            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3])
-            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4])
+            self.GAB1 = group_aggregation_bridge(
+                c_list[1], c_list[0],
+                d_list=self.gab_dilation_lists[0],
+                pooled_pyramid=1 in self.gab_pooled_pyramid_stages,
+                gab_mode=self.gab_mode,
+            )
+            self.GAB2 = group_aggregation_bridge(
+                c_list[2], c_list[1],
+                d_list=self.gab_dilation_lists[1],
+                pooled_pyramid=2 in self.gab_pooled_pyramid_stages,
+                gab_mode=self.gab_mode,
+            )
+            self.GAB3 = group_aggregation_bridge(
+                c_list[3], c_list[2],
+                d_list=self.gab_dilation_lists[2],
+                pooled_pyramid=3 in self.gab_pooled_pyramid_stages,
+                gab_mode=self.gab_mode,
+            )
+            self.GAB4 = group_aggregation_bridge(
+                c_list[4], c_list[3],
+                d_list=self.gab_dilation_lists[3],
+                pooled_pyramid=4 in self.gab_pooled_pyramid_stages,
+                gab_mode=self.gab_mode,
+            )
+            self.GAB5 = group_aggregation_bridge(
+                c_list[5], c_list[4],
+                d_list=self.gab_dilation_lists[4],
+                pooled_pyramid=5 in self.gab_pooled_pyramid_stages,
+                gab_mode=self.gab_mode,
+            )
             print('group_aggregation_bridge was used')
         if gt_ds:
             self.gt_conv1 = nn.Sequential(nn.Conv2d(c_list[4], 1, 1))
