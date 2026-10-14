@@ -21,6 +21,30 @@ warnings.filterwarnings("ignore")
 
 
 ABLATION_OPTIONS = {
+    # X1's existing AvgPool(8x8) branch is paired with an AdaptiveMaxPool(8x8)
+    # branch only where X1 is larger than 8x8. Both use the same projector;
+    # separate LayerNorms are summed directly, without a learned fusion layer.
+    'gsab-cross-share-x1-avg-max-spatial-pool': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_avg_max_spatial_pool': True,
+    },
+    # X1 keeps the original 8x8 spatial branch in every GSAB. At the 32x32
+    # and 16x16 blocks only, a second 16x16 AvgPool branch is normalized,
+    # concatenated with the 8x8 branch, and fused by 1x1 convolution.
+    'gsab-cross-share-x1-dual-resolution-spatial-pool': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_dual_resolution_spatial_pool': True,
+    },
     # Original GAB receptive-field rates are retained at every decoder stage.
     # Within a bridge, the 1 -> 2 -> 5 -> 7 branches are connected
     # sequentially: each later group receives the preceding branch output.

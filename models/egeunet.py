@@ -246,6 +246,8 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_x1_spatial_pool=False,
+                 cross_feature_x1_dual_resolution_spatial_pool=False,
+                 cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_spatial_pool_local_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
@@ -287,6 +289,18 @@ class SharedPDirectionalGHPA(nn.Module):
         if cross_feature_x1_spatial_pool and not cross_feature_gate:
             raise ValueError(
                 "cross_feature_x1_spatial_pool requires cross_feature_gate=True"
+            )
+        if (cross_feature_x1_dual_resolution_spatial_pool
+                and not cross_feature_x1_spatial_pool):
+            raise ValueError(
+                "cross_feature_x1_dual_resolution_spatial_pool requires "
+                "cross_feature_x1_spatial_pool=True"
+            )
+        if (cross_feature_x1_avg_max_spatial_pool
+                and not cross_feature_x1_spatial_pool):
+            raise ValueError(
+                "cross_feature_x1_avg_max_spatial_pool requires "
+                "cross_feature_x1_spatial_pool=True"
             )
         if (cross_feature_x1_spatial_pool_local_fusion
                 and not cross_feature_x1_spatial_pool):
@@ -338,6 +352,25 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross_feature_x1_spatial_pool_local_fusion is the raw "
                 "R1 * X1 ablation and cannot use the sigmoid/alpha variants"
+            )
+        if (cross_feature_x1_dual_resolution_spatial_pool
+                and (cross_feature_x1_spatial_pool_local_fusion
+                     or cross_feature_x1_spatial_pool_sigmoid
+                     or cross_feature_x1_spatial_pool_alpha)):
+            raise ValueError(
+                "cross_feature_x1_dual_resolution_spatial_pool is the raw "
+                "M16/M8 fusion ablation and cannot use local-fusion, "
+                "sigmoid, or alpha variants"
+            )
+        if (cross_feature_x1_avg_max_spatial_pool
+                and (cross_feature_x1_dual_resolution_spatial_pool
+                     or cross_feature_x1_spatial_pool_local_fusion
+                     or cross_feature_x1_spatial_pool_sigmoid
+                     or cross_feature_x1_spatial_pool_alpha)):
+            raise ValueError(
+                "cross_feature_x1_avg_max_spatial_pool is the raw "
+                "AvgPool8 + MaxPool8 ablation and cannot be combined with "
+                "dual-resolution, local-fusion, sigmoid, or alpha variants"
             )
         if (cross_feature_x1_spatial_pool or cross_feature_x123_spatial_pool
                 or cross_feature_x4_spatial_pool) and (
@@ -439,6 +472,12 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_local_postmix = cross_feature_local_postmix
         self.cross_feature_qkv_attention = cross_feature_qkv_attention
         self.cross_feature_x1_spatial_pool = cross_feature_x1_spatial_pool
+        self.cross_feature_x1_dual_resolution_spatial_pool = (
+            cross_feature_x1_dual_resolution_spatial_pool
+        )
+        self.cross_feature_x1_avg_max_spatial_pool = (
+            cross_feature_x1_avg_max_spatial_pool
+        )
         self.cross_feature_x1_spatial_pool_local_fusion = (
             cross_feature_x1_spatial_pool_local_fusion
         )
@@ -584,6 +623,38 @@ class SharedPDirectionalGHPA(nn.Module):
                     ),
                     nn.GELU(),
                     nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                )
+            if self.cross_feature_x1_dual_resolution_spatial_pool:
+                # Only enabled in blocks whose X1 map is at least 16x16.
+                # The existing 8x8 branch remains the coarse-context path.
+                self.x1_spatial_pool_16 = nn.AdaptiveAvgPool2d((16, 16))
+                self.x1_spatial_projection_16 = nn.Sequential(
+                    nn.Conv2d(
+                        c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                        groups=c_dim_in, bias=True,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                )
+                self.x1_spatial_norm_16 = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.x1_spatial_norm_8 = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.x1_spatial_dual_fusion = nn.Conv2d(
+                    2 * c_dim_in, c_dim_in, kernel_size=1, bias=True,
+                )
+            if self.cross_feature_x1_avg_max_spatial_pool:
+                # Reuse the original 8x8 projector for both pool statistics.
+                # This isolates the effect of preserving sparse salient
+                # activations with MaxPool, without adding a learned mixer.
+                self.x1_spatial_max_pool = nn.AdaptiveMaxPool2d((8, 8))
+                self.x1_spatial_avg_norm = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.x1_spatial_max_norm = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
                 )
             if self.cross_feature_x1_spatial_pool_local_fusion:
                 # Local(X1) retains full-resolution XY detail.  Concatenating
@@ -802,7 +873,34 @@ class SharedPDirectionalGHPA(nn.Module):
                 spatial_map, size=x1.shape[2:], mode='bilinear',
                 align_corners=True,
             )
-            if self.cross_feature_x1_spatial_pool_local_fusion:
+            if self.cross_feature_x1_dual_resolution_spatial_pool:
+                fine_map = self.x1_spatial_projection_16(
+                    self.x1_spatial_pool_16(x1)
+                )
+                fine_map = F.interpolate(
+                    fine_map, size=x1.shape[2:], mode='bilinear',
+                    align_corners=True,
+                )
+                residual_map = self.x1_spatial_dual_fusion(torch.cat(
+                    [self.x1_spatial_norm_16(fine_map),
+                     self.x1_spatial_norm_8(spatial_map)],
+                    dim=1,
+                ))
+                x1_spatial = x1 * residual_map
+            elif self.cross_feature_x1_avg_max_spatial_pool:
+                max_map = self.x1_spatial_projection(
+                    self.x1_spatial_max_pool(x1)
+                )
+                max_map = F.interpolate(
+                    max_map, size=x1.shape[2:], mode='bilinear',
+                    align_corners=True,
+                )
+                residual_map = (
+                    self.x1_spatial_avg_norm(spatial_map)
+                    + self.x1_spatial_max_norm(max_map)
+                )
+                x1_spatial = x1 * residual_map
+            elif self.cross_feature_x1_spatial_pool_local_fusion:
                 local_map = self.x1_local_norm(self.x1_local_projection(x1))
                 spatial_map = self.x1_spatial_norm(spatial_map)
                 residual_map = self.x1_spatial_fusion(torch.cat(
@@ -1139,6 +1237,8 @@ class EGEUNet(nn.Module):
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_x1_spatial_pool=False,
+                 cross_feature_x1_dual_resolution_spatial_pool=False,
+                 cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_spatial_pool_local_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
@@ -1185,7 +1285,9 @@ class EGEUNet(nn.Module):
                 "select either cross_feature_x123_spatial_only or "
                 "cross_feature_x123_spatial_feature_only, not both"
             )
-        def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3)):
+        def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3),
+                 use_x1_dual_resolution_pool=False,
+                 use_x1_avg_max_pool=False):
             if cross_feature_x123_spatial_only:
                 return X123SpatialPoolOnlyGHPA(dim_in, dim_out)
             if cross_feature_x123_spatial_feature_only:
@@ -1208,6 +1310,14 @@ class EGEUNet(nn.Module):
                 cross_feature_local_postmix=cross_feature_local_postmix,
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
                 cross_feature_x1_spatial_pool=cross_feature_x1_spatial_pool,
+                cross_feature_x1_dual_resolution_spatial_pool=(
+                    cross_feature_x1_dual_resolution_spatial_pool
+                    and use_x1_dual_resolution_pool
+                ),
+                cross_feature_x1_avg_max_spatial_pool=(
+                    cross_feature_x1_avg_max_spatial_pool
+                    and use_x1_avg_max_pool
+                ),
                 cross_feature_x1_spatial_pool_local_fusion=(
                     cross_feature_x1_spatial_pool_local_fusion
                 ),
@@ -1238,10 +1348,17 @@ class EGEUNet(nn.Module):
         self.encoder4 = nn.Sequential(
             # The first GHPA receives a 32x32 feature map for 256x256 input.
             # GSAB uses 3/3/3 directional feature kernels at this scale.
-            ghpa(c_list[2], c_list[3], encoder4_feature_kernel_sizes),
+            ghpa(
+                c_list[2], c_list[3], encoder4_feature_kernel_sizes,
+                use_x1_dual_resolution_pool=True,
+                use_x1_avg_max_pool=True,
+            ),
         )
         self.encoder5 = nn.Sequential(
-            ghpa(c_list[3], c_list[4]),
+            ghpa(
+                c_list[3], c_list[4], use_x1_dual_resolution_pool=True,
+                use_x1_avg_max_pool=True,
+            ),
         )
         self.encoder6 = nn.Sequential(
             ghpa(c_list[4], c_list[5]),
@@ -1294,7 +1411,10 @@ class EGEUNet(nn.Module):
             ghpa(c_list[4], c_list[3]),
         )
         self.decoder3 = nn.Sequential(
-            ghpa(c_list[3], c_list[2]),
+            ghpa(
+                c_list[3], c_list[2], use_x1_dual_resolution_pool=True,
+                use_x1_avg_max_pool=True,
+            ),
         )
         self.decoder4 = nn.Sequential(
             nn.Conv2d(c_list[2], c_list[1], 3, stride=1, padding=1),
