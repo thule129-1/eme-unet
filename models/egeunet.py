@@ -446,6 +446,9 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_x1_spatial_pool=False,
+                 cross_feature_x1_spatial_max_pool=False,
+                 cross_feature_x1_half_resolution_pool_fusion=False,
+                 cross_feature_x1_half_resolution_pool_projected_fusion=False,
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_spatial_pool_local_fusion=False,
@@ -546,6 +549,50 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross_feature_x1_spatial_pool requires cross_feature_gate=True"
             )
+        if (cross_feature_x1_half_resolution_pool_fusion
+                and not cross_feature_gate):
+            raise ValueError(
+                "cross_feature_x1_half_resolution_pool_fusion requires "
+                "cross_feature_gate=True"
+            )
+        if (cross_feature_x1_half_resolution_pool_projected_fusion
+                and not cross_feature_gate):
+            raise ValueError(
+                "cross_feature_x1_half_resolution_pool_projected_fusion "
+                "requires cross_feature_gate=True"
+            )
+        if (cross_feature_x1_half_resolution_pool_fusion and any((
+                cross_feature_x1_spatial_pool,
+                cross_feature_x1_half_resolution_pool_projected_fusion,
+                cross_feature_x123_spatial_pool,
+                cross_feature_x4_spatial_pool,
+        ))):
+            raise ValueError(
+                "cross_feature_x1_half_resolution_pool_fusion is a separate "
+                "X1 spatial branch and cannot use another spatial-pool branch"
+            )
+        if (cross_feature_x1_half_resolution_pool_projected_fusion and any((
+                cross_feature_x1_spatial_pool,
+                cross_feature_x123_spatial_pool,
+                cross_feature_x4_spatial_pool,
+        ))):
+            raise ValueError(
+                "cross_feature_x1_half_resolution_pool_projected_fusion is "
+                "a separate X1 spatial branch and cannot use another "
+                "spatial-pool branch"
+            )
+        if (cross_feature_x1_spatial_max_pool
+                and not cross_feature_x1_spatial_pool):
+            raise ValueError(
+                "cross_feature_x1_spatial_max_pool requires "
+                "cross_feature_x1_spatial_pool=True"
+            )
+        if (cross_feature_x1_spatial_max_pool
+                and cross_feature_x1_avg_max_spatial_pool):
+            raise ValueError(
+                "cross_feature_x1_spatial_max_pool cannot be combined with "
+                "the AvgPool8 + MaxPool8 ablation"
+            )
         if (cross_feature_x1_dual_resolution_spatial_pool
                 and not cross_feature_x1_spatial_pool):
             raise ValueError(
@@ -602,11 +649,13 @@ class SharedPDirectionalGHPA(nn.Module):
             )
         if sum((
                 cross_feature_x1_spatial_pool,
+                cross_feature_x1_half_resolution_pool_fusion,
+                cross_feature_x1_half_resolution_pool_projected_fusion,
                 cross_feature_x123_spatial_pool,
                 cross_feature_x4_spatial_pool,
         )) > 1:
             raise ValueError(
-                "select at most one of x1, x123, or x4 spatial pooling"
+                "select at most one X1, x123, or x4 spatial-pooling branch"
             )
         if (cross_feature_x1_spatial_pool_sigmoid
                 and not cross_feature_x1_spatial_pool):
@@ -653,7 +702,10 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_x1_spatial_pool_adaptive_fusion cannot be "
                 "combined with dual-resolution or Avg-Max pooling variants"
             )
-        if (cross_feature_x1_spatial_pool or cross_feature_x123_spatial_pool
+        if (cross_feature_x1_spatial_pool
+                or cross_feature_x1_half_resolution_pool_fusion
+                or cross_feature_x1_half_resolution_pool_projected_fusion
+                or cross_feature_x123_spatial_pool
                 or cross_feature_x4_spatial_pool) and (
                 cross_feature_postmix or cross_feature_local_postmix
                 or cross_feature_residual_scaling or cross_feature_residual_fusion):
@@ -756,6 +808,15 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_local_postmix = cross_feature_local_postmix
         self.cross_feature_qkv_attention = cross_feature_qkv_attention
         self.cross_feature_x1_spatial_pool = cross_feature_x1_spatial_pool
+        self.cross_feature_x1_spatial_max_pool = (
+            cross_feature_x1_spatial_max_pool
+        )
+        self.cross_feature_x1_half_resolution_pool_fusion = (
+            cross_feature_x1_half_resolution_pool_fusion
+        )
+        self.cross_feature_x1_half_resolution_pool_projected_fusion = (
+            cross_feature_x1_half_resolution_pool_projected_fusion
+        )
         self.cross_feature_x1_dual_resolution_spatial_pool = (
             cross_feature_x1_dual_resolution_spatial_pool
         )
@@ -914,6 +975,9 @@ class SharedPDirectionalGHPA(nn.Module):
                 # low-resolution spatial context without reintroducing the
                 # learned spatial-prior tensor used by the paper GHPA.
                 self.x1_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                if (self.cross_feature_x1_spatial_max_pool
+                        or self.cross_feature_x1_avg_max_spatial_pool):
+                    self.x1_spatial_max_pool = nn.AdaptiveMaxPool2d((8, 8))
                 self.x1_spatial_projection = nn.Sequential(
                     nn.Conv2d(
                         c_dim_in, c_dim_in, kernel_size=3, padding=1,
@@ -921,6 +985,61 @@ class SharedPDirectionalGHPA(nn.Module):
                     ),
                     nn.GELU(),
                     nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                )
+            if self.cross_feature_x1_half_resolution_pool_fusion:
+                # Fuse detail at X1's native resolution with a context map
+                # produced at half resolution. Both paths are depth-wise to
+                # isolate the impact of the two-resolution spatial fusion.
+                self.x1_half_resolution_local_dwconv = nn.Conv2d(
+                    c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                    groups=c_dim_in, bias=True,
+                )
+                self.x1_half_resolution_pool = nn.AvgPool2d(
+                    kernel_size=2, stride=2
+                )
+                self.x1_half_resolution_pooled_dwconv = nn.Conv2d(
+                    c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                    groups=c_dim_in, bias=True,
+                )
+                self.x1_half_resolution_local_norm = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.x1_half_resolution_pooled_norm = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.x1_half_resolution_fusion = nn.Conv2d(
+                    2 * c_dim_in, c_dim_in, kernel_size=1, bias=True,
+                )
+            if self.cross_feature_x1_half_resolution_pool_projected_fusion:
+                # This matched two-resolution branch adds a pointwise channel
+                # projection after each depth-wise spatial transform.
+                self.x1_half_projected_local_projection = nn.Sequential(
+                    nn.Conv2d(
+                        c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                        groups=c_dim_in, bias=True,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                )
+                self.x1_half_projected_pool = nn.AvgPool2d(
+                    kernel_size=2, stride=2
+                )
+                self.x1_half_projected_pooled_projection = nn.Sequential(
+                    nn.Conv2d(
+                        c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                        groups=c_dim_in, bias=True,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                )
+                self.x1_half_projected_local_norm = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.x1_half_projected_pooled_norm = LayerNorm(
+                    c_dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.x1_half_projected_fusion = nn.Conv2d(
+                    2 * c_dim_in, c_dim_in, kernel_size=1, bias=True,
                 )
             if self.cross_feature_x1_dual_resolution_spatial_pool:
                 # Only enabled in blocks whose X1 map is at least 16x16.
@@ -947,7 +1066,6 @@ class SharedPDirectionalGHPA(nn.Module):
                 # Reuse the original 8x8 projector for both pool statistics.
                 # This isolates the effect of preserving sparse salient
                 # activations with MaxPool, without adding a learned mixer.
-                self.x1_spatial_max_pool = nn.AdaptiveMaxPool2d((8, 8))
                 self.x1_spatial_avg_norm = LayerNorm(
                     c_dim_in, eps=1e-6, data_format='channels_first'
                 )
@@ -1245,8 +1363,47 @@ class SharedPDirectionalGHPA(nn.Module):
         outputs = []
         x1_spatial = None
         x1_axial_coarse_map = None
-        if self.cross_feature_x1_spatial_pool:
-            spatial_map = self.x1_spatial_projection(self.x1_spatial_pool(x1))
+        if self.cross_feature_x1_half_resolution_pool_projected_fusion:
+            local_map = self.x1_half_projected_local_projection(x1)
+            local_map = self.x1_half_projected_local_norm(x1 * local_map)
+            pooled_map = self.x1_half_projected_pooled_projection(
+                self.x1_half_projected_pool(x1)
+            )
+            pooled_map = F.interpolate(
+                pooled_map, size=x1.shape[2:], mode='bilinear',
+                align_corners=True,
+            )
+            pooled_map = self.x1_half_projected_pooled_norm(x1 * pooled_map)
+            x1_spatial = self.x1_half_projected_fusion(torch.cat(
+                [local_map, pooled_map], dim=1,
+            ))
+        elif self.cross_feature_x1_half_resolution_pool_fusion:
+            local_map = self.x1_half_resolution_local_dwconv(x1)
+            local_map = self.x1_half_resolution_local_norm(
+                x1 * local_map
+            )
+            pooled_map = self.x1_half_resolution_pooled_dwconv(
+                self.x1_half_resolution_pool(x1)
+            )
+            pooled_map = F.interpolate(
+                pooled_map, size=x1.shape[2:], mode='bilinear',
+                align_corners=True,
+            )
+            pooled_map = self.x1_half_resolution_pooled_norm(
+                x1 * pooled_map
+            )
+            x1_spatial = self.x1_half_resolution_fusion(torch.cat(
+                [local_map, pooled_map], dim=1,
+            ))
+        elif self.cross_feature_x1_spatial_pool:
+            # Existing X1 ablations retain average pooling. The basic
+            # max-pool variant selects the separately declared max branch.
+            spatial_pool = (
+                self.x1_spatial_max_pool
+                if self.cross_feature_x1_spatial_max_pool
+                else self.x1_spatial_pool
+            )
+            spatial_map = self.x1_spatial_projection(spatial_pool(x1))
             spatial_map = F.interpolate(
                 spatial_map, size=x1.shape[2:], mode='bilinear',
                 align_corners=True,
@@ -1705,6 +1862,9 @@ class EGEUNet(nn.Module):
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
                  cross_feature_x1_spatial_pool=False,
+                 cross_feature_x1_spatial_max_pool=False,
+                 cross_feature_x1_half_resolution_pool_fusion=False,
+                 cross_feature_x1_half_resolution_pool_projected_fusion=False,
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_spatial_pool_local_fusion=False,
@@ -1830,6 +1990,15 @@ class EGEUNet(nn.Module):
                 cross_feature_local_postmix=cross_feature_local_postmix,
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
                 cross_feature_x1_spatial_pool=cross_feature_x1_spatial_pool,
+                cross_feature_x1_spatial_max_pool=(
+                    cross_feature_x1_spatial_max_pool
+                ),
+                cross_feature_x1_half_resolution_pool_fusion=(
+                    cross_feature_x1_half_resolution_pool_fusion
+                ),
+                cross_feature_x1_half_resolution_pool_projected_fusion=(
+                    cross_feature_x1_half_resolution_pool_projected_fusion
+                ),
                 cross_feature_x1_dual_resolution_spatial_pool=(
                     cross_feature_x1_dual_resolution_spatial_pool
                     and use_x1_dual_resolution_pool
