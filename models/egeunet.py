@@ -228,11 +228,12 @@ class InputAdaptiveMultiAxisGHPA(nn.Module):
     ``P_zx``, or ``P_zy`` tensors and no directional/cross-share feature
     paths by default. ``x1`` receives a pooled 2-D gate, while ``x2`` and
     ``x3`` receive channel-aware gates that vary respectively along height and
-    width. An optional x1-only cross-share path restores directional detail.
+    width. Optional cross-share paths can restore directional detail for x1
+    and descriptor-level C-by-H/C-by-W context for x2/x3.
     """
 
     def __init__(self, dim_in, dim_out, pool_size=8, residual_gates=False,
-                 x1_cross_share=False):
+                 x1_cross_share=False, x23_descriptor_cross_share=False):
         super().__init__()
         if dim_in % 4 != 0:
             raise ValueError("dim_in must be divisible by 4")
@@ -240,6 +241,7 @@ class InputAdaptiveMultiAxisGHPA(nn.Module):
         c_dim_in = dim_in // 4
         self.residual_gates = residual_gates
         self.x1_cross_share = x1_cross_share
+        self.x23_descriptor_cross_share = x23_descriptor_cross_share
         self.xy_pool = nn.AdaptiveAvgPool2d((pool_size, pool_size))
         self.xy_projection = nn.Sequential(
             nn.Conv2d(
@@ -295,6 +297,28 @@ class InputAdaptiveMultiAxisGHPA(nn.Module):
             self.x1_cross_projection = nn.Conv2d(
                 c_dim_in, c_dim_in, kernel_size=1, bias=True,
             )
+        if self.x23_descriptor_cross_share:
+            # D2 and D3 are one-channel C-by-axis maps.  They deliberately
+            # use independent projectors: x2 models C-by-H context, whereas
+            # x3 models C-by-W context.
+            self.x2_descriptor_feature_1x3 = nn.Conv2d(
+                1, 1, kernel_size=(1, 3), padding=(0, 1), bias=True,
+            )
+            self.x2_descriptor_feature_3x1 = nn.Conv2d(
+                1, 1, kernel_size=(3, 1), padding=(1, 0), bias=True,
+            )
+            self.x2_descriptor_cross_projection = nn.Conv2d(
+                1, 1, kernel_size=1, bias=True,
+            )
+            self.x3_descriptor_feature_1x3 = nn.Conv2d(
+                1, 1, kernel_size=(1, 3), padding=(0, 1), bias=True,
+            )
+            self.x3_descriptor_feature_3x1 = nn.Conv2d(
+                1, 1, kernel_size=(3, 1), padding=(1, 0), bias=True,
+            )
+            self.x3_descriptor_cross_projection = nn.Conv2d(
+                1, 1, kernel_size=1, bias=True,
+            )
 
         self.dw = nn.Sequential(
             nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1),
@@ -348,6 +372,22 @@ class InputAdaptiveMultiAxisGHPA(nn.Module):
             y2 = x2 * (1.0 + self.axis_residual_scales[1] * torch.tanh(zx_gate))
         else:
             y2 = x2 * zx_gate
+        if self.x23_descriptor_cross_share:
+            zx_map = zx_descriptor.unsqueeze(1)
+            zx_feature_1x3 = F.gelu(self.x2_descriptor_feature_1x3(zx_map))
+            zx_feature_3x1 = F.gelu(self.x2_descriptor_feature_3x1(zx_map))
+            zx_gate_from_1x3 = torch.sigmoid(
+                self.x2_descriptor_cross_projection(zx_feature_1x3)
+            )
+            zx_gate_from_3x1 = torch.sigmoid(
+                self.x2_descriptor_cross_projection(zx_feature_3x1)
+            )
+            zx_cross = (
+                zx_feature_1x3 + zx_feature_3x1
+                + zx_feature_1x3 * zx_gate_from_3x1
+                + zx_feature_3x1 * zx_gate_from_1x3
+            )
+            y2 = y2 + zx_cross.squeeze(1).unsqueeze(-1)
 
         # x3's gate is constant along H but varies by channel and column.
         zy_descriptor = x3.mean(dim=2)
@@ -359,6 +399,22 @@ class InputAdaptiveMultiAxisGHPA(nn.Module):
             y3 = x3 * (1.0 + self.axis_residual_scales[2] * torch.tanh(zy_gate))
         else:
             y3 = x3 * zy_gate
+        if self.x23_descriptor_cross_share:
+            zy_map = zy_descriptor.unsqueeze(1)
+            zy_feature_1x3 = F.gelu(self.x3_descriptor_feature_1x3(zy_map))
+            zy_feature_3x1 = F.gelu(self.x3_descriptor_feature_3x1(zy_map))
+            zy_gate_from_1x3 = torch.sigmoid(
+                self.x3_descriptor_cross_projection(zy_feature_1x3)
+            )
+            zy_gate_from_3x1 = torch.sigmoid(
+                self.x3_descriptor_cross_projection(zy_feature_3x1)
+            )
+            zy_cross = (
+                zy_feature_1x3 + zy_feature_3x1
+                + zy_feature_1x3 * zy_gate_from_3x1
+                + zy_feature_3x1 * zy_gate_from_1x3
+            )
+            y3 = y3 + zy_cross.squeeze(1).unsqueeze(2)
 
         y4 = self.dw(x4)
         return self.ldw(self.norm2(torch.cat([y1, y2, y3, y4], dim=1)))
@@ -1537,6 +1593,7 @@ class EGEUNet(nn.Module):
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
                  input_adaptive_multi_axis_x1_cross_share=False,
+                 input_adaptive_multi_axis_x23_descriptor_cross_share=False,
                  cross_feature_gate_sigmoid=True,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
@@ -1595,6 +1652,18 @@ class EGEUNet(nn.Module):
                 "input_adaptive_multi_axis_x1_cross_share requires "
                 "input_adaptive_multi_axis_ghpa=True"
             )
+        if (input_adaptive_multi_axis_x23_descriptor_cross_share
+                and not input_adaptive_multi_axis_ghpa):
+            raise ValueError(
+                "input_adaptive_multi_axis_x23_descriptor_cross_share "
+                "requires input_adaptive_multi_axis_ghpa=True"
+            )
+        if (input_adaptive_multi_axis_x23_descriptor_cross_share
+                and not input_adaptive_multi_axis_x1_cross_share):
+            raise ValueError(
+                "input_adaptive_multi_axis_x23_descriptor_cross_share "
+                "requires input_adaptive_multi_axis_x1_cross_share=True"
+            )
         def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3),
                  use_x1_dual_resolution_pool=False,
                  use_x1_avg_max_pool=False):
@@ -1603,6 +1672,9 @@ class EGEUNet(nn.Module):
                     dim_in, dim_out,
                     residual_gates=input_adaptive_multi_axis_residual_gates,
                     x1_cross_share=input_adaptive_multi_axis_x1_cross_share,
+                    x23_descriptor_cross_share=(
+                        input_adaptive_multi_axis_x23_descriptor_cross_share
+                    ),
                 )
             if cross_feature_x123_spatial_only:
                 return X123SpatialPoolOnlyGHPA(dim_in, dim_out)

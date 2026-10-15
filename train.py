@@ -38,6 +38,14 @@ ABLATION_OPTIONS = {
         'input_adaptive_multi_axis_ghpa': True,
         'input_adaptive_multi_axis_x1_cross_share': True,
     },
+    # Input-adaptive priors plus independent cross-share paths for all three
+    # active groups. x2/x3 operate respectively on C-by-H and C-by-W
+    # descriptors, each with its own 1x3, 3x1, and Q projectors.
+    'input-adaptive-multi-axis-ghpa-x123-cross-share': {
+        'input_adaptive_multi_axis_ghpa': True,
+        'input_adaptive_multi_axis_x1_cross_share': True,
+        'input_adaptive_multi_axis_x23_descriptor_cross_share': True,
+    },
     # Image-adaptive mixture of the original coarse X1 spatial residual and
     # local-fusion residual. A zero-initialized GAP/GMP gate starts at 0.5.
     'gsab-cross-share-x1-spatial-pool-adaptive-fusion': {
