@@ -168,6 +168,18 @@ ABLATION_OPTIONS = {
         'cross_feature_x1_spatial_pool': True,
         'cross_feature_gate_all_groups': True,
     },
+    # Keep x1's cross-share + 8x8 spatial residual. Replace the directional
+    # x2/x3 paths and paper x4 branch with independent local projectors:
+    # DWConv3x3 -> GELU -> Conv1x1 for each of x2, x3, and x4.
+    'gsab-cross-share-x1-spatial-pool-x234-local-projectors': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x234_local_projectors': True,
+    },
     # Replace X1's direct X1 * M1 spatial residual with a local/coarse
     # fusion.  Separate LayerNorms balance Local(X1) and the pooled map M1
     # before R1 mixes them; Y1 then adds X1 * R1 to cross-share fusion.

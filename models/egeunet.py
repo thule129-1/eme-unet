@@ -385,6 +385,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_residual_scaling=False,
                  cross_feature_residual_fusion=False,
                  cross_feature_gate_all_groups=False,
+                 cross_feature_x234_local_projectors=False,
                  cross_feature_postmix=False,
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
@@ -430,6 +431,29 @@ class SharedPDirectionalGHPA(nn.Module):
         if cross_feature_gate_all_groups and not cross_feature_gate:
             raise ValueError(
                 "cross_feature_gate_all_groups requires cross_feature_gate=True"
+            )
+        if (cross_feature_x234_local_projectors
+                and not (cross_feature_gate and cross_feature_x1_spatial_pool)):
+            raise ValueError(
+                "cross_feature_x234_local_projectors requires the "
+                "x1 cross-share spatial-pool variant"
+            )
+        if (cross_feature_x234_local_projectors
+                and cross_feature_gate_all_groups):
+            raise ValueError(
+                "cross_feature_x234_local_projectors cannot be combined "
+                "with cross_feature_gate_all_groups"
+            )
+        if (cross_feature_x234_local_projectors and any((
+                cross_feature_postmix,
+                cross_feature_local_postmix,
+                cross_feature_residual_scaling,
+                cross_feature_residual_fusion,
+                cross_feature_qkv_attention,
+        ))):
+            raise ValueError(
+                "cross_feature_x234_local_projectors is defined only for "
+                "the plain x1 cross-share fusion"
             )
         if cross_feature_x1_spatial_pool and not cross_feature_gate:
             raise ValueError(
@@ -638,6 +662,9 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_residual_scaling = cross_feature_residual_scaling
         self.cross_feature_residual_fusion = cross_feature_residual_fusion
         self.cross_feature_gate_all_groups = cross_feature_gate_all_groups
+        self.cross_feature_x234_local_projectors = (
+            cross_feature_x234_local_projectors
+        )
         self.cross_feature_postmix = cross_feature_postmix
         self.cross_feature_local_postmix = cross_feature_local_postmix
         self.cross_feature_qkv_attention = cross_feature_qkv_attention
@@ -691,10 +718,13 @@ class SharedPDirectionalGHPA(nn.Module):
                 nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
             )
 
-        # A shared projector reuses its directional weights for x1, x2, and
-        # x3. Prior projectors remain group-specific in either configuration.
+        # The X234-local ablation only needs directional H/V features for x1;
+        # its x2/x3/x4 outputs use separate local 3x3 projectors below.
+        # Otherwise, a shared projector reuses its weights across groups.
         feature_projector_count = (
-            1 if self.share_feature_projectors else self.cross_feature_group_count
+            1 if (self.share_feature_projectors
+                  or self.cross_feature_x234_local_projectors)
+            else self.cross_feature_group_count
         )
         feature_projector_kernel_sizes = self.feature_kernel_sizes
         if self.cross_feature_gate_all_groups:
@@ -717,7 +747,8 @@ class SharedPDirectionalGHPA(nn.Module):
             # F_1x3 and gates F_3x1. ``spatial`` shares one local 3x3
             # projector across both directions.
             cross_feature_projector_count = (
-                1 if self.share_cross_feature_projector
+                1 if (self.share_cross_feature_projector
+                      or self.cross_feature_x234_local_projectors)
                 else self.cross_feature_group_count
             )
             if self.cross_feature_gate_kernel == 'directional':
@@ -901,6 +932,21 @@ class SharedPDirectionalGHPA(nn.Module):
                     nn.GELU(),
                     nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
                 )
+            if self.cross_feature_x234_local_projectors:
+                # x2, x3, and x4 have independent local XY projectors. The
+                # order deliberately differs from the paper x4 branch:
+                # DWConv3x3 -> GELU -> Conv1x1.
+                self.x234_local_projection = nn.ModuleList([
+                    nn.Sequential(
+                        nn.Conv2d(
+                            c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                            groups=c_dim_in, bias=True,
+                        ),
+                        nn.GELU(),
+                        nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                    )
+                    for _ in range(3)
+                ])
         if self.cross_feature_qkv_attention:
             # One-head, dual cross-axis attention.  The same Q/K/V/output
             # projectors are used by x1/x2/x3 when sharing is enabled.  There
@@ -963,7 +1009,8 @@ class SharedPDirectionalGHPA(nn.Module):
 
         # The original independent Group-4 branch is not present when x4
         # participates in the shared cross-feature gate.
-        if not self.cross_feature_gate_all_groups:
+        if (not self.cross_feature_gate_all_groups
+                and not self.cross_feature_x234_local_projectors):
             self.dw = nn.Sequential(
                 nn.Conv2d(c_dim_in, c_dim_in, 1),
                 nn.GELU(),
@@ -1054,9 +1101,12 @@ class SharedPDirectionalGHPA(nn.Module):
 
     def forward(self, x):
         x1, x2, x3, x4 = torch.chunk(self.norm1(x), 4, dim=1)
-        groups = (x1, x2, x3, x4) if self.cross_feature_gate_all_groups else (
-            x1, x2, x3
-        )
+        if self.cross_feature_x234_local_projectors:
+            groups = (x1,)
+        elif self.cross_feature_gate_all_groups:
+            groups = (x1, x2, x3, x4)
+        else:
+            groups = (x1, x2, x3)
         outputs = []
         x1_spatial = None
         x1_axial_coarse_map = None
@@ -1296,7 +1346,14 @@ class SharedPDirectionalGHPA(nn.Module):
                     + feature_3x1 * modulation_for_3x1
                 )
 
-        if not self.cross_feature_gate_all_groups:
+        if self.cross_feature_x234_local_projectors:
+            outputs.extend(
+                projector(feature)
+                for feature, projector in zip(
+                    (x2, x3, x4), self.x234_local_projection
+                )
+            )
+        elif not self.cross_feature_gate_all_groups:
             x4_output = self.dw(x4)
             if x4_spatial is not None:
                 x4_output = x4_output + x4_spatial
@@ -1460,6 +1517,7 @@ class EGEUNet(nn.Module):
                  cross_feature_residual_scaling=False,
                  cross_feature_residual_fusion=False,
                  cross_feature_gate_all_groups=False,
+                 cross_feature_x234_local_projectors=False,
                  cross_feature_postmix=False,
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
@@ -1564,6 +1622,9 @@ class EGEUNet(nn.Module):
                 cross_feature_residual_scaling=cross_feature_residual_scaling,
                 cross_feature_residual_fusion=cross_feature_residual_fusion,
                 cross_feature_gate_all_groups=cross_feature_gate_all_groups,
+                cross_feature_x234_local_projectors=(
+                    cross_feature_x234_local_projectors
+                ),
                 cross_feature_postmix=cross_feature_postmix,
                 cross_feature_local_postmix=cross_feature_local_postmix,
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
