@@ -142,6 +142,15 @@ ABLATION_OPTIONS = {
         'use_spatial_prior': False,
         'pooled_cross_axis_gate': True,
     },
+    # The pooled cross-axis gates above plus an independent coarse spatial
+    # residual Xi * Mi for every directional group i in {1, 2, 3}.
+    'gsab-pooled-cross-axis-gate-spatial-residual': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'pooled_cross_axis_gate': True,
+        'pooled_cross_axis_spatial_residual': True,
+    },
     # Feature-only dual cross-axis QKV attention.  For each x1/x2/x3 group,
     # horizontal features query vertical features along width and vice versa
     # along height.  The 1x1 Q/K/V/output projectors are shared across the

@@ -457,6 +457,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
                  pooled_cross_axis_gate=False,
+                 pooled_cross_axis_spatial_residual=False,
                  cross_feature_gate_sigmoid=True,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
@@ -507,6 +508,12 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "pooled_cross_axis_gate requires independent feature "
                 "projectors for x1, x2, and x3"
+            )
+        if (pooled_cross_axis_spatial_residual
+                and not pooled_cross_axis_gate):
+            raise ValueError(
+                "pooled_cross_axis_spatial_residual requires "
+                "pooled_cross_axis_gate=True"
             )
         if cross_feature_gate_all_groups and not cross_feature_gate:
             raise ValueError(
@@ -774,6 +781,9 @@ class SharedPDirectionalGHPA(nn.Module):
             cross_feature_x1_spatial_pool_alpha
         )
         self.pooled_cross_axis_gate = pooled_cross_axis_gate
+        self.pooled_cross_axis_spatial_residual = (
+            pooled_cross_axis_spatial_residual
+        )
         self.cross_feature_gate_sigmoid = cross_feature_gate_sigmoid
         self.cross_feature_gate_kernel = cross_feature_gate_kernel
         self.cross_feature_group_count = (
@@ -1057,6 +1067,21 @@ class SharedPDirectionalGHPA(nn.Module):
             self.pooled_cross_axis_gate_3x1 = nn.ModuleList([
                 pooled_directional_gate(3, 'vertical') for _ in range(3)
             ])
+            if self.pooled_cross_axis_spatial_residual:
+                # M_i is an independent coarse XY residual for each group.
+                # It follows the original x1 spatial-pool branch: DWConv3x3
+                # -> GELU -> Conv1x1.
+                self.pooled_cross_axis_spatial_projection = nn.ModuleList([
+                    nn.Sequential(
+                        nn.Conv2d(
+                            c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                            groups=c_dim_in, bias=True,
+                        ),
+                        nn.GELU(),
+                        nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                    )
+                    for _ in range(3)
+                ])
         if self.cross_feature_qkv_attention:
             # One-head, dual cross-axis attention.  The same Q/K/V/output
             # projectors are used by x1/x2/x3 when sharing is enabled.  There
@@ -1313,12 +1338,19 @@ class SharedPDirectionalGHPA(nn.Module):
             )
             x4_spatial = x4 * spatial_map
         pooled_cross_axis_maps = None
+        pooled_spatial_maps = None
         if self.pooled_cross_axis_gate:
             pooled_cross_axis_maps = []
-            for feature, gate_1x3, gate_3x1 in zip(
-                    (x1, x2, x3), self.pooled_cross_axis_gate_1x3,
+            if self.pooled_cross_axis_spatial_residual:
+                pooled_spatial_maps = []
+            pooled_inputs = [
+                self.pooled_cross_axis_pool(feature)
+                for feature in (x1, x2, x3)
+            ]
+            for feature, pooled, gate_1x3, gate_3x1 in zip(
+                    (x1, x2, x3), pooled_inputs,
+                    self.pooled_cross_axis_gate_1x3,
                     self.pooled_cross_axis_gate_3x1):
-                pooled = self.pooled_cross_axis_pool(feature)
                 horizontal_map = F.interpolate(
                     gate_1x3(pooled), size=feature.shape[2:],
                     mode='bilinear', align_corners=True,
@@ -1328,6 +1360,16 @@ class SharedPDirectionalGHPA(nn.Module):
                     mode='bilinear', align_corners=True,
                 )
                 pooled_cross_axis_maps.append((horizontal_map, vertical_map))
+            if self.pooled_cross_axis_spatial_residual:
+                for feature, pooled, projection in zip(
+                        (x1, x2, x3), pooled_inputs,
+                        self.pooled_cross_axis_spatial_projection):
+                    spatial_map = projection(pooled)
+                    spatial_map = F.interpolate(
+                        spatial_map, size=feature.shape[2:], mode='bilinear',
+                        align_corners=True,
+                    )
+                    pooled_spatial_maps.append(spatial_map)
 
         for i, feature in enumerate(groups):
             feature_index = 0 if self.share_feature_projectors else i
@@ -1346,12 +1388,15 @@ class SharedPDirectionalGHPA(nn.Module):
                 horizontal_map, vertical_map = pooled_cross_axis_maps[i]
                 # The horizontal pooled gate modulates the vertical feature,
                 # and vice versa.  Gates are intentionally raw: there is no
-                # sigmoid, tanh, alpha scaling, or X_i * M_i residual branch.
-                outputs.append(
+                # sigmoid, tanh, or alpha scaling.
+                fused = (
                     feature_1x3 + feature_3x1
                     + feature_3x1 * horizontal_map
                     + feature_1x3 * vertical_map
                 )
+                if pooled_spatial_maps is not None:
+                    fused = fused + feature * pooled_spatial_maps[i]
+                outputs.append(fused)
                 continue
 
             if self.cross_feature_gate:
@@ -1673,6 +1718,7 @@ class EGEUNet(nn.Module):
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
                  pooled_cross_axis_gate=False,
+                 pooled_cross_axis_spatial_residual=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
                  input_adaptive_multi_axis_x1_cross_share=False,
@@ -1813,6 +1859,9 @@ class EGEUNet(nn.Module):
                     cross_feature_x1_spatial_pool_alpha
                 ),
                 pooled_cross_axis_gate=pooled_cross_axis_gate,
+                pooled_cross_axis_spatial_residual=(
+                    pooled_cross_axis_spatial_residual
+                ),
                 cross_feature_gate_sigmoid=cross_feature_gate_sigmoid,
                 cross_feature_gate_kernel=cross_feature_gate_kernel,
             )
