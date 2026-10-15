@@ -184,6 +184,20 @@ ABLATION_OPTIONS = {
         'cross_feature_x1_spatial_pool': True,
         'cross_feature_x1_spatial_max_pool': True,
     },
+    # Keep the MaxPool(8x8) X1 residual, but factor its final pointwise
+    # C/4-to-C/4 projector into C/4 -> ceil(C/16) -> C/4. No activation is
+    # inserted between the pointwise layers, so this remains a true low-rank
+    # projection following the original DWConv3x3 -> GELU transform.
+    'gsab-cross-share-x1-spatial-maxpool-lowrank': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_spatial_max_pool': True,
+        'cross_feature_x1_spatial_low_rank_projection': True,
+    },
     # X1's two-resolution residual: X1 multiplies each DWConv3x3 output at
     # native and AvgPool x2 half resolution before their LayerNorm, then the
     # normalized maps are concatenated, mixed back to C, and added to cross share.
@@ -215,6 +229,28 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
         'cross_feature_x1_fixed8_pool_projected_fusion': True,
+    },
+    # Four processed group outputs form one learned weighted summary. Its
+    # MaxPool(8x8) context is transformed by DWConv3x3 -> GELU -> Conv1x1
+    # (C/4 to C) and modulates the concatenated groups before norm2 + LDW.
+    'gsab-cross-share-group-weighted-maxpool-fusion': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_group_weighted_max_pool_fusion': True,
+    },
+    # Compress C-channel fusion to C/4 at native resolution, then obtain a
+    # coarse MaxPool(8x8) context. DWConv3x3 -> GELU -> Conv1x1(C/4 to C)
+    # creates M, and the residual modulation is fusion * (1 + M).
+    'gsab-cross-share-fusion-bottleneck-maxpool': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_fusion_bottleneck_max_pool': True,
     },
     # Keep the x1-only 8x8 spatial residual, but process x4 with its own
     # horizontal/vertical feature projectors and the shared cross gate, just
@@ -252,6 +288,20 @@ ABLATION_OPTIONS = {
         'cross_feature_x1_spatial_pool': True,
         'cross_feature_x1_spatial_pool_local_fusion': True,
     },
+    # Keep the ordinary local-fusion-LN branch: LN(LocalProjection(X1)) is
+    # fused with LN(CoarseProjection(X1)). Only the coarse input changes from
+    # AdaptiveAvgPool(8x8) to AdaptiveMaxPool(8x8); this is not the axial
+    # LN(H1 + V1) local-fusion variant.
+    'gsab-cross-share-x1-spatial-maxpool-local-fusion-ln': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_spatial_max_pool': True,
+        'cross_feature_x1_spatial_pool_local_fusion': True,
+    },
     # Use the existing axial GSAB features as X1's local map: LN(H1 + V1)
     # is fused with the normalized 8x8 coarse map. No local 3x3 projector.
     'gsab-cross-share-x1-spatial-pool-axial-local-fusion-ln': {
@@ -263,6 +313,20 @@ ABLATION_OPTIONS = {
         'cross_feature_x1_spatial_pool': True,
         'cross_feature_x1_spatial_pool_local_fusion': True,
         'cross_feature_x1_spatial_pool_axial_local_fusion': True,
+    },
+    # MaxPool local-fusion variant whose axial local map is a learned convex
+    # sum: LN(sigmoid(a) * H1 + (1 - sigmoid(a)) * V1). One scalar a per
+    # GHPA block starts at zero, i.e. the equal-weight axial sum.
+    'gsab-cross-share-x1-spatial-maxpool-axial-weighted-sum-ln': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_spatial_max_pool': True,
+        'cross_feature_x1_spatial_pool_local_fusion': True,
+        'cross_feature_x1_spatial_pool_axial_weighted_sum': True,
     },
     # Apply the same coarse XY refinement to every directional group.  x1,
     # x2, and x3 have independent pool -> DWConv3x3 -> GELU -> Conv1x1
