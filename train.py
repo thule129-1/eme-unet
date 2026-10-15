@@ -206,6 +206,16 @@ ABLATION_OPTIONS = {
         'share_cross_feature_projector': True,
         'cross_feature_x1_half_resolution_pool_projected_fusion': True,
     },
+    # The projected X1 fusion with fixed 8x8 average-pooled context instead
+    # of a half-resolution context map.
+    'gsab-cross-share-x1-8x8-pool-projected-fusion': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_fixed8_pool_projected_fusion': True,
+    },
     # Keep the x1-only 8x8 spatial residual, but process x4 with its own
     # horizontal/vertical feature projectors and the shared cross gate, just
     # like x2/x3. This replaces x4's independent 1x1 -> DWConv3x3 branch.
