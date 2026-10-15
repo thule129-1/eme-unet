@@ -132,6 +132,16 @@ ABLATION_OPTIONS = {
         'feature_channel_mixing': True,
         'use_spatial_prior': False,
     },
+    # For each of x1/x2/x3 independently, pool Xi to 8x8 and generate raw
+    # horizontal and vertical depthwise gates.  The horizontal gate modulates
+    # Fy and the vertical gate modulates Fx; there is no shared gate and no
+    # Xi * Mi spatial-residual branch.
+    'gsab-pooled-cross-axis-gate': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'pooled_cross_axis_gate': True,
+    },
     # Feature-only dual cross-axis QKV attention.  For each x1/x2/x3 group,
     # horizontal features query vertical features along width and vice versa
     # along height.  The 1x1 Q/K/V/output projectors are shared across the

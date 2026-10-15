@@ -456,6 +456,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_x4_spatial_pool=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
+                 pooled_cross_axis_gate=False,
                  cross_feature_gate_sigmoid=True,
                  cross_feature_gate_kernel='pointwise'):
         super().__init__()
@@ -483,6 +484,29 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross_feature_gate and cross_feature_qkv_attention are "
                 "mutually exclusive"
+            )
+        if pooled_cross_axis_gate and use_spatial_prior:
+            raise ValueError(
+                "pooled_cross_axis_gate is defined for the feature-only "
+                "variant; set use_spatial_prior=False"
+            )
+        if pooled_cross_axis_gate and any((
+                cross_feature_gate,
+                cross_feature_qkv_attention,
+                cross_feature_gate_all_groups,
+                cross_feature_x234_local_projectors,
+                cross_feature_x1_spatial_pool,
+                cross_feature_x123_spatial_pool,
+                cross_feature_x4_spatial_pool,
+        )):
+            raise ValueError(
+                "pooled_cross_axis_gate cannot be combined with another "
+                "cross-feature or spatial-pooling variant"
+            )
+        if pooled_cross_axis_gate and share_feature_projectors:
+            raise ValueError(
+                "pooled_cross_axis_gate requires independent feature "
+                "projectors for x1, x2, and x3"
             )
         if cross_feature_gate_all_groups and not cross_feature_gate:
             raise ValueError(
@@ -749,6 +773,7 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_x1_spatial_pool_alpha = (
             cross_feature_x1_spatial_pool_alpha
         )
+        self.pooled_cross_axis_gate = pooled_cross_axis_gate
         self.cross_feature_gate_sigmoid = cross_feature_gate_sigmoid
         self.cross_feature_gate_kernel = cross_feature_gate_kernel
         self.cross_feature_group_count = (
@@ -1003,6 +1028,35 @@ class SharedPDirectionalGHPA(nn.Module):
                     )
                     for _ in range(3)
                 ])
+        if self.pooled_cross_axis_gate:
+            # Each directional group generates its own two raw cross-axis
+            # gates from an 8x8 pooled version of its input.  The pointwise
+            # projections and directional depthwise filters are intentionally
+            # not shared between x1, x2, and x3.
+            self.pooled_cross_axis_pool = nn.AdaptiveAvgPool2d((8, 8))
+
+            def pooled_directional_gate(kernel_size, orientation):
+                if orientation == 'horizontal':
+                    kernel = (1, kernel_size)
+                    padding = (0, kernel_size // 2)
+                else:
+                    kernel = (kernel_size, 1)
+                    padding = (kernel_size // 2, 0)
+                return nn.Sequential(
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                    nn.GELU(),
+                    nn.Conv2d(
+                        c_dim_in, c_dim_in, kernel_size=kernel,
+                        padding=padding, groups=c_dim_in, bias=True,
+                    ),
+                )
+
+            self.pooled_cross_axis_gate_1x3 = nn.ModuleList([
+                pooled_directional_gate(3, 'horizontal') for _ in range(3)
+            ])
+            self.pooled_cross_axis_gate_3x1 = nn.ModuleList([
+                pooled_directional_gate(3, 'vertical') for _ in range(3)
+            ])
         if self.cross_feature_qkv_attention:
             # One-head, dual cross-axis attention.  The same Q/K/V/output
             # projectors are used by x1/x2/x3 when sharing is enabled.  There
@@ -1258,6 +1312,22 @@ class SharedPDirectionalGHPA(nn.Module):
                 align_corners=True,
             )
             x4_spatial = x4 * spatial_map
+        pooled_cross_axis_maps = None
+        if self.pooled_cross_axis_gate:
+            pooled_cross_axis_maps = []
+            for feature, gate_1x3, gate_3x1 in zip(
+                    (x1, x2, x3), self.pooled_cross_axis_gate_1x3,
+                    self.pooled_cross_axis_gate_3x1):
+                pooled = self.pooled_cross_axis_pool(feature)
+                horizontal_map = F.interpolate(
+                    gate_1x3(pooled), size=feature.shape[2:],
+                    mode='bilinear', align_corners=True,
+                )
+                vertical_map = F.interpolate(
+                    gate_3x1(pooled), size=feature.shape[2:],
+                    mode='bilinear', align_corners=True,
+                )
+                pooled_cross_axis_maps.append((horizontal_map, vertical_map))
 
         for i, feature in enumerate(groups):
             feature_index = 0 if self.share_feature_projectors else i
@@ -1270,6 +1340,18 @@ class SharedPDirectionalGHPA(nn.Module):
                     feature_1x3, feature_3x1, projector_index
                 )
                 outputs.append(feature_1x3 + feature_3x1 + qkv_residual)
+                continue
+
+            if self.pooled_cross_axis_gate:
+                horizontal_map, vertical_map = pooled_cross_axis_maps[i]
+                # The horizontal pooled gate modulates the vertical feature,
+                # and vice versa.  Gates are intentionally raw: there is no
+                # sigmoid, tanh, alpha scaling, or X_i * M_i residual branch.
+                outputs.append(
+                    feature_1x3 + feature_3x1
+                    + feature_3x1 * horizontal_map
+                    + feature_1x3 * vertical_map
+                )
                 continue
 
             if self.cross_feature_gate:
@@ -1590,6 +1672,7 @@ class EGEUNet(nn.Module):
                  cross_feature_x123_spatial_feature_only=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
+                 pooled_cross_axis_gate=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
                  input_adaptive_multi_axis_x1_cross_share=False,
@@ -1729,6 +1812,7 @@ class EGEUNet(nn.Module):
                 cross_feature_x1_spatial_pool_alpha=(
                     cross_feature_x1_spatial_pool_alpha
                 ),
+                pooled_cross_axis_gate=pooled_cross_axis_gate,
                 cross_feature_gate_sigmoid=cross_feature_gate_sigmoid,
                 cross_feature_gate_kernel=cross_feature_gate_kernel,
             )
