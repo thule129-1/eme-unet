@@ -21,6 +21,12 @@ warnings.filterwarnings("ignore")
 
 
 ABLATION_OPTIONS = {
+    # Unmodified paper GHPA: independent XY/ZX/ZY learned priors, with no
+    # GSAB directional cross-share or pooling ablation.  It is useful when
+    # evaluating decoder-only changes such as EGA v4.
+    'original-ghpa': {
+        'use_original_ghpa': True,
+    },
     # Replace fixed GHPA priors and GSAB cross-share with input-adaptive axis
     # gates: x1 uses a pooled XY map; x2/x3 use pooled row/column descriptors.
     'input-adaptive-multi-axis-ghpa': {

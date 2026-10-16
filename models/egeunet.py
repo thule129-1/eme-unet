@@ -2393,6 +2393,7 @@ class EGEUNet(nn.Module):
                  cross_feature_x1_spatial_pool_alpha=False,
                  pooled_cross_axis_gate=False,
                  pooled_cross_axis_spatial_residual=False,
+                 use_original_ghpa=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
                  input_adaptive_multi_axis_x1_cross_share=False,
@@ -2472,6 +2473,24 @@ class EGEUNet(nn.Module):
                 "select either cross_feature_x123_spatial_only or "
                 "cross_feature_x123_spatial_feature_only, not both"
             )
+        if use_original_ghpa and any((
+                input_adaptive_multi_axis_ghpa,
+                cross_feature_x123_spatial_only,
+                cross_feature_x123_spatial_feature_only,
+                cross_feature_gate,
+                cross_feature_qkv_attention,
+                cross_feature_x1_spatial_pool,
+                cross_feature_x1_half_resolution_pool_fusion,
+                cross_feature_x1_half_resolution_pool_projected_fusion,
+                cross_feature_x1_fixed8_pool_projected_fusion,
+                cross_feature_group_weighted_max_pool_fusion,
+                cross_feature_fusion_bottleneck_max_pool,
+                cross_feature_x123_spatial_pool,
+                cross_feature_x4_spatial_pool,
+        )):
+            raise ValueError(
+                'use_original_ghpa cannot be combined with a GHPA/GSAB ablation'
+            )
         if input_adaptive_multi_axis_ghpa and any((
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
@@ -2508,6 +2527,10 @@ class EGEUNet(nn.Module):
                  use_x1_dual_resolution_pool=False,
                  use_x1_avg_max_pool=False,
                  enable_x1_spatial_branch=True):
+            if use_original_ghpa:
+                return Grouped_multi_axis_Hadamard_Product_Attention(
+                    dim_in, dim_out
+                )
             if input_adaptive_multi_axis_ghpa:
                 return InputAdaptiveMultiAxisGHPA(
                     dim_in, dim_out,
