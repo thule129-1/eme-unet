@@ -184,6 +184,19 @@ ABLATION_OPTIONS = {
         'cross_feature_x1_spatial_pool': True,
         'cross_feature_x1_spatial_max_pool': True,
     },
+    # Keep X1's 8x8 MaxPool branch in encoder GHPA blocks only. At every
+    # decoder scale, replace GAB with direct EGA fusion followed by four
+    # DWConv branches (dilation 1/2/5/7), per-branch LayerNorm, and a 1x1 mix.
+    'gsab-x1-maxpool-encoder-ega-multidilation-fusion': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'cross_feature_x1_spatial_max_pool': True,
+        'use_ega_decoder_multidilation_fusion': True,
+    },
     # Keep the MaxPool(8x8) X1 residual, but factor its final pointwise
     # C/4-to-C/4 projector into C/4 -> ceil(C/16) -> C/4. No activation is
     # inserted between the pointwise layers, so this remains a true low-rank

@@ -295,6 +295,123 @@ class EGAAgreement(nn.Module):
         return x + self.alpha * agreement_mask * residual_value
 
 
+class EGADecoderFusion(nn.Module):
+    """Direct EGA map followed by decoder/encoder fusion without GAB."""
+
+    def __init__(self, channels, hidden_channels=None, eps=1e-6):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('EGADecoderFusion channels must be positive')
+        if eps <= 0:
+            raise ValueError('EGADecoderFusion eps must be positive')
+        if hidden_channels is None:
+            hidden_channels = max(4, channels // 2)
+        if hidden_channels <= 0:
+            raise ValueError(
+                'EGADecoderFusion hidden_channels must be positive'
+            )
+
+        self.eps = eps
+        self.mask_fusion = nn.Conv2d(
+            channels + 2, hidden_channels, kernel_size=1
+        )
+        self.mask_refine = nn.Conv2d(
+            hidden_channels, 1, kernel_size=3, padding=1
+        )
+        # sigmoid(-6) is near identity while retaining a nonzero gradient.
+        self.alpha_logit = nn.Parameter(torch.tensor(-6.0))
+
+    def _normalize_spatial(self, x):
+        x_min = x.amin(dim=(2, 3), keepdim=True)
+        x_max = x.amax(dim=(2, 3), keepdim=True)
+        return (x - x_min) / (x_max - x_min + self.eps)
+
+    def forward(self, encoder_feature, edge_feature, pred, decoder_feature):
+        tensors = {
+            'encoder_feature': encoder_feature,
+            'edge_feature': edge_feature,
+            'pred': pred,
+            'decoder_feature': decoder_feature,
+        }
+        if any(tensor.ndim != 4 for tensor in tensors.values()):
+            raise ValueError('EGADecoderFusion expects four-dimensional inputs')
+        if encoder_feature.shape != decoder_feature.shape:
+            raise ValueError(
+                'EGADecoderFusion encoder and decoder features must match'
+            )
+        if edge_feature.shape[0] != encoder_feature.shape[0]:
+            raise ValueError('EGADecoderFusion inputs must share batch size')
+        if edge_feature.shape[1] != 1 or pred.shape[1] != 1:
+            raise ValueError(
+                'EGADecoderFusion expects one-channel edge_feature and pred'
+            )
+        if pred.shape[2:] != encoder_feature.shape[2:]:
+            raise ValueError('EGADecoderFusion pred must match feature size')
+        if any(tensor.device != encoder_feature.device for tensor in tensors.values()):
+            raise ValueError('EGADecoderFusion inputs must share a device')
+        if any(tensor.dtype != encoder_feature.dtype for tensor in tensors.values()):
+            raise ValueError('EGADecoderFusion inputs must share a dtype')
+
+        edge_map = F.interpolate(
+            edge_feature, size=encoder_feature.shape[2:], mode='bilinear',
+            align_corners=False,
+        )
+        pred_prob = torch.sigmoid(pred.detach())
+        boundary_map = make_laplace(pred_prob, 1)
+        edge_attention = self._normalize_spatial(torch.abs(edge_map))
+        boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
+        agreement_map = torch.sigmoid(self.mask_refine(F.gelu(
+            self.mask_fusion(torch.cat(
+                [edge_attention, boundary_attention, decoder_feature], dim=1
+            ))
+        )))
+        alpha = torch.sigmoid(self.alpha_logit)
+        return decoder_feature + encoder_feature + (
+            alpha * encoder_feature * agreement_map
+        )
+
+
+class FourGroupDilatedFusion(nn.Module):
+    """Four DW dilated branches, per-branch LayerNorm, then a 1x1 mix."""
+
+    def __init__(self, channels, dilations=(1, 2, 5, 7)):
+        super().__init__()
+        if channels <= 0 or channels % 4 != 0:
+            raise ValueError(
+                'FourGroupDilatedFusion channels must be positive and divisible by 4'
+            )
+        if len(dilations) != 4 or any(dilation <= 0 for dilation in dilations):
+            raise ValueError('dilations must contain four positive values')
+
+        group_channels = channels // 4
+        self.branches = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3,
+                    padding=dilation, dilation=dilation,
+                    groups=group_channels,
+                ),
+                LayerNorm(
+                    group_channels, eps=1e-6, data_format='channels_first'
+                ),
+            )
+            for dilation in dilations
+        ])
+        self.channel_mixer = nn.Conv2d(channels, channels, kernel_size=1)
+
+    def forward(self, x):
+        if x.ndim != 4:
+            raise ValueError('FourGroupDilatedFusion expects a four-dimensional input')
+        if x.shape[1] != self.channel_mixer.in_channels:
+            raise ValueError(
+                'FourGroupDilatedFusion received an unexpected channel count'
+            )
+        groups = torch.chunk(x, 4, dim=1)
+        return self.channel_mixer(torch.cat([
+            branch(group) for branch, group in zip(self.branches, groups)
+        ], dim=1))
+
+
 class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
     def __init__(self, dim_in, dim_out, x=8, y=8):
         super().__init__()
@@ -2283,16 +2400,26 @@ class EGEUNet(nn.Module):
                  cross_feature_gate_sigmoid=True,
                  cross_feature_gate_kernel='pointwise',
                  use_ega_v4=False,
-                 use_ega_v4_e2_only=False):
+                 use_ega_v4_e2_only=False,
+                 use_ega_decoder_multidilation_fusion=False):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
         self.use_ega_v4 = use_ega_v4
         self.use_ega_v4_e2_only = use_ega_v4_e2_only
+        self.use_ega_decoder_multidilation_fusion = (
+            use_ega_decoder_multidilation_fusion
+        )
         if self.use_ega_v4_e2_only and not self.use_ega_v4:
             raise ValueError(
                 'use_ega_v4_e2_only=True requires use_ega_v4=True'
+            )
+        if (self.use_ega_decoder_multidilation_fusion
+                and self.use_ega_v4):
+            raise ValueError(
+                'use_ega_decoder_multidilation_fusion cannot be combined '
+                'with use_ega_v4'
             )
         if self.use_ega_v4 and not bridge:
             raise ValueError('use_ega_v4=True requires bridge=True')
@@ -2302,6 +2429,17 @@ class EGEUNet(nn.Module):
             )
         if self.use_ega_v4 and input_channels not in (1, 3):
             raise ValueError('use_ega_v4=True requires input_channels to be 1 or 3')
+        if (self.use_ega_decoder_multidilation_fusion
+                and not gt_ds):
+            raise ValueError(
+                'use_ega_decoder_multidilation_fusion=True requires gt_ds=True'
+            )
+        if (self.use_ega_decoder_multidilation_fusion
+                and input_channels not in (1, 3)):
+            raise ValueError(
+                'use_ega_decoder_multidilation_fusion=True requires '
+                'input_channels to be 1 or 3'
+            )
         if gab_mode not in ('independent', 'gridding_gab'):
             raise ValueError(
                 "gab_mode must be 'independent' or 'gridding_gab', "
@@ -2368,7 +2506,8 @@ class EGEUNet(nn.Module):
             )
         def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3),
                  use_x1_dual_resolution_pool=False,
-                 use_x1_avg_max_pool=False):
+                 use_x1_avg_max_pool=False,
+                 enable_x1_spatial_branch=True):
             if input_adaptive_multi_axis_ghpa:
                 return InputAdaptiveMultiAxisGHPA(
                     dim_in, dim_out,
@@ -2402,9 +2541,13 @@ class EGEUNet(nn.Module):
                 cross_feature_postmix=cross_feature_postmix,
                 cross_feature_local_postmix=cross_feature_local_postmix,
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
-                cross_feature_x1_spatial_pool=cross_feature_x1_spatial_pool,
+                cross_feature_x1_spatial_pool=(
+                    cross_feature_x1_spatial_pool
+                    and enable_x1_spatial_branch
+                ),
                 cross_feature_x1_spatial_max_pool=(
                     cross_feature_x1_spatial_max_pool
+                    and enable_x1_spatial_branch
                 ),
                 cross_feature_x1_spatial_low_rank_projection=(
                     cross_feature_x1_spatial_low_rank_projection
@@ -2491,7 +2634,7 @@ class EGEUNet(nn.Module):
             ghpa(c_list[4], c_list[5]),
         )
 
-        if bridge: 
+        if bridge and not self.use_ega_decoder_multidilation_fusion:
             self.GAB1 = group_aggregation_bridge(
                 c_list[1], c_list[0],
                 d_list=self.gab_dilation_lists[0],
@@ -2532,15 +2675,28 @@ class EGEUNet(nn.Module):
             print('gt deep supervision was used')
         
         self.decoder1 = nn.Sequential(
-            ghpa(c_list[5], c_list[4]),
+            ghpa(
+                c_list[5], c_list[4],
+                enable_x1_spatial_branch=(
+                    not self.use_ega_decoder_multidilation_fusion
+                ),
+            ),
         )
         self.decoder2 = nn.Sequential(
-            ghpa(c_list[4], c_list[3]),
+            ghpa(
+                c_list[4], c_list[3],
+                enable_x1_spatial_branch=(
+                    not self.use_ega_decoder_multidilation_fusion
+                ),
+            ),
         )
         self.decoder3 = nn.Sequential(
             ghpa(
                 c_list[3], c_list[2], use_x1_dual_resolution_pool=True,
                 use_x1_avg_max_pool=True,
+                enable_x1_spatial_branch=(
+                    not self.use_ega_decoder_multidilation_fusion
+                ),
             ),
         )
         self.decoder4 = nn.Sequential(
@@ -2583,6 +2739,22 @@ class EGEUNet(nn.Module):
             # Keep the original EGA v4 pyramid construction: E1/E2 consume
             # levels 1/2 and level 3 is retained as the unused next scale.
             self.ega_pyramid_level = 3
+        elif self.use_ega_decoder_multidilation_fusion:
+            # Preserve the random state of the base model and DataLoader,
+            # matching the isolation used by the original EGA v4 modules.
+            with torch.random.fork_rng(devices=[]):
+                self.ega_decoder_fusion5 = EGADecoderFusion(c_list[4])
+                self.ega_decoder_fusion4 = EGADecoderFusion(c_list[3])
+                self.ega_decoder_fusion3 = EGADecoderFusion(c_list[2])
+                self.ega_decoder_fusion2 = EGADecoderFusion(c_list[1])
+                self.ega_decoder_fusion1 = EGADecoderFusion(c_list[0])
+                self.dilated_decoder_fusion5 = FourGroupDilatedFusion(c_list[4])
+                self.dilated_decoder_fusion4 = FourGroupDilatedFusion(c_list[3])
+                self.dilated_decoder_fusion3 = FourGroupDilatedFusion(c_list[2])
+                self.dilated_decoder_fusion2 = FourGroupDilatedFusion(c_list[1])
+                self.dilated_decoder_fusion1 = FourGroupDilatedFusion(c_list[0])
+            self.ega_pyramid_level = 5
+            print('EGA decoder multi-dilation fusion was used')
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -2611,17 +2783,20 @@ class EGEUNet(nn.Module):
                 f'channels, but received {x.shape[1]}'
             )
         height, width = x.shape[2:]
-        if height < 64 or width < 64 or height % 32 != 0 or width % 32 != 0:
+        min_size = 96 if self.use_ega_decoder_multidilation_fusion else 64
+        if (height < min_size or width < min_size
+                or height % 32 != 0 or width % 32 != 0):
             raise ValueError(
-                'use_ega_v4=True requires input height and width to be '
-                f'multiples of 32 and at least 64, got {height}x{width}'
+                'EGA modules require input height and width to be multiples '
+                f'of 32 and at least {min_size}, got {height}x{width}'
             )
 
     def forward(self, x):
-        if self.use_ega_v4:
+        if (self.use_ega_v4
+                or self.use_ega_decoder_multidilation_fusion):
             self._validate_ega_v4_input(x)
-            # Use one input-image Laplacian band, then downsample it for E1
-            # and E2.  This is deliberately not a fresh Laplacian per scale.
+            # Use one input-image Laplacian band, then downsample it for the
+            # EGA scales. This is deliberately not a fresh Laplacian per scale.
             edge_pyramid = make_base_laplace_pyramid(
                 rgb_to_grayscale(x), level=self.ega_pyramid_level, channels=1
             )
@@ -2645,48 +2820,88 @@ class EGEUNet(nn.Module):
         t6 = out
         
         out5 = F.gelu(self.dbn1(self.decoder1(out))) # b, c4, H/32, W/32
-        if self.gt_ds: 
+        if self.use_ega_decoder_multidilation_fusion:
+            gt_pre5 = self.gt_conv1(out5)
+            out5 = self.ega_decoder_fusion5(
+                t5, edge_pyramid[5], gt_pre5, out5
+            )
+            out5 = self.dilated_decoder_fusion5(out5)
+            gt_pre5 = F.interpolate(gt_pre5, scale_factor=32, mode ='bilinear', align_corners=True)
+        elif self.gt_ds:
             gt_pre5 = self.gt_conv1(out5)
             t5 = self.GAB5(t6, t5, gt_pre5)
             gt_pre5 = F.interpolate(gt_pre5, scale_factor=32, mode ='bilinear', align_corners=True)
         else: t5 = self.GAB5(t6, t5)
-        out5 = torch.add(out5, t5) # b, c4, H/32, W/32
+        if not self.use_ega_decoder_multidilation_fusion:
+            out5 = torch.add(out5, t5) # b, c4, H/32, W/32
         
         out4 = F.gelu(F.interpolate(self.dbn2(self.decoder2(out5)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c3, H/16, W/16
-        if self.gt_ds: 
+        if self.use_ega_decoder_multidilation_fusion:
+            gt_pre4 = self.gt_conv2(out4)
+            out4 = self.ega_decoder_fusion4(
+                t4, edge_pyramid[4], gt_pre4, out4
+            )
+            out4 = self.dilated_decoder_fusion4(out4)
+            gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode ='bilinear', align_corners=True)
+        elif self.gt_ds:
             gt_pre4 = self.gt_conv2(out4)
             t4 = self.GAB4(t5, t4, gt_pre4)
             gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode ='bilinear', align_corners=True)
         else:t4 = self.GAB4(t5, t4)
-        out4 = torch.add(out4, t4) # b, c3, H/16, W/16
+        if not self.use_ega_decoder_multidilation_fusion:
+            out4 = torch.add(out4, t4) # b, c3, H/16, W/16
         
         out3 = F.gelu(F.interpolate(self.dbn3(self.decoder3(out4)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c2, H/8, W/8
-        if self.gt_ds: 
+        if self.use_ega_decoder_multidilation_fusion:
+            gt_pre3 = self.gt_conv3(out3)
+            out3 = self.ega_decoder_fusion3(
+                t3, edge_pyramid[3], gt_pre3, out3
+            )
+            out3 = self.dilated_decoder_fusion3(out3)
+            gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode ='bilinear', align_corners=True)
+        elif self.gt_ds:
             gt_pre3 = self.gt_conv3(out3)
             t3 = self.GAB3(t4, t3, gt_pre3)
             gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode ='bilinear', align_corners=True)
         else: t3 = self.GAB3(t4, t3)
-        out3 = torch.add(out3, t3) # b, c2, H/8, W/8
+        if not self.use_ega_decoder_multidilation_fusion:
+            out3 = torch.add(out3, t3) # b, c2, H/8, W/8
         
         out2 = F.gelu(F.interpolate(self.dbn4(self.decoder4(out3)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c1, H/4, W/4
-        if self.gt_ds: 
+        if self.use_ega_decoder_multidilation_fusion:
+            gt_pre2 = self.gt_conv4(out2)
+            out2 = self.ega_decoder_fusion2(
+                t2, edge_pyramid[2], gt_pre2, out2
+            )
+            out2 = self.dilated_decoder_fusion2(out2)
+            gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
+        elif self.gt_ds:
             gt_pre2 = self.gt_conv4(out2)
             if self.use_ega_v4:
                 t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2, out2)
             t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
         else: t2 = self.GAB2(t3, t2)
-        out2 = torch.add(out2, t2) # b, c1, H/4, W/4 
+        if not self.use_ega_decoder_multidilation_fusion:
+            out2 = torch.add(out2, t2) # b, c1, H/4, W/4
         
         out1 = F.gelu(F.interpolate(self.dbn5(self.decoder5(out2)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c0, H/2, W/2
-        if self.gt_ds: 
+        if self.use_ega_decoder_multidilation_fusion:
+            gt_pre1 = self.gt_conv5(out1)
+            out1 = self.ega_decoder_fusion1(
+                t1, edge_pyramid[1], gt_pre1, out1
+            )
+            out1 = self.dilated_decoder_fusion1(out1)
+            gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
+        elif self.gt_ds:
             gt_pre1 = self.gt_conv5(out1)
             if self.use_ega_v4 and not self.use_ega_v4_e2_only:
                 t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1, out1)
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
         else: t1 = self.GAB1(t2, t1)
-        out1 = torch.add(out1, t1) # b, c0, H/2, W/2
+        if not self.use_ega_decoder_multidilation_fusion:
+            out1 = torch.add(out1, t1) # b, c0, H/2, W/2
         
         out0 = F.interpolate(self.final(out1),scale_factor=(2,2),mode ='bilinear',align_corners=True) # b, num_class, H, W
         
