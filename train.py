@@ -175,7 +175,7 @@ ABLATION_OPTIONS = {
     # Cross share plus an XY branch for x1 only: adaptive max-pool to 8x8,
     # DWConv3x3 -> GELU -> Conv1x1, bilinear upsample, and multiplication
     # with x1.  Its result is added to x1's regular cross-share fusion.
-    'gsab-cross-share-x1-spatial-pool': {
+    'gsab_cross_share_x1_maxpool_8x8': {
         'encoder4_feature_kernel_sizes': (3, 3, 3),
         'feature_channel_mixing': True,
         'use_spatial_prior': False,
@@ -536,6 +536,8 @@ def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
     config.model_config = dict(config.model_config)
     config.model_config.update(ABLATION_OPTIONS[args.ghpa_ablation])
+    if args.ega_v4:
+        config.model_config['use_ega_v4'] = True
 
     if args.dataset is not None:
         config.datasets = args.dataset
@@ -817,6 +819,13 @@ if __name__ == '__main__':
         '--ghpa-ablation', choices=ABLATION_OPTIONS,
         default='gsab',
         help='GHPA ablation variant to train.',
+    )
+    parser.add_argument(
+        '--ega-v4', action='store_true',
+        help=(
+            'Enable decoder-conditioned EGA v4 at E1 and E2 while retaining '
+            'the selected GHPA variant and all GAB modules.'
+        ),
     )
     parser.add_argument(
         '--dataset', choices=('isic17', 'isic18'),

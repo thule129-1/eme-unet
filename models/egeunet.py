@@ -2,9 +2,71 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 from einops import rearrange
+from torchvision.transforms.functional import rgb_to_grayscale
 
 from timm.layers import trunc_normal_
 import math
+
+
+def gauss_kernel(channels=3, device=None, dtype=None):
+    """Create the fixed 5x5 Gaussian kernel used for Laplacian edges."""
+    kernel = torch.tensor(
+        [
+            [1.0, 4.0, 6.0, 4.0, 1.0],
+            [4.0, 16.0, 24.0, 16.0, 4.0],
+            [6.0, 24.0, 36.0, 24.0, 6.0],
+            [4.0, 16.0, 24.0, 16.0, 4.0],
+            [1.0, 4.0, 6.0, 4.0, 1.0],
+        ],
+        device=device,
+        dtype=dtype,
+    )
+    kernel /= 256.0
+    return kernel.repeat(channels, 1, 1, 1)
+
+
+def conv_gauss(img, kernel):
+    img = F.pad(img, (2, 2, 2, 2), mode='reflect')
+    return F.conv2d(img, kernel, groups=img.shape[1])
+
+
+def _laplace_upsample(x, channels):
+    """Upsample by two with the Gaussian reconstruction filter."""
+    doubled_width = torch.cat([x, torch.zeros_like(x)], dim=3)
+    doubled_width = doubled_width.view(
+        x.shape[0], x.shape[1], x.shape[2] * 2, x.shape[3]
+    ).permute(0, 1, 3, 2)
+    doubled_height = torch.cat(
+        [doubled_width, torch.zeros_like(doubled_width)], dim=3
+    )
+    doubled_height = doubled_height.view(
+        x.shape[0], x.shape[1], x.shape[3] * 2, x.shape[2] * 2
+    ).permute(0, 1, 3, 2)
+    return conv_gauss(
+        doubled_height, 4 * gauss_kernel(channels, x.device, x.dtype)
+    )
+
+
+def make_laplace(img, channels):
+    """Extract the high-frequency Laplacian band of an image tensor."""
+    filtered = conv_gauss(img, gauss_kernel(channels, img.device, img.dtype))
+    down = filtered[:, :, ::2, ::2]
+    up = _laplace_upsample(down, channels)
+    if up.shape[2:] != img.shape[2:]:
+        up = F.interpolate(up, size=img.shape[2:])
+    return img - up
+
+
+def make_base_laplace_pyramid(img, level, channels):
+    """Downsample one input-image edge band for every EGA v4 scale."""
+    if level < 0:
+        raise ValueError('level must be non-negative')
+    current = make_laplace(img, channels)
+    pyramid = [current]
+    for _ in range(level):
+        current = F.avg_pool2d(current, kernel_size=2, stride=2)
+        pyramid.append(current)
+    return pyramid
 
 
 class DepthWiseConv2d(nn.Module):
@@ -157,6 +219,80 @@ class group_aggregation_bridge(nn.Module):
         x = torch.cat((x0,x1,x2,x3), dim=1)
         x = self.tail_conv(x)
         return x
+
+
+class EGAAgreement(nn.Module):
+    """Decoder-conditioned edge/boundary agreement gate used by EGA v4."""
+
+    def __init__(self, channels, hidden_channels=None, eps=1e-6):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('EGAAgreement channels must be positive')
+        if eps <= 0:
+            raise ValueError('EGAAgreement eps must be positive')
+        if hidden_channels is None:
+            hidden_channels = max(4, channels // 2)
+        if hidden_channels <= 0:
+            raise ValueError('EGAAgreement hidden_channels must be positive')
+
+        self.eps = eps
+        self.decoder_project = nn.Conv2d(channels, hidden_channels, kernel_size=1)
+        self.mask_fusion = nn.Conv2d(
+            hidden_channels + 2, hidden_channels, kernel_size=1
+        )
+        self.mask_refine = nn.Conv2d(hidden_channels, 1, kernel_size=3, padding=1)
+        self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
+        # The EGA residual begins as an exact identity on the encoder skip.
+        self.alpha = nn.Parameter(torch.tensor(0.0))
+
+    def _normalize_spatial(self, x):
+        x_min = x.amin(dim=(2, 3), keepdim=True)
+        x_max = x.amax(dim=(2, 3), keepdim=True)
+        return (x - x_min) / (x_max - x_min + self.eps)
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        tensors = {
+            'x': x,
+            'edge_feature': edge_feature,
+            'pred': pred,
+            'decoder_feature': decoder_feature,
+        }
+        if any(tensor.ndim != 4 for tensor in tensors.values()):
+            raise ValueError('EGAAgreement expects four-dimensional tensors')
+        if edge_feature.shape[0] != x.shape[0] or pred.shape[0] != x.shape[0]:
+            raise ValueError('EGAAgreement inputs must have the same batch size')
+        if edge_feature.shape[1] != 1 or pred.shape[1] != 1:
+            raise ValueError(
+                'EGAAgreement expects one-channel edge_feature and prediction'
+            )
+        if decoder_feature.shape != x.shape:
+            raise ValueError(
+                'EGAAgreement decoder_feature must match encoder feature shape'
+            )
+        if pred.shape[2:] != x.shape[2:]:
+            raise ValueError('EGAAgreement prediction must match encoder feature size')
+        if any(tensor.device != x.device for tensor in tensors.values()):
+            raise ValueError('EGAAgreement inputs must be on the same device')
+        if any(tensor.dtype != x.dtype for tensor in tensors.values()):
+            raise ValueError('EGAAgreement inputs must have the same dtype')
+
+        edge_map = F.interpolate(
+            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=False
+        )
+        pred_prob = torch.sigmoid(pred.detach())
+        boundary_map = make_laplace(pred_prob, 1)
+        edge_attention = self._normalize_spatial(torch.abs(edge_map))
+        boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
+        decoder_context = self.decoder_project(decoder_feature)
+
+        mask_input = torch.cat(
+            [edge_attention, boundary_attention, decoder_context], dim=1
+        )
+        agreement_mask = torch.sigmoid(
+            self.mask_refine(F.gelu(self.mask_fusion(mask_input)))
+        )
+        residual_value = self.value_project(x)
+        return x + self.alpha * agreement_mask * residual_value
 
 
 class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
@@ -2145,11 +2281,21 @@ class EGEUNet(nn.Module):
                  input_adaptive_multi_axis_x1_cross_share=False,
                  input_adaptive_multi_axis_x23_descriptor_cross_share=False,
                  cross_feature_gate_sigmoid=True,
-                 cross_feature_gate_kernel='pointwise'):
+                 cross_feature_gate_kernel='pointwise',
+                 use_ega_v4=False):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.use_ega_v4 = use_ega_v4
+        if self.use_ega_v4 and not bridge:
+            raise ValueError('use_ega_v4=True requires bridge=True')
+        if self.use_ega_v4 and not gt_ds:
+            raise ValueError(
+                'use_ega_v4=True requires gt_ds=True to provide prediction logits'
+            )
+        if self.use_ega_v4 and input_channels not in (1, 3):
+            raise ValueError('use_ega_v4=True requires input_channels to be 1 or 3')
         if gab_mode not in ('independent', 'gridding_gab'):
             raise ValueError(
                 "gab_mode must be 'independent' or 'gridding_gab', "
@@ -2415,6 +2561,16 @@ class EGEUNet(nn.Module):
             if isinstance(module, SharedPDirectionalGHPA):
                 module.reset_cross_feature_postmix()
                 module.reset_x1_spatial_adaptive_fusion_gate()
+        # EGA is initialized after the base network.  Forking the RNG keeps
+        # every shared parameter and subsequent DataLoader shuffle identical
+        # to a baseline run with the same seed.
+        if self.use_ega_v4:
+            with torch.random.fork_rng(devices=[]):
+                self.ega_lite1 = EGAAgreement(c_list[0])
+                self.ega_lite2 = EGAAgreement(c_list[1])
+            # Keep the original EGA v4 pyramid construction: E1/E2 consume
+            # levels 1/2 and level 3 is retained as the unused next scale.
+            self.ega_pyramid_level = 3
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -2434,7 +2590,29 @@ class EGEUNet(nn.Module):
             if m.bias is not None:
                 m.bias.data.zero_()
 
+    def _validate_ega_v4_input(self, x):
+        if x.ndim != 4:
+            raise ValueError(f'EGEUNet expects a 4D input tensor, got {x.ndim}D')
+        if x.shape[1] != self.encoder1[0].in_channels:
+            raise ValueError(
+                f'EGEUNet was configured for {self.encoder1[0].in_channels} input '
+                f'channels, but received {x.shape[1]}'
+            )
+        height, width = x.shape[2:]
+        if height < 64 or width < 64 or height % 32 != 0 or width % 32 != 0:
+            raise ValueError(
+                'use_ega_v4=True requires input height and width to be '
+                f'multiples of 32 and at least 64, got {height}x{width}'
+            )
+
     def forward(self, x):
+        if self.use_ega_v4:
+            self._validate_ega_v4_input(x)
+            # Use one input-image Laplacian band, then downsample it for E1
+            # and E2.  This is deliberately not a fresh Laplacian per scale.
+            edge_pyramid = make_base_laplace_pyramid(
+                rgb_to_grayscale(x), level=self.ega_pyramid_level, channels=1
+            )
         
         out = F.gelu(F.max_pool2d(self.ebn1(self.encoder1(x)),2,2))
         t1 = out # b, c0, H/2, W/2
@@ -2481,6 +2659,8 @@ class EGEUNet(nn.Module):
         out2 = F.gelu(F.interpolate(self.dbn4(self.decoder4(out3)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c1, H/4, W/4
         if self.gt_ds: 
             gt_pre2 = self.gt_conv4(out2)
+            if self.use_ega_v4:
+                t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2, out2)
             t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
         else: t2 = self.GAB2(t3, t2)
@@ -2489,6 +2669,8 @@ class EGEUNet(nn.Module):
         out1 = F.gelu(F.interpolate(self.dbn5(self.decoder5(out2)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c0, H/2, W/2
         if self.gt_ds: 
             gt_pre1 = self.gt_conv5(out1)
+            if self.use_ega_v4:
+                t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1, out1)
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
         else: t1 = self.GAB1(t2, t1)
