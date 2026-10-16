@@ -172,6 +172,17 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
     },
+    # Cross share plus an XY branch for x1 only: adaptive average-pool to
+    # 8x8, DWConv3x3 -> GELU -> Conv1x1, bilinear upsample, and multiplication
+    # with x1. Its result is added to x1's regular cross-share fusion.
+    'gsab-cross-share-x1-spatial-pool': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+    },
     # Cross share plus an XY branch for x1 only: adaptive max-pool to 8x8,
     # DWConv3x3 -> GELU -> Conv1x1, bilinear upsample, and multiplication
     # with x1.  Its result is added to x1's regular cross-share fusion.
