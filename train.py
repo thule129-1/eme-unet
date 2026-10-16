@@ -536,8 +536,10 @@ def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
     config.model_config = dict(config.model_config)
     config.model_config.update(ABLATION_OPTIONS[args.ghpa_ablation])
-    if args.ega_v4:
+    if args.ega_v4 or args.ega_v4_e2_only:
         config.model_config['use_ega_v4'] = True
+    if args.ega_v4_e2_only:
+        config.model_config['use_ega_v4_e2_only'] = True
 
     if args.dataset is not None:
         config.datasets = args.dataset
@@ -825,6 +827,13 @@ if __name__ == '__main__':
         help=(
             'Enable decoder-conditioned EGA v4 at E1 and E2 while retaining '
             'the selected GHPA variant and all GAB modules.'
+        ),
+    )
+    parser.add_argument(
+        '--ega-v4-e2-only', action='store_true',
+        help=(
+            'Enable EGA v4 only at E2 (the H/4 skip). This implies EGA v4 '
+            'and leaves E1 (the H/2 skip) unchanged.'
         ),
     )
     parser.add_argument(

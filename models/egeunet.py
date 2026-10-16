@@ -2282,12 +2282,18 @@ class EGEUNet(nn.Module):
                  input_adaptive_multi_axis_x23_descriptor_cross_share=False,
                  cross_feature_gate_sigmoid=True,
                  cross_feature_gate_kernel='pointwise',
-                 use_ega_v4=False):
+                 use_ega_v4=False,
+                 use_ega_v4_e2_only=False):
         super().__init__()
 
         self.bridge = bridge
         self.gt_ds = gt_ds
         self.use_ega_v4 = use_ega_v4
+        self.use_ega_v4_e2_only = use_ega_v4_e2_only
+        if self.use_ega_v4_e2_only and not self.use_ega_v4:
+            raise ValueError(
+                'use_ega_v4_e2_only=True requires use_ega_v4=True'
+            )
         if self.use_ega_v4 and not bridge:
             raise ValueError('use_ega_v4=True requires bridge=True')
         if self.use_ega_v4 and not gt_ds:
@@ -2566,7 +2572,13 @@ class EGEUNet(nn.Module):
         # to a baseline run with the same seed.
         if self.use_ega_v4:
             with torch.random.fork_rng(devices=[]):
-                self.ega_lite1 = EGAAgreement(c_list[0])
+                if self.use_ega_v4_e2_only:
+                    # Consume E1's initialization so E2 begins from exactly
+                    # the same random state as E2 in the E1+E2 variant.
+                    # E1 is deliberately not registered or used.
+                    EGAAgreement(c_list[0])
+                else:
+                    self.ega_lite1 = EGAAgreement(c_list[0])
                 self.ega_lite2 = EGAAgreement(c_list[1])
             # Keep the original EGA v4 pyramid construction: E1/E2 consume
             # levels 1/2 and level 3 is retained as the unused next scale.
@@ -2669,7 +2681,7 @@ class EGEUNet(nn.Module):
         out1 = F.gelu(F.interpolate(self.dbn5(self.decoder5(out2)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c0, H/2, W/2
         if self.gt_ds: 
             gt_pre1 = self.gt_conv5(out1)
-            if self.use_ega_v4:
+            if self.use_ega_v4 and not self.use_ega_v4_e2_only:
                 t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1, out1)
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
