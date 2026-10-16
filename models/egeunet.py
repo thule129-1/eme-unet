@@ -700,12 +700,14 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_qkv_attention=False,
                  cross_feature_x1_spatial_pool=False,
                  cross_feature_x1_spatial_max_pool=False,
+                 cross_feature_x1_spatial_max_pool_kernel=None,
                  cross_feature_x1_spatial_low_rank_projection=False,
                  cross_feature_x1_half_resolution_pool_fusion=False,
                  cross_feature_x1_half_resolution_pool_projected_fusion=False,
                  cross_feature_x1_fixed8_pool_projected_fusion=False,
                  cross_feature_group_weighted_max_pool_fusion=False,
                  cross_feature_fusion_bottleneck_max_pool=False,
+                 cross_feature_fusion_bottleneck_max_pool_kernel=None,
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_spatial_pool_local_fusion=False,
@@ -713,6 +715,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_x1_spatial_pool_axial_weighted_sum=False,
                  cross_feature_x1_spatial_pool_adaptive_fusion=False,
                  cross_feature_x123_spatial_pool=False,
+                 cross_feature_x123_spatial_max_pool_kernel=None,
                  cross_feature_x123_spatial_alpha=False,
                  cross_feature_x4_spatial_pool=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
@@ -839,6 +842,18 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_fusion_bottleneck_max_pool requires "
                 "cross_feature_gate=True"
             )
+        if cross_feature_fusion_bottleneck_max_pool_kernel is not None:
+            if not cross_feature_fusion_bottleneck_max_pool:
+                raise ValueError(
+                    "cross_feature_fusion_bottleneck_max_pool_kernel requires "
+                    "cross_feature_fusion_bottleneck_max_pool=True"
+                )
+            if (not isinstance(cross_feature_fusion_bottleneck_max_pool_kernel, int)
+                    or cross_feature_fusion_bottleneck_max_pool_kernel <= 0):
+                raise ValueError(
+                    "cross_feature_fusion_bottleneck_max_pool_kernel must be "
+                    "a positive integer"
+                )
         if (cross_feature_x1_half_resolution_pool_fusion and any((
                 cross_feature_x1_spatial_pool,
                 cross_feature_x1_half_resolution_pool_projected_fusion,
@@ -903,6 +918,23 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_x1_spatial_max_pool requires "
                 "cross_feature_x1_spatial_pool=True"
             )
+        if cross_feature_x1_spatial_max_pool_kernel is not None:
+            if not cross_feature_x1_spatial_pool:
+                raise ValueError(
+                    "cross_feature_x1_spatial_max_pool_kernel requires "
+                    "cross_feature_x1_spatial_pool=True"
+                )
+            if (not isinstance(cross_feature_x1_spatial_max_pool_kernel, int)
+                    or cross_feature_x1_spatial_max_pool_kernel <= 0):
+                raise ValueError(
+                    "cross_feature_x1_spatial_max_pool_kernel must be a "
+                    "positive integer"
+                )
+            if cross_feature_x1_spatial_max_pool:
+                raise ValueError(
+                    "select either adaptive 8x8 max pooling or scheduled "
+                    "kernel max pooling, not both"
+                )
         if (cross_feature_x1_spatial_max_pool
                 and cross_feature_x1_avg_max_spatial_pool):
             raise ValueError(
@@ -980,6 +1012,18 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross_feature_x123_spatial_pool requires cross_feature_gate=True"
             )
+        if cross_feature_x123_spatial_max_pool_kernel is not None:
+            if not cross_feature_x123_spatial_pool:
+                raise ValueError(
+                    "cross_feature_x123_spatial_max_pool_kernel requires "
+                    "cross_feature_x123_spatial_pool=True"
+                )
+            if (not isinstance(cross_feature_x123_spatial_max_pool_kernel, int)
+                    or cross_feature_x123_spatial_max_pool_kernel <= 0):
+                raise ValueError(
+                    "cross_feature_x123_spatial_max_pool_kernel must be a "
+                    "positive integer"
+                )
         if (cross_feature_x123_spatial_alpha
                 and not cross_feature_x123_spatial_pool):
             raise ValueError(
@@ -1164,6 +1208,9 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_x1_spatial_max_pool = (
             cross_feature_x1_spatial_max_pool
         )
+        self.cross_feature_x1_spatial_max_pool_kernel = (
+            cross_feature_x1_spatial_max_pool_kernel
+        )
         self.cross_feature_x1_spatial_low_rank_projection = (
             cross_feature_x1_spatial_low_rank_projection
         )
@@ -1181,6 +1228,9 @@ class SharedPDirectionalGHPA(nn.Module):
         )
         self.cross_feature_fusion_bottleneck_max_pool = (
             cross_feature_fusion_bottleneck_max_pool
+        )
+        self.cross_feature_fusion_bottleneck_max_pool_kernel = (
+            cross_feature_fusion_bottleneck_max_pool_kernel
         )
         self.cross_feature_x1_dual_resolution_spatial_pool = (
             cross_feature_x1_dual_resolution_spatial_pool
@@ -1201,6 +1251,9 @@ class SharedPDirectionalGHPA(nn.Module):
             cross_feature_x1_spatial_pool_adaptive_fusion
         )
         self.cross_feature_x123_spatial_pool = cross_feature_x123_spatial_pool
+        self.cross_feature_x123_spatial_max_pool_kernel = (
+            cross_feature_x123_spatial_max_pool_kernel
+        )
         self.cross_feature_x123_spatial_alpha = cross_feature_x123_spatial_alpha
         self.cross_feature_x4_spatial_pool = cross_feature_x4_spatial_pool
         self.cross_feature_x1_spatial_pool_sigmoid = (
@@ -1342,7 +1395,15 @@ class SharedPDirectionalGHPA(nn.Module):
                 # A compact XY spatial branch for x1 only.  It restores
                 # low-resolution spatial context without reintroducing the
                 # learned spatial-prior tensor used by the paper GHPA.
-                self.x1_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                if self.cross_feature_x1_spatial_max_pool_kernel is None:
+                    self.x1_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                else:
+                    # Match EGE-UNet's encoder downsampling: non-overlapping
+                    # MaxPool windows with kernel_size == stride and no padding.
+                    kernel_size = self.cross_feature_x1_spatial_max_pool_kernel
+                    self.x1_spatial_pool = nn.MaxPool2d(
+                        kernel_size=kernel_size, stride=kernel_size,
+                    )
                 if (self.cross_feature_x1_spatial_max_pool
                         or self.cross_feature_x1_avg_max_spatial_pool):
                     self.x1_spatial_max_pool = nn.AdaptiveMaxPool2d((8, 8))
@@ -1475,12 +1536,20 @@ class SharedPDirectionalGHPA(nn.Module):
                 )
             if self.cross_feature_fusion_bottleneck_max_pool:
                 # Fusion is compressed at native resolution before MaxPool.
-                # Its 8x8 bottleneck is spatially transformed, restored to C
-                # channels, and used as a residual multiplicative map.
+                # The context branch is either adaptive 8x8 pooling or an
+                # EGE-style fixed-window MaxPool, then returns to C channels.
                 self.fusion_bottleneck_reduce = nn.Conv2d(
                     dim_in, c_dim_in, kernel_size=1, bias=True,
                 )
-                self.fusion_bottleneck_max_pool = nn.AdaptiveMaxPool2d((8, 8))
+                if self.cross_feature_fusion_bottleneck_max_pool_kernel is None:
+                    self.fusion_bottleneck_max_pool = nn.AdaptiveMaxPool2d(
+                        (8, 8)
+                    )
+                else:
+                    kernel_size = self.cross_feature_fusion_bottleneck_max_pool_kernel
+                    self.fusion_bottleneck_max_pool = nn.MaxPool2d(
+                        kernel_size=kernel_size, stride=kernel_size,
+                    )
                 self.fusion_bottleneck_projection = nn.Sequential(
                     nn.Conv2d(
                         c_dim_in, c_dim_in, kernel_size=3, padding=1,
@@ -1566,7 +1635,13 @@ class SharedPDirectionalGHPA(nn.Module):
                 # x1/x2/x3 each receive their own coarse XY branch.  The
                 # projectors deliberately remain group-specific, like the
                 # directional feature projectors in the cross-share block.
-                self.x123_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                if self.cross_feature_x123_spatial_max_pool_kernel is None:
+                    self.x123_spatial_pool = nn.AdaptiveAvgPool2d((8, 8))
+                else:
+                    kernel_size = self.cross_feature_x123_spatial_max_pool_kernel
+                    self.x123_spatial_pool = nn.MaxPool2d(
+                        kernel_size=kernel_size, stride=kernel_size,
+                    )
                 self.x123_spatial_projection = nn.ModuleList([
                     nn.Sequential(
                         nn.Conv2d(
@@ -2353,6 +2428,8 @@ class EGEUNet(nn.Module):
     
     def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64],
                  bridge=True, gt_ds=True, encoder4_feature_kernel_sizes=(3, 3, 3),
+                 x1_spatial_max_pool_strides=None,
+                 fusion_bottleneck_max_pool_strides=None,
                  gab_pooled_pyramid_stages=(),
                  gab_mode='independent',
                  gab_dilation_lists=((1, 2, 5, 7),) * 5,
@@ -2455,6 +2532,37 @@ class EGEUNet(nn.Module):
         self.gab_dilation_lists = tuple(
             tuple(dilation_list) for dilation_list in gab_dilation_lists
         )
+        if x1_spatial_max_pool_strides is not None:
+            x1_spatial_max_pool_strides = tuple(x1_spatial_max_pool_strides)
+            if (len(x1_spatial_max_pool_strides) != 3
+                    or any(not isinstance(stride, int) or stride <= 0
+                           for stride in x1_spatial_max_pool_strides)):
+                raise ValueError(
+                    "x1_spatial_max_pool_strides must contain three positive "
+                    "integer strides for 32x32, 16x16, and H/32 blocks"
+                )
+        self.x1_spatial_max_pool_strides = x1_spatial_max_pool_strides
+        if fusion_bottleneck_max_pool_strides is not None:
+            fusion_bottleneck_max_pool_strides = tuple(
+                fusion_bottleneck_max_pool_strides
+            )
+            if (len(fusion_bottleneck_max_pool_strides) != 3
+                    or any(not isinstance(stride, int) or stride <= 0
+                           for stride in fusion_bottleneck_max_pool_strides)):
+                raise ValueError(
+                    "fusion_bottleneck_max_pool_strides must contain three "
+                    "positive integer strides for 32x32, 16x16, and H/32 "
+                    "blocks"
+                )
+        self.fusion_bottleneck_max_pool_strides = (
+            fusion_bottleneck_max_pool_strides
+        )
+        if (self.fusion_bottleneck_max_pool_strides is not None
+                and not cross_feature_fusion_bottleneck_max_pool):
+            raise ValueError(
+                "fusion_bottleneck_max_pool_strides requires "
+                "cross_feature_fusion_bottleneck_max_pool=True"
+            )
         invalid_gab_stages = set(gab_pooled_pyramid_stages).difference({1, 2, 3, 4, 5})
         if invalid_gab_stages:
             raise ValueError(
@@ -2526,7 +2634,9 @@ class EGEUNet(nn.Module):
         def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3),
                  use_x1_dual_resolution_pool=False,
                  use_x1_avg_max_pool=False,
-                 enable_x1_spatial_branch=True):
+                 enable_x1_spatial_branch=True,
+                 x1_spatial_max_pool_stride=None,
+                 fusion_bottleneck_max_pool_stride=None):
             if use_original_ghpa:
                 return Grouped_multi_axis_Hadamard_Product_Attention(
                     dim_in, dim_out
@@ -2572,6 +2682,12 @@ class EGEUNet(nn.Module):
                     cross_feature_x1_spatial_max_pool
                     and enable_x1_spatial_branch
                 ),
+                cross_feature_x1_spatial_max_pool_kernel=(
+                    x1_spatial_max_pool_stride
+                    if (cross_feature_x1_spatial_pool
+                        and enable_x1_spatial_branch)
+                    else None
+                ),
                 cross_feature_x1_spatial_low_rank_projection=(
                     cross_feature_x1_spatial_low_rank_projection
                 ),
@@ -2589,6 +2705,10 @@ class EGEUNet(nn.Module):
                 ),
                 cross_feature_fusion_bottleneck_max_pool=(
                     cross_feature_fusion_bottleneck_max_pool
+                ),
+                cross_feature_fusion_bottleneck_max_pool_kernel=(
+                    fusion_bottleneck_max_pool_stride
+                    if cross_feature_fusion_bottleneck_max_pool else None
                 ),
                 cross_feature_x1_dual_resolution_spatial_pool=(
                     cross_feature_x1_dual_resolution_spatial_pool
@@ -2611,6 +2731,10 @@ class EGEUNet(nn.Module):
                     cross_feature_x1_spatial_pool_adaptive_fusion
                 ),
                 cross_feature_x123_spatial_pool=cross_feature_x123_spatial_pool,
+                cross_feature_x123_spatial_max_pool_kernel=(
+                    x1_spatial_max_pool_stride
+                    if cross_feature_x123_spatial_pool else None
+                ),
                 cross_feature_x123_spatial_alpha=(
                     cross_feature_x123_spatial_alpha
                 ),
@@ -2645,16 +2769,43 @@ class EGEUNet(nn.Module):
                 c_list[2], c_list[3], encoder4_feature_kernel_sizes,
                 use_x1_dual_resolution_pool=True,
                 use_x1_avg_max_pool=True,
+                x1_spatial_max_pool_stride=(
+                    None if self.x1_spatial_max_pool_strides is None
+                    else self.x1_spatial_max_pool_strides[0]
+                ),
+                fusion_bottleneck_max_pool_stride=(
+                    None if self.fusion_bottleneck_max_pool_strides is None
+                    else self.fusion_bottleneck_max_pool_strides[0]
+                ),
             ),
         )
         self.encoder5 = nn.Sequential(
             ghpa(
-                c_list[3], c_list[4], use_x1_dual_resolution_pool=True,
+                c_list[3], c_list[4],
+                use_x1_dual_resolution_pool=True,
                 use_x1_avg_max_pool=True,
+                x1_spatial_max_pool_stride=(
+                    None if self.x1_spatial_max_pool_strides is None
+                    else self.x1_spatial_max_pool_strides[1]
+                ),
+                fusion_bottleneck_max_pool_stride=(
+                    None if self.fusion_bottleneck_max_pool_strides is None
+                    else self.fusion_bottleneck_max_pool_strides[1]
+                ),
             ),
         )
         self.encoder6 = nn.Sequential(
-            ghpa(c_list[4], c_list[5]),
+            ghpa(
+                c_list[4], c_list[5],
+                x1_spatial_max_pool_stride=(
+                    None if self.x1_spatial_max_pool_strides is None
+                    else self.x1_spatial_max_pool_strides[2]
+                ),
+                fusion_bottleneck_max_pool_stride=(
+                    None if self.fusion_bottleneck_max_pool_strides is None
+                    else self.fusion_bottleneck_max_pool_strides[2]
+                ),
+            ),
         )
 
         if bridge and not self.use_ega_decoder_multidilation_fusion:
@@ -2703,22 +2854,49 @@ class EGEUNet(nn.Module):
                 enable_x1_spatial_branch=(
                     not self.use_ega_decoder_multidilation_fusion
                 ),
+                x1_spatial_max_pool_stride=(
+                    None if self.x1_spatial_max_pool_strides is None
+                    else self.x1_spatial_max_pool_strides[2]
+                ),
+                fusion_bottleneck_max_pool_stride=(
+                    None if self.fusion_bottleneck_max_pool_strides is None
+                    else self.fusion_bottleneck_max_pool_strides[2]
+                ),
             ),
         )
         self.decoder2 = nn.Sequential(
+            # Upsampling to H/16 occurs after this GHPA, so it still sees H/32.
             ghpa(
                 c_list[4], c_list[3],
                 enable_x1_spatial_branch=(
                     not self.use_ega_decoder_multidilation_fusion
                 ),
+                x1_spatial_max_pool_stride=(
+                    None if self.x1_spatial_max_pool_strides is None
+                    else self.x1_spatial_max_pool_strides[2]
+                ),
+                fusion_bottleneck_max_pool_stride=(
+                    None if self.fusion_bottleneck_max_pool_strides is None
+                    else self.fusion_bottleneck_max_pool_strides[2]
+                ),
             ),
         )
         self.decoder3 = nn.Sequential(
+            # Upsampling to H/8 occurs after this GHPA, so it sees H/16.
             ghpa(
-                c_list[3], c_list[2], use_x1_dual_resolution_pool=True,
+                c_list[3], c_list[2],
+                use_x1_dual_resolution_pool=True,
                 use_x1_avg_max_pool=True,
                 enable_x1_spatial_branch=(
                     not self.use_ega_decoder_multidilation_fusion
+                ),
+                x1_spatial_max_pool_stride=(
+                    None if self.x1_spatial_max_pool_strides is None
+                    else self.x1_spatial_max_pool_strides[1]
+                ),
+                fusion_bottleneck_max_pool_stride=(
+                    None if self.fusion_bottleneck_max_pool_strides is None
+                    else self.fusion_bottleneck_max_pool_strides[1]
                 ),
             ),
         )

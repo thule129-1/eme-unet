@@ -189,6 +189,42 @@ ABLATION_OPTIONS = {
         'share_cross_feature_projector': True,
         'cross_feature_x1_spatial_pool': True,
     },
+    # Replace X1's AdaptiveAvgPool(8x8) context with EGE-style fixed-window
+    # MaxPool. The kernel/stride schedule follows 32x32/16x16/8x8 maps:
+    # 3/2/1, respectively. The DWConv3x3 -> GELU -> Conv1x1 projector and
+    # bilinear restoration are unchanged.
+    'gsab-cross-share-x1-spatial-maxpool2d-321': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (3, 2, 1),
+    },
+    # Same fixed-window MaxPool branch, but use 2/2/1 at the
+    # 32x32/16x16/8x8 maps to retain a denser 16x16 context at 32x32.
+    'gsab-cross-share-x1-spatial-maxpool2d-221': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (2, 2, 1),
+    },
+    # Extend the 2/2/1 fixed-window MaxPool spatial residual from x1 to all
+    # three directional groups. X1, x2, and x3 keep independent spatial
+    # projectors, then each residual is added to its own cross-share fusion.
+    'gsab-cross-share-x123-spatial-maxpool2d-221': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x123_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (2, 2, 1),
+    },
     # Cross share plus an XY branch for x1 only: adaptive max-pool to 8x8,
     # DWConv3x3 -> GELU -> Conv1x1, bilinear upsample, and multiplication
     # with x1.  Its result is added to x1's regular cross-share fusion.
@@ -281,6 +317,18 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
         'cross_feature_fusion_bottleneck_max_pool': True,
+    },
+    # Concatenate all four processed groups, use a 1x1 C-to-C/4 bottleneck,
+    # then apply EGE-style fixed MaxPool2d windows (3/2/1 at 32/16/8 maps).
+    # DWConv3x3 -> GELU -> Conv1x1 restores C channels for F + F * M.
+    'gsab-cross-share-fusion-bottleneck-maxpool2d-321': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_fusion_bottleneck_max_pool': True,
+        'fusion_bottleneck_max_pool_strides': (3, 2, 1),
     },
     # Keep the x1-only 8x8 spatial residual, but process x4 with its own
     # horizontal/vertical feature projectors and the shared cross gate, just
