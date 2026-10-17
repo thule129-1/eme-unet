@@ -57,6 +57,30 @@ def make_laplace(img, channels):
     return img - up
 
 
+def make_laplace_pyramid(img, level, channels):
+    """Build the per-scale Laplacian bands used by EGA v2.
+
+    Unlike ``make_base_laplace_pyramid`` (the EGA v4 formulation), each
+    level here is the Laplacian residual of the progressively low-pass image.
+    """
+    if level < 0:
+        raise ValueError('level must be non-negative')
+    current = img
+    pyramid = []
+    for _ in range(level):
+        filtered = conv_gauss(
+            current, gauss_kernel(channels, current.device, current.dtype)
+        )
+        down = filtered[:, :, ::2, ::2]
+        up = _laplace_upsample(down, channels)
+        if up.shape[2:] != current.shape[2:]:
+            up = F.interpolate(up, size=current.shape[2:])
+        pyramid.append(current - up)
+        current = down
+    pyramid.append(current)
+    return pyramid
+
+
 def make_base_laplace_pyramid(img, level, channels):
     """Downsample one input-image edge band for every EGA v4 scale."""
     if level < 0:
@@ -67,6 +91,77 @@ def make_base_laplace_pyramid(img, level, channels):
         current = F.avg_pool2d(current, kernel_size=2, stride=2)
         pyramid.append(current)
     return pyramid
+
+
+class EGALite(nn.Module):
+    """EGA v2: learn an edge-and-boundary residual for an encoder skip."""
+
+    def __init__(self, channels, eps=1e-6):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('EGALite channels must be positive')
+        if eps <= 0:
+            raise ValueError('EGALite eps must be positive')
+        self.eps = eps
+        self.alpha = nn.Parameter(torch.tensor(1.0))
+        self.fusion = nn.Conv2d(
+            2 * channels, channels, kernel_size=1, groups=1, bias=True
+        )
+        # EGA v2 starts as an exact identity so its checkpoints can be
+        # compared fairly with the baseline model.
+        nn.init.zeros_(self.fusion.weight)
+        nn.init.zeros_(self.fusion.bias)
+
+    def _normalize_spatial(self, x):
+        x_min = x.amin(dim=(2, 3), keepdim=True)
+        x_max = x.amax(dim=(2, 3), keepdim=True)
+        return (x - x_min) / (x_max - x_min + self.eps)
+
+    def forward(self, x, edge_feature, pred):
+        tensors = {'x': x, 'edge_feature': edge_feature, 'pred': pred}
+        for name, tensor in tensors.items():
+            if tensor.ndim != 4:
+                raise ValueError(
+                    f'EGALite expects {name} to be 4D, got {tensor.ndim}D'
+                )
+        if x.shape[0] != edge_feature.shape[0] or x.shape[0] != pred.shape[0]:
+            raise ValueError('EGALite inputs must have the same batch size')
+        if x.shape[1] != self.fusion.out_channels:
+            raise ValueError(
+                f'EGALite was configured for {self.fusion.out_channels} x channels, '
+                f'but received {x.shape[1]}'
+            )
+        if x.shape[2] < 3 or x.shape[3] < 3:
+            raise ValueError(
+                'EGALite requires encoder feature height and width to be at least '
+                '3 for Laplacian reflection padding'
+            )
+        if edge_feature.shape[2] == 0 or edge_feature.shape[3] == 0:
+            raise ValueError('EGALite requires a non-empty image edge feature')
+        if edge_feature.shape[1] != 1:
+            raise ValueError('EGALite expects a single-channel image edge feature')
+        if pred.shape[1] != 1:
+            raise ValueError('EGALite expects a single-channel prediction logit')
+        if pred.shape[2:] != x.shape[2:]:
+            raise ValueError('Prediction and encoder feature sizes must match')
+        if x.device != edge_feature.device or x.device != pred.device:
+            raise ValueError('EGALite inputs must be on the same device')
+        if x.dtype != edge_feature.dtype or x.dtype != pred.dtype:
+            raise ValueError('EGALite inputs must have the same dtype')
+
+        # The deep-supervision logits supply guidance only; EGA v2 must not
+        # add a second gradient path through its prediction heads.
+        pred_prob = torch.sigmoid(pred.detach())
+        edge_map = F.interpolate(
+            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=False
+        )
+        boundary_map = make_laplace(pred_prob, 1)
+        edge_attention = self._normalize_spatial(torch.abs(edge_map))
+        boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
+        guided = torch.cat(
+            (x * edge_attention, x * boundary_attention), dim=1
+        )
+        return x + self.alpha * self.fusion(guided)
 
 
 class DepthWiseConv2d(nn.Module):
@@ -2673,6 +2768,7 @@ class EGEUNet(nn.Module):
                  input_adaptive_multi_axis_x23_descriptor_cross_share=False,
                  cross_feature_gate_sigmoid=True,
                  cross_feature_gate_kernel='pointwise',
+                 use_ega_v2=False,
                  use_ega_v4=False,
                  use_ega_v4_e2_only=False,
                  use_ega_decoder_multidilation_fusion=False,
@@ -2682,11 +2778,20 @@ class EGEUNet(nn.Module):
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.use_ega_v2 = use_ega_v2
         self.use_ega_v4 = use_ega_v4
         self.use_ega_v4_e2_only = use_ega_v4_e2_only
         self.use_ega_decoder_multidilation_fusion = (
             use_ega_decoder_multidilation_fusion
         )
+        if self.use_ega_v2 and self.use_ega_v4:
+            raise ValueError('use_ega_v2 and use_ega_v4 cannot be combined')
+        if (self.use_ega_v2
+                and self.use_ega_decoder_multidilation_fusion):
+            raise ValueError(
+                'use_ega_v2 cannot be combined with '
+                'use_ega_decoder_multidilation_fusion'
+            )
         if self.use_ega_v4_e2_only and not self.use_ega_v4:
             raise ValueError(
                 'use_ega_v4_e2_only=True requires use_ega_v4=True'
@@ -2705,6 +2810,14 @@ class EGEUNet(nn.Module):
             )
         if self.use_ega_v4 and input_channels not in (1, 3):
             raise ValueError('use_ega_v4=True requires input_channels to be 1 or 3')
+        if self.use_ega_v2 and not bridge:
+            raise ValueError('use_ega_v2=True requires bridge=True')
+        if self.use_ega_v2 and not gt_ds:
+            raise ValueError(
+                'use_ega_v2=True requires gt_ds=True to provide prediction logits'
+            )
+        if self.use_ega_v2 and input_channels not in (1, 3):
+            raise ValueError('use_ega_v2=True requires input_channels to be 1 or 3')
         if (self.use_ega_decoder_multidilation_fusion
                 and not gt_ds):
             raise ValueError(
@@ -3246,7 +3359,17 @@ class EGEUNet(nn.Module):
         # EGA is initialized after the base network.  Forking the RNG keeps
         # every shared parameter and subsequent DataLoader shuffle identical
         # to a baseline run with the same seed.
-        if self.use_ega_v4:
+        if self.use_ega_v2:
+            # EGA v2 refines exactly the shallow E2 and E1 skips, preserving
+            # both GAB modules and their deep-supervision logits.
+            with torch.random.fork_rng(devices=[]):
+                self.ega_lite1 = EGALite(c_list[0])
+                self.ega_lite2 = EGALite(c_list[1])
+            # Levels 1 and 2 match E1 (H/2) and E2 (H/4); level 3 is the
+            # final low-pass level needed to construct the second band.
+            self.ega_pyramid_level = 3
+            print('EGA v2 was used')
+        elif self.use_ega_v4:
             with torch.random.fork_rng(devices=[]):
                 if self.use_ega_v4_e2_only:
                     # Consume E1's initialization so E2 begins from exactly
@@ -3311,8 +3434,29 @@ class EGEUNet(nn.Module):
                 f'of 32 and at least {min_size}, got {height}x{width}'
             )
 
+    def _validate_ega_v2_input(self, x):
+        if x.ndim != 4:
+            raise ValueError(f'EGEUNet expects a 4D input tensor, got {x.ndim}D')
+        if x.shape[1] != self.encoder1[0].in_channels:
+            raise ValueError(
+                f'EGEUNet was configured for {self.encoder1[0].in_channels} input '
+                f'channels, but received {x.shape[1]}'
+            )
+        height, width = x.shape[2:]
+        if (height < 64 or width < 64
+                or height % 32 != 0 or width % 32 != 0):
+            raise ValueError(
+                'use_ega_v2=True requires input height and width to be multiples '
+                f'of 32 and at least 64, got {height}x{width}'
+            )
+
     def forward(self, x):
-        if (self.use_ega_v4
+        if self.use_ega_v2:
+            self._validate_ega_v2_input(x)
+            edge_pyramid = make_laplace_pyramid(
+                rgb_to_grayscale(x), level=self.ega_pyramid_level, channels=1
+            )
+        elif (self.use_ega_v4
                 or self.use_ega_decoder_multidilation_fusion):
             self._validate_ega_v4_input(x)
             # Use one input-image Laplacian band, then downsample it for the
@@ -3397,7 +3541,9 @@ class EGEUNet(nn.Module):
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
         elif self.gt_ds:
             gt_pre2 = self.gt_conv4(out2)
-            if self.use_ega_v4:
+            if self.use_ega_v2:
+                t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2)
+            elif self.use_ega_v4:
                 t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2, out2)
             t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
@@ -3415,7 +3561,9 @@ class EGEUNet(nn.Module):
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
         elif self.gt_ds:
             gt_pre1 = self.gt_conv5(out1)
-            if self.use_ega_v4 and not self.use_ega_v4_e2_only:
+            if self.use_ega_v2:
+                t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1)
+            elif self.use_ega_v4 and not self.use_ega_v4_e2_only:
                 t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1, out1)
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)

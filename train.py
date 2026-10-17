@@ -707,6 +707,7 @@ GHPA_ONLY_BASELINE_MODEL_SETTINGS = {
     'gab_pooled_pyramid_stages': (),
     'gab_mode': 'independent',
     'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+    'use_ega_v2': False,
     'use_ega_v4': False,
     'use_ega_v4_e2_only': False,
     'use_ega_decoder_multidilation_fusion': False,
@@ -725,13 +726,15 @@ ABLATION_OPTIONS['gsab-cross-3x3-local-shared'] = (
 def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
     if (args.ghpa_ablation in GHPA_ONLY_ABLATIONS
-            and (args.ega_v4 or args.ega_v4_e2_only)):
+            and (args.ega_v2 or args.ega_v4 or args.ega_v4_e2_only)):
         raise ValueError(
             f"{args.ghpa_ablation} is a GHPA-only ablation and cannot be "
             "combined with EGA"
         )
     config.model_config = dict(config.model_config)
     config.model_config.update(ABLATION_OPTIONS[args.ghpa_ablation])
+    if args.ega_v2:
+        config.model_config['use_ega_v2'] = True
     if args.ega_v4 or args.ega_v4_e2_only:
         config.model_config['use_ega_v4'] = True
     if args.ega_v4_e2_only:
@@ -1028,6 +1031,13 @@ if __name__ == '__main__':
         '--ghpa-ablation', choices=ABLATION_OPTIONS,
         default='gsab',
         help='GHPA ablation variant to train.',
+    )
+    parser.add_argument(
+        '--ega-v2', action='store_true',
+        help=(
+            'Enable EGA v2 at E1 and E2: scale-matched image-edge and '
+            'prediction-boundary residuals before GAB1/GAB2.'
+        ),
     )
     parser.add_argument(
         '--ega-v4', action='store_true',
