@@ -17,10 +17,11 @@ train_model() {
     local ablation="$1"
     local result_dir="$2"
 
-    # Avoid accidentally resuming or mixing an existing experiment.
-    if [[ -e "$result_dir/checkpoints/latest.pth" ]]; then
-        echo "Refusing to resume an existing run: $result_dir" >&2
-        exit 1
+    # A latest checkpoint is written after every epoch. Only final per-image
+    # test metrics prove the run reached checkpoint selection and evaluation.
+    if [[ -e "$result_dir/test_per_image_metrics.csv" ]]; then
+        echo "Skipping completed run: $result_dir"
+        return 0
     fi
 
     "$python_bin" train.py \
@@ -31,6 +32,12 @@ train_model() {
 
 train_model gsab-cross-share-x1-spatial-maxpool2d-321 \
     "results_train_test_18/gsab_cross_share_x1_spatial_maxpool2d_321"
+train_model gsab-cross-share-x1-spatial-avgpool2d-321 \
+    "results_train_test_18/gsab_cross_share_x1_spatial_avgpool2d_321"
+train_model gsab-cross-share-x1-spatial-avg-maxpool2d-ln-fusion-321 \
+    "results_train_test_18/gsab_cross_share_x1_spatial_avg_maxpool2d_ln_fusion_321"
+train_model gsab-cross-share-x1-spatial-maxpool2d-321-axial357 \
+    "results_train_test_18/gsab_cross_share_x1_spatial_maxpool2d_321_axial357"
 train_model gsab-cross-share-x1-spatial-maxpool2d-221 \
     "results_train_test_18/gsab_cross_share_x1_spatial_maxpool2d_221"
 train_model gsab-cross-share-x123-spatial-maxpool2d-221 \

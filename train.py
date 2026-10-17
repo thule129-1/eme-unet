@@ -202,6 +202,44 @@ ABLATION_OPTIONS = {
         'cross_feature_x1_spatial_pool': True,
         'x1_spatial_max_pool_strides': (3, 2, 1),
     },
+    # Match the fixed 3/2/1 spatial-context schedule above, but average each
+    # non-overlapping window instead of retaining its maximum activation.
+    'gsab-cross-share-x1-spatial-avgpool2d-321': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (3, 2, 1),
+        'x1_spatial_fixed_pool_mode': 'avg',
+    },
+    # Apply fixed-window AvgPool2d and MaxPool2d in parallel at 3/2/1,
+    # normalize each pooled map, concatenate them, and learn a 2C-to-C
+    # pointwise fusion before the standard DWConv3x3 -> GELU -> Conv1x1 mask.
+    'gsab-cross-share-x1-spatial-avg-maxpool2d-ln-fusion-321': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (3, 2, 1),
+        'cross_feature_x1_fixed_avg_max_pool_fusion': True,
+    },
+    # Keep X1's fixed-window 3/2/1 MaxPool branch, but use progressively
+    # wider axial feature kernels for its three cross-share groups in every
+    # GHPA: x1 uses 1x3/3x1, x2 uses 1x5/5x1, and x3 uses 1x7/7x1. The
+    # shared 1x1 cross-feature gate is unchanged.
+    'gsab-cross-share-x1-spatial-maxpool2d-321-axial357': {
+        'ghpa_feature_kernel_sizes': (3, 5, 7),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (3, 2, 1),
+    },
     # Same fixed-window MaxPool branch, but use 2/2/1 at the
     # 32x32/16x16/8x8 maps to retain a denser 16x16 context at 32x32.
     'gsab-cross-share-x1-spatial-maxpool2d-221': {
@@ -600,6 +638,15 @@ ABLATION_OPTIONS = {
     },
 }
 
+# These experiments isolate changes inside GHPA/cross-share.  Their decoder
+# GAB configuration must remain the baseline configuration, and EGA must not
+# be enabled through command-line flags.
+GHPA_ONLY_ABLATIONS = frozenset({
+    'gsab-cross-share-x1-spatial-maxpool2d-321-axial357',
+    'gsab-cross-share-x1-spatial-avgpool2d-321',
+    'gsab-cross-share-x1-spatial-avg-maxpool2d-ln-fusion-321',
+})
+
 # Backward-compatible aliases for commands created before the experiments were
 # renamed. New runs should use the two attention names above.
 ABLATION_OPTIONS['gsab-cross-directional-local-shared'] = (
@@ -612,6 +659,12 @@ ABLATION_OPTIONS['gsab-cross-3x3-local-shared'] = (
 
 def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
+    if (args.ghpa_ablation in GHPA_ONLY_ABLATIONS
+            and (args.ega_v4 or args.ega_v4_e2_only)):
+        raise ValueError(
+            f"{args.ghpa_ablation} is a GHPA-only ablation and cannot be "
+            "combined with EGA"
+        )
     config.model_config = dict(config.model_config)
     config.model_config.update(ABLATION_OPTIONS[args.ghpa_ablation])
     if args.ega_v4 or args.ega_v4_e2_only:
