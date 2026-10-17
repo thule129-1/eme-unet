@@ -214,6 +214,21 @@ ABLATION_OPTIONS = {
         'x1_spatial_max_pool_strides': (3, 2, 1),
         'x1_spatial_fixed_pool_mode': 'avg',
     },
+    # Combine the fixed-window AvgPool schedule above with the ordinary
+    # local-fusion-LN residual.  X1 receives a local DWConv3x3 map and a
+    # restored coarse AvgPool map; separate LayerNorms precede their 1x1
+    # fusion.  This deliberately excludes the axial local-fusion variants.
+    'gsab-cross-share-x1-spatial-avgpool2d-321-local-fusion-ln': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (3, 2, 1),
+        'x1_spatial_fixed_pool_mode': 'avg',
+        'cross_feature_x1_spatial_pool_local_fusion': True,
+    },
     # Apply fixed-window AvgPool2d and MaxPool2d in parallel at 3/2/1,
     # normalize each pooled map, concatenate them, and learn a 2C-to-C
     # pointwise fusion before the standard DWConv3x3 -> GELU -> Conv1x1 mask.
@@ -644,6 +659,7 @@ ABLATION_OPTIONS = {
 GHPA_ONLY_ABLATIONS = frozenset({
     'gsab-cross-share-x1-spatial-maxpool2d-321-axial357',
     'gsab-cross-share-x1-spatial-avgpool2d-321',
+    'gsab-cross-share-x1-spatial-avgpool2d-321-local-fusion-ln',
     'gsab-cross-share-x1-spatial-avg-maxpool2d-ln-fusion-321',
 })
 
