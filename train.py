@@ -229,6 +229,39 @@ ABLATION_OPTIONS = {
         'x1_spatial_fixed_pool_mode': 'avg',
         'cross_feature_x1_spatial_pool_local_fusion': True,
     },
+    # Four-group cross-share with an additive local dilated branch after each
+    # group fusion.  There is no X1 spatial-pool branch.  Dilation rates are
+    # resolution-aware: (7,5,2,1) at 32x32, (3,2,1,1) at 16x16, and all ones
+    # at 8x8; X4 therefore cross-shares and retains a local rate-1 residual.
+    'gsab-cross-share-all-groups-dilated-local-7521': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_gate_all_groups': True,
+        'cross_feature_all_groups_dilated_local': True,
+        'cross_feature_all_groups_dilation_rate_schedule': (
+            (7, 5, 2, 1), (3, 2, 1, 1), (1, 1, 1, 1),
+        ),
+    },
+    # Extend the all-group cross-share + dilated-local ablation above with an
+    # X4-only fixed-window AvgPool residual at 3/2/1. The restored XY mask is
+    # multiplied by X4 and added to its cross-share and dilated-local output.
+    'gsab-cross-share-all-groups-dilated-local-7521-x4-avgpool2d-321': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_gate_all_groups': True,
+        'cross_feature_all_groups_dilated_local': True,
+        'cross_feature_all_groups_dilation_rate_schedule': (
+            (7, 5, 2, 1), (3, 2, 1, 1), (1, 1, 1, 1),
+        ),
+        'cross_feature_all_groups_x4_avg_pool': True,
+        'cross_feature_all_groups_x4_avg_pool_strides': (3, 2, 1),
+    },
     # Apply fixed-window AvgPool2d and MaxPool2d in parallel at 3/2/1,
     # normalize each pooled map, concatenate them, and learn a 2C-to-C
     # pointwise fusion before the standard DWConv3x3 -> GELU -> Conv1x1 mask.
@@ -660,8 +693,24 @@ GHPA_ONLY_ABLATIONS = frozenset({
     'gsab-cross-share-x1-spatial-maxpool2d-321-axial357',
     'gsab-cross-share-x1-spatial-avgpool2d-321',
     'gsab-cross-share-x1-spatial-avgpool2d-321-local-fusion-ln',
+    'gsab-cross-share-all-groups-dilated-local-7521',
+    'gsab-cross-share-all-groups-dilated-local-7521-x4-avgpool2d-321',
     'gsab-cross-share-x1-spatial-avg-maxpool2d-ln-fusion-321',
 })
+
+# These settings define the unmodified paper network outside GHPA.  Keep them
+# explicit so a GHPA-only experiment cannot silently inherit a decoder/GAB/EGA
+# change from a future config or ablation entry.
+GHPA_ONLY_BASELINE_MODEL_SETTINGS = {
+    'bridge': True,
+    'gt_ds': True,
+    'gab_pooled_pyramid_stages': (),
+    'gab_mode': 'independent',
+    'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+    'use_ega_v4': False,
+    'use_ega_v4_e2_only': False,
+    'use_ega_decoder_multidilation_fusion': False,
+}
 
 # Backward-compatible aliases for commands created before the experiments were
 # renamed. New runs should use the two attention names above.
@@ -687,6 +736,17 @@ def configure_run(config, args):
         config.model_config['use_ega_v4'] = True
     if args.ega_v4_e2_only:
         config.model_config['use_ega_v4_e2_only'] = True
+    if args.ghpa_ablation in GHPA_ONLY_ABLATIONS:
+        baseline_mismatches = {
+            key: config.model_config.get(key, expected)
+            for key, expected in GHPA_ONLY_BASELINE_MODEL_SETTINGS.items()
+            if config.model_config.get(key, expected) != expected
+        }
+        if baseline_mismatches:
+            raise ValueError(
+                f"{args.ghpa_ablation} must retain the paper baseline outside "
+                f"GHPA; found overrides: {baseline_mismatches}"
+            )
 
     if args.dataset is not None:
         config.datasets = args.dataset

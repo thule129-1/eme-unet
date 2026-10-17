@@ -694,6 +694,10 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_residual_scaling=False,
                  cross_feature_residual_fusion=False,
                  cross_feature_gate_all_groups=False,
+                 cross_feature_all_groups_dilated_local=False,
+                 cross_feature_all_groups_dilation_rates=(1, 1, 1, 1),
+                 cross_feature_all_groups_x4_avg_pool=False,
+                 cross_feature_all_groups_x4_avg_pool_stride=None,
                  cross_feature_x234_local_projectors=False,
                  cross_feature_postmix=False,
                  cross_feature_local_postmix=False,
@@ -786,6 +790,63 @@ class SharedPDirectionalGHPA(nn.Module):
         if cross_feature_gate_all_groups and not cross_feature_gate:
             raise ValueError(
                 "cross_feature_gate_all_groups requires cross_feature_gate=True"
+            )
+        if (len(cross_feature_all_groups_dilation_rates) != 4
+                or any(not isinstance(rate, int) or rate <= 0
+                       for rate in cross_feature_all_groups_dilation_rates)):
+            raise ValueError(
+                "cross_feature_all_groups_dilation_rates must contain four "
+                "positive integer dilation rates"
+            )
+        if (cross_feature_all_groups_dilated_local
+                and not cross_feature_gate_all_groups):
+            raise ValueError(
+                "cross_feature_all_groups_dilated_local requires "
+                "cross_feature_gate_all_groups=True"
+            )
+        if (cross_feature_all_groups_x4_avg_pool
+                and not cross_feature_all_groups_dilated_local):
+            raise ValueError(
+                "cross_feature_all_groups_x4_avg_pool requires the all-group "
+                "cross-share dilated-local variant"
+            )
+        if cross_feature_all_groups_x4_avg_pool_stride is not None:
+            if not cross_feature_all_groups_x4_avg_pool:
+                raise ValueError(
+                    "cross_feature_all_groups_x4_avg_pool_stride requires "
+                    "cross_feature_all_groups_x4_avg_pool=True"
+                )
+            if (not isinstance(cross_feature_all_groups_x4_avg_pool_stride, int)
+                    or cross_feature_all_groups_x4_avg_pool_stride <= 0):
+                raise ValueError(
+                    "cross_feature_all_groups_x4_avg_pool_stride must be a "
+                    "positive integer"
+                )
+        if (cross_feature_all_groups_x4_avg_pool
+                and cross_feature_all_groups_x4_avg_pool_stride is None):
+            raise ValueError(
+                "cross_feature_all_groups_x4_avg_pool requires a fixed "
+                "AvgPool kernel/stride"
+            )
+        if (cross_feature_all_groups_dilated_local and any((
+                cross_feature_x234_local_projectors,
+                cross_feature_postmix,
+                cross_feature_local_postmix,
+                cross_feature_qkv_attention,
+                cross_feature_residual_scaling,
+                cross_feature_residual_fusion,
+                cross_feature_x1_spatial_pool,
+                cross_feature_x1_half_resolution_pool_fusion,
+                cross_feature_x1_half_resolution_pool_projected_fusion,
+                cross_feature_x1_fixed8_pool_projected_fusion,
+                cross_feature_group_weighted_max_pool_fusion,
+                cross_feature_fusion_bottleneck_max_pool,
+                cross_feature_x123_spatial_pool,
+                cross_feature_x4_spatial_pool,
+        ))):
+            raise ValueError(
+                "cross_feature_all_groups_dilated_local is defined only for "
+                "the plain all-group cross-share fusion without spatial pooling"
             )
         if (cross_feature_x234_local_projectors
                 and not (cross_feature_gate and cross_feature_x1_spatial_pool)):
@@ -1229,6 +1290,18 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_residual_scaling = cross_feature_residual_scaling
         self.cross_feature_residual_fusion = cross_feature_residual_fusion
         self.cross_feature_gate_all_groups = cross_feature_gate_all_groups
+        self.cross_feature_all_groups_dilated_local = (
+            cross_feature_all_groups_dilated_local
+        )
+        self.cross_feature_all_groups_dilation_rates = tuple(
+            cross_feature_all_groups_dilation_rates
+        )
+        self.cross_feature_all_groups_x4_avg_pool = (
+            cross_feature_all_groups_x4_avg_pool
+        )
+        self.cross_feature_all_groups_x4_avg_pool_stride = (
+            cross_feature_all_groups_x4_avg_pool_stride
+        )
         self.cross_feature_x234_local_projectors = (
             cross_feature_x234_local_projectors
         )
@@ -1745,6 +1818,39 @@ class SharedPDirectionalGHPA(nn.Module):
                     )
                     for _ in range(3)
                 ])
+            if self.cross_feature_all_groups_dilated_local:
+                # Every cross-shared group receives an additive local branch.
+                # Its dilation is selected from the feature-map resolution.
+                self.cross_feature_dilated_local_projection = nn.ModuleList([
+                    nn.Sequential(
+                        nn.Conv2d(
+                            c_dim_in, c_dim_in, kernel_size=3,
+                            padding=rate, dilation=rate, groups=c_dim_in,
+                            bias=True,
+                        ),
+                        nn.GELU(),
+                        nn.Conv2d(
+                            c_dim_in, c_dim_in, kernel_size=1, bias=True,
+                        ),
+                    )
+                    for rate in self.cross_feature_all_groups_dilation_rates
+                ])
+            if self.cross_feature_all_groups_x4_avg_pool:
+                # X4 alone receives fixed-window average-pooled XY context.
+                # The restored mask modulates X4 and is added after its
+                # cross-share and local-dilated residuals.
+                pool_stride = self.cross_feature_all_groups_x4_avg_pool_stride
+                self.x4_all_groups_avg_pool = nn.AvgPool2d(
+                    kernel_size=pool_stride, stride=pool_stride,
+                )
+                self.x4_all_groups_avg_projection = nn.Sequential(
+                    nn.Conv2d(
+                        c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                        groups=c_dim_in, bias=True,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                )
         if self.pooled_cross_axis_gate:
             # Each directional group generates its own two raw cross-axis
             # gates from an 8x8 pooled version of its input.  The pointwise
@@ -2106,6 +2212,16 @@ class SharedPDirectionalGHPA(nn.Module):
                 align_corners=True,
             )
             x4_spatial = x4 * spatial_map
+        x4_all_groups_spatial = None
+        if self.cross_feature_all_groups_x4_avg_pool:
+            spatial_map = self.x4_all_groups_avg_projection(
+                self.x4_all_groups_avg_pool(x4)
+            )
+            spatial_map = F.interpolate(
+                spatial_map, size=x4.shape[2:], mode='bilinear',
+                align_corners=True,
+            )
+            x4_all_groups_spatial = x4 * spatial_map
         pooled_cross_axis_maps = None
         pooled_spatial_maps = None
         if self.pooled_cross_axis_gate:
@@ -2261,6 +2377,12 @@ class SharedPDirectionalGHPA(nn.Module):
                             fused = fused + x1_spatial
                     elif x123_spatial is not None:
                         fused = fused + x123_spatial[i]
+                    if self.cross_feature_all_groups_dilated_local:
+                        fused = fused + self.cross_feature_dilated_local_projection[
+                            i
+                        ](feature)
+                    if (i == 3 and x4_all_groups_spatial is not None):
+                        fused = fused + x4_all_groups_spatial
                     outputs.append(fused)
                 continue
 
@@ -2510,6 +2632,12 @@ class EGEUNet(nn.Module):
                  cross_feature_residual_scaling=False,
                  cross_feature_residual_fusion=False,
                  cross_feature_gate_all_groups=False,
+                 cross_feature_all_groups_dilated_local=False,
+                 cross_feature_all_groups_dilation_rate_schedule=(
+                     (7, 5, 2, 1), (3, 2, 1, 1), (1, 1, 1, 1),
+                 ),
+                 cross_feature_all_groups_x4_avg_pool=False,
+                 cross_feature_all_groups_x4_avg_pool_strides=(3, 2, 1),
                  cross_feature_x234_local_projectors=False,
                  cross_feature_postmix=False,
                  cross_feature_local_postmix=False,
@@ -2625,6 +2753,51 @@ class EGEUNet(nn.Module):
                     "integer strides for 32x32, 16x16, and H/32 blocks"
                 )
         self.x1_spatial_max_pool_strides = x1_spatial_max_pool_strides
+        try:
+            cross_feature_all_groups_dilation_rate_schedule = tuple(
+                tuple(rates)
+                for rates in cross_feature_all_groups_dilation_rate_schedule
+            )
+        except TypeError as error:
+            raise ValueError(
+                "cross_feature_all_groups_dilation_rate_schedule must contain "
+                "three four-element dilation-rate tuples"
+            ) from error
+        if (len(cross_feature_all_groups_dilation_rate_schedule) != 3
+                or any(
+                    len(rates) != 4
+                    or any(not isinstance(rate, int) or rate <= 0
+                           for rate in rates)
+                    for rates in cross_feature_all_groups_dilation_rate_schedule
+                )):
+            raise ValueError(
+                "cross_feature_all_groups_dilation_rate_schedule must contain "
+                "three four-element positive-integer tuples for 32x32, "
+                "16x16, and 8x8 GHPA blocks"
+            )
+        self.cross_feature_all_groups_dilation_rate_schedule = (
+            cross_feature_all_groups_dilation_rate_schedule
+        )
+        try:
+            cross_feature_all_groups_x4_avg_pool_strides = tuple(
+                cross_feature_all_groups_x4_avg_pool_strides
+            )
+        except TypeError as error:
+            raise ValueError(
+                "cross_feature_all_groups_x4_avg_pool_strides must contain "
+                "three fixed AvgPool strides"
+            ) from error
+        if (len(cross_feature_all_groups_x4_avg_pool_strides) != 3
+                or any(not isinstance(stride, int) or stride <= 0
+                       for stride in cross_feature_all_groups_x4_avg_pool_strides)):
+            raise ValueError(
+                "cross_feature_all_groups_x4_avg_pool_strides must contain "
+                "three positive integer strides for 32x32, 16x16, and "
+                "8x8 GHPA blocks"
+            )
+        self.cross_feature_all_groups_x4_avg_pool_strides = (
+            cross_feature_all_groups_x4_avg_pool_strides
+        )
         if fusion_bottleneck_max_pool_strides is not None:
             fusion_bottleneck_max_pool_strides = tuple(
                 fusion_bottleneck_max_pool_strides
@@ -2724,7 +2897,9 @@ class EGEUNet(nn.Module):
                  use_x1_avg_max_pool=False,
                  enable_x1_spatial_branch=True,
                  x1_spatial_max_pool_stride=None,
-                 fusion_bottleneck_max_pool_stride=None):
+                 fusion_bottleneck_max_pool_stride=None,
+                 cross_feature_all_groups_dilation_rates=(1, 1, 1, 1),
+                 cross_feature_all_groups_x4_avg_pool_stride=None):
             if use_original_ghpa:
                 return Grouped_multi_axis_Hadamard_Product_Attention(
                     dim_in, dim_out
@@ -2756,6 +2931,19 @@ class EGEUNet(nn.Module):
                 cross_feature_residual_scaling=cross_feature_residual_scaling,
                 cross_feature_residual_fusion=cross_feature_residual_fusion,
                 cross_feature_gate_all_groups=cross_feature_gate_all_groups,
+                cross_feature_all_groups_dilated_local=(
+                    cross_feature_all_groups_dilated_local
+                ),
+                cross_feature_all_groups_dilation_rates=(
+                    cross_feature_all_groups_dilation_rates
+                ),
+                cross_feature_all_groups_x4_avg_pool=(
+                    cross_feature_all_groups_x4_avg_pool
+                ),
+                cross_feature_all_groups_x4_avg_pool_stride=(
+                    cross_feature_all_groups_x4_avg_pool_stride
+                    if cross_feature_all_groups_x4_avg_pool else None
+                ),
                 cross_feature_x234_local_projectors=(
                     cross_feature_x234_local_projectors
                 ),
@@ -2864,6 +3052,12 @@ class EGEUNet(nn.Module):
                 c_list[2], c_list[3], encoder4_feature_kernel_sizes,
                 use_x1_dual_resolution_pool=True,
                 use_x1_avg_max_pool=True,
+                cross_feature_all_groups_dilation_rates=(
+                    self.cross_feature_all_groups_dilation_rate_schedule[0]
+                ),
+                cross_feature_all_groups_x4_avg_pool_stride=(
+                    self.cross_feature_all_groups_x4_avg_pool_strides[0]
+                ),
                 x1_spatial_max_pool_stride=(
                     None if self.x1_spatial_max_pool_strides is None
                     else self.x1_spatial_max_pool_strides[0]
@@ -2879,6 +3073,12 @@ class EGEUNet(nn.Module):
                 c_list[3], c_list[4], other_ghpa_feature_kernel_sizes,
                 use_x1_dual_resolution_pool=True,
                 use_x1_avg_max_pool=True,
+                cross_feature_all_groups_dilation_rates=(
+                    self.cross_feature_all_groups_dilation_rate_schedule[1]
+                ),
+                cross_feature_all_groups_x4_avg_pool_stride=(
+                    self.cross_feature_all_groups_x4_avg_pool_strides[1]
+                ),
                 x1_spatial_max_pool_stride=(
                     None if self.x1_spatial_max_pool_strides is None
                     else self.x1_spatial_max_pool_strides[1]
@@ -2892,6 +3092,12 @@ class EGEUNet(nn.Module):
         self.encoder6 = nn.Sequential(
             ghpa(
                 c_list[4], c_list[5], other_ghpa_feature_kernel_sizes,
+                cross_feature_all_groups_dilation_rates=(
+                    self.cross_feature_all_groups_dilation_rate_schedule[2]
+                ),
+                cross_feature_all_groups_x4_avg_pool_stride=(
+                    self.cross_feature_all_groups_x4_avg_pool_strides[2]
+                ),
                 x1_spatial_max_pool_stride=(
                     None if self.x1_spatial_max_pool_strides is None
                     else self.x1_spatial_max_pool_strides[2]
@@ -2949,6 +3155,12 @@ class EGEUNet(nn.Module):
                 enable_x1_spatial_branch=(
                     not self.use_ega_decoder_multidilation_fusion
                 ),
+                cross_feature_all_groups_dilation_rates=(
+                    self.cross_feature_all_groups_dilation_rate_schedule[2]
+                ),
+                cross_feature_all_groups_x4_avg_pool_stride=(
+                    self.cross_feature_all_groups_x4_avg_pool_strides[2]
+                ),
                 x1_spatial_max_pool_stride=(
                     None if self.x1_spatial_max_pool_strides is None
                     else self.x1_spatial_max_pool_strides[2]
@@ -2965,6 +3177,12 @@ class EGEUNet(nn.Module):
                 c_list[4], c_list[3], other_ghpa_feature_kernel_sizes,
                 enable_x1_spatial_branch=(
                     not self.use_ega_decoder_multidilation_fusion
+                ),
+                cross_feature_all_groups_dilation_rates=(
+                    self.cross_feature_all_groups_dilation_rate_schedule[2]
+                ),
+                cross_feature_all_groups_x4_avg_pool_stride=(
+                    self.cross_feature_all_groups_x4_avg_pool_strides[2]
                 ),
                 x1_spatial_max_pool_stride=(
                     None if self.x1_spatial_max_pool_strides is None
@@ -2984,6 +3202,12 @@ class EGEUNet(nn.Module):
                 use_x1_avg_max_pool=True,
                 enable_x1_spatial_branch=(
                     not self.use_ega_decoder_multidilation_fusion
+                ),
+                cross_feature_all_groups_dilation_rates=(
+                    self.cross_feature_all_groups_dilation_rate_schedule[1]
+                ),
+                cross_feature_all_groups_x4_avg_pool_stride=(
+                    self.cross_feature_all_groups_x4_avg_pool_strides[1]
                 ),
                 x1_spatial_max_pool_stride=(
                     None if self.x1_spatial_max_pool_strides is None
