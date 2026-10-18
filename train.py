@@ -214,6 +214,20 @@ ABLATION_OPTIONS = {
         'x1_spatial_max_pool_strides': (3, 2, 1),
         'x1_spatial_fixed_pool_mode': 'avg',
     },
+    # Keep the fixed AvgPool 3/2/1 context, but bound its restored spatial
+    # mask to [0, 1] before it modulates X1.  This isolates mask bounding
+    # from the later residual-alpha ablation.
+    'gsab-cross-share-x1-spatial-avgpool2d-321-sigmoid': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (3, 2, 1),
+        'x1_spatial_fixed_pool_mode': 'avg',
+        'cross_feature_x1_spatial_pool_sigmoid': True,
+    },
     # Combine the fixed-window AvgPool schedule above with the ordinary
     # local-fusion-LN residual.  X1 receives a local DWConv3x3 map and a
     # restored coarse AvgPool map; separate LayerNorms precede their 1x1
@@ -692,6 +706,7 @@ ABLATION_OPTIONS = {
 GHPA_ONLY_ABLATIONS = frozenset({
     'gsab-cross-share-x1-spatial-maxpool2d-321-axial357',
     'gsab-cross-share-x1-spatial-avgpool2d-321',
+    'gsab-cross-share-x1-spatial-avgpool2d-321-sigmoid',
     'gsab-cross-share-x1-spatial-avgpool2d-321-local-fusion-ln',
     'gsab-cross-share-all-groups-dilated-local-7521',
     'gsab-cross-share-all-groups-dilated-local-7521-x4-avgpool2d-321',
