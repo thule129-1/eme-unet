@@ -214,6 +214,21 @@ ABLATION_OPTIONS = {
         'x1_spatial_max_pool_strides': (3, 2, 1),
         'x1_spatial_fixed_pool_mode': 'avg',
     },
+    # Preserve the X1 fixed AvgPool 3/2/1 branch unchanged. X2 receives a
+    # separate spatial residual: fixed Sobel magnitude sqrt(Gx² + Gy²) ->
+    # DWConv3x3 -> GELU -> Conv1x1. Its output is X2 * Mask2 and is added to
+    # X2's ordinary cross-share fusion.
+    'gsab-cross-share-x1-spatial-avgpool2d-321-x2-sobel-residual': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (3, 2, 1),
+        'x1_spatial_fixed_pool_mode': 'avg',
+        'cross_feature_x2_sobel_residual': True,
+    },
     # Keep the fixed AvgPool 3/2/1 context and its original projector. A
     # parallel fixed depth-wise Sobel Gx/Gy branch is mixed to C channels,
     # then concatenated directly with the restored AvgPool map and fused by a
@@ -722,6 +737,7 @@ ABLATION_OPTIONS = {
 GHPA_ONLY_ABLATIONS = frozenset({
     'gsab-cross-share-x1-spatial-maxpool2d-321-axial357',
     'gsab-cross-share-x1-spatial-avgpool2d-321',
+    'gsab-cross-share-x1-spatial-avgpool2d-321-x2-sobel-residual',
     'gsab-cross-share-x1-spatial-avgpool2d-321-sobel-fusion',
     'gsab-cross-share-x1-spatial-avgpool2d-321-sigmoid',
     'gsab-cross-share-x1-spatial-avgpool2d-321-local-fusion-ln',
