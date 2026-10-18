@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Train the three GHPA-only ISIC2018 ablations sequentially. GAB and EGA are
+# Train GHPA-only ISIC2018 ablations sequentially. GAB and EGA are
 # left at their paper/default settings by omitting every GAB/EGA CLI option.
 set -euo pipefail
 
@@ -34,5 +34,7 @@ train_model gsab-cross-share-x1-spatial-maxpool2d-321-axial357 \
     "results_train_test_18/gsab_cross_share_x1_spatial_maxpool2d_321_axial357"
 train_model gsab-cross-share-x1-spatial-avgpool2d-321 \
     "results_train_test_18/gsab_cross_share_x1_spatial_avgpool2d_321"
+train_model gsab-cross-share-x1-spatial-avgpool2d-321-sigmoid \
+    "results_train_test_18/gsab_cross_share_x1_spatial_avgpool2d_321_sigmoid"
 train_model gsab-cross-share-x1-spatial-avg-maxpool2d-ln-fusion-321 \
     "results_train_test_18/gsab_cross_share_x1_spatial_avg_maxpool2d_ln_fusion_321"

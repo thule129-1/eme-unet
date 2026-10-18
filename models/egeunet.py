@@ -815,6 +815,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_x1_spatial_pool_axial_local_fusion=False,
                  cross_feature_x1_spatial_pool_axial_weighted_sum=False,
                  cross_feature_x1_spatial_pool_adaptive_fusion=False,
+                 cross_feature_x1_spatial_pool_sobel_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_max_pool_kernel=None,
                  cross_feature_x123_spatial_alpha=False,
@@ -1195,6 +1196,12 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_x1_spatial_pool_adaptive_fusion is not "
                 "defined for axial local fusion"
             )
+        if (cross_feature_x1_spatial_pool_sobel_fusion
+                and not cross_feature_x1_spatial_pool):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_sobel_fusion requires "
+                "cross_feature_x1_spatial_pool=True"
+            )
         if cross_feature_x123_spatial_pool and not cross_feature_gate:
             raise ValueError(
                 "cross_feature_x123_spatial_pool requires cross_feature_gate=True"
@@ -1256,6 +1263,21 @@ class SharedPDirectionalGHPA(nn.Module):
             raise ValueError(
                 "cross_feature_x1_spatial_pool_local_fusion is the raw "
                 "R1 * X1 ablation and cannot use the sigmoid/alpha variants"
+            )
+        if (cross_feature_x1_spatial_pool_sobel_fusion and any((
+                cross_feature_x1_spatial_max_pool,
+                cross_feature_x1_spatial_low_rank_projection,
+                cross_feature_x1_dual_resolution_spatial_pool,
+                cross_feature_x1_avg_max_spatial_pool,
+                cross_feature_x1_fixed_avg_max_pool_fusion,
+                cross_feature_x1_spatial_pool_local_fusion,
+                cross_feature_x1_spatial_pool_sigmoid,
+                cross_feature_x1_spatial_pool_alpha,
+        ))):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_sobel_fusion preserves the "
+                "plain AvgPool spatial branch and cannot be combined with "
+                "another X1 spatial-pool formulation"
             )
         if (cross_feature_x1_dual_resolution_spatial_pool
                 and (cross_feature_x1_spatial_pool_local_fusion
@@ -1454,6 +1476,9 @@ class SharedPDirectionalGHPA(nn.Module):
         )
         self.cross_feature_x1_spatial_pool_adaptive_fusion = (
             cross_feature_x1_spatial_pool_adaptive_fusion
+        )
+        self.cross_feature_x1_spatial_pool_sobel_fusion = (
+            cross_feature_x1_spatial_pool_sobel_fusion
         )
         self.cross_feature_x123_spatial_pool = cross_feature_x123_spatial_pool
         self.cross_feature_x123_spatial_max_pool_kernel = (
@@ -1660,6 +1685,32 @@ class SharedPDirectionalGHPA(nn.Module):
                         ),
                         nn.GELU(),
                         nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                    )
+                if self.cross_feature_x1_spatial_pool_sobel_fusion:
+                    # Preserve fixed 3x3 Sobel boundary responses per channel.
+                    # The learned 1x1 projection mixes Gx/Gy back to C before
+                    # fusing them with the existing restored AvgPool map.
+                    sobel_x = torch.tensor([
+                        [-1.0, 0.0, 1.0],
+                        [-2.0, 0.0, 2.0],
+                        [-1.0, 0.0, 1.0],
+                    ]).reshape(1, 1, 3, 3)
+                    sobel_y = torch.tensor([
+                        [-1.0, -2.0, -1.0],
+                        [0.0, 0.0, 0.0],
+                        [1.0, 2.0, 1.0],
+                    ]).reshape(1, 1, 3, 3)
+                    self.register_buffer(
+                        'x1_sobel_kernel_x', sobel_x.repeat(c_dim_in, 1, 1, 1)
+                    )
+                    self.register_buffer(
+                        'x1_sobel_kernel_y', sobel_y.repeat(c_dim_in, 1, 1, 1)
+                    )
+                    self.x1_sobel_projection = nn.Conv2d(
+                        2 * c_dim_in, c_dim_in, kernel_size=1, bias=True,
+                    )
+                    self.x1_sobel_fusion = nn.Conv2d(
+                        2 * c_dim_in, c_dim_in, kernel_size=1, bias=True,
                     )
             if self.cross_feature_x1_half_resolution_pool_fusion:
                 # Fuse detail at X1's native resolution with a context map
@@ -2220,7 +2271,19 @@ class SharedPDirectionalGHPA(nn.Module):
                 spatial_map, size=x1.shape[2:], mode='bilinear',
                 align_corners=True,
             )
-            if self.cross_feature_x1_dual_resolution_spatial_pool:
+            if self.cross_feature_x1_spatial_pool_sobel_fusion:
+                gx = F.conv2d(
+                    x1, self.x1_sobel_kernel_x, padding=1, groups=x1.shape[1]
+                )
+                gy = F.conv2d(
+                    x1, self.x1_sobel_kernel_y, padding=1, groups=x1.shape[1]
+                )
+                sobel_map = self.x1_sobel_projection(torch.cat([gx, gy], dim=1))
+                residual_map = self.x1_sobel_fusion(torch.cat(
+                    [sobel_map, spatial_map], dim=1,
+                ))
+                x1_spatial = x1 * residual_map
+            elif self.cross_feature_x1_dual_resolution_spatial_pool:
                 fine_map = self.x1_spatial_projection_16(
                     self.x1_spatial_pool_16(x1)
                 )
@@ -2752,6 +2815,7 @@ class EGEUNet(nn.Module):
                  cross_feature_x1_spatial_pool_axial_local_fusion=False,
                  cross_feature_x1_spatial_pool_axial_weighted_sum=False,
                  cross_feature_x1_spatial_pool_adaptive_fusion=False,
+                 cross_feature_x1_spatial_pool_sobel_fusion=False,
                  cross_feature_x123_spatial_pool=False,
                  cross_feature_x123_spatial_alpha=False,
                  cross_feature_x4_spatial_pool=False,
@@ -3125,6 +3189,9 @@ class EGEUNet(nn.Module):
                 ),
                 cross_feature_x1_spatial_pool_adaptive_fusion=(
                     cross_feature_x1_spatial_pool_adaptive_fusion
+                ),
+                cross_feature_x1_spatial_pool_sobel_fusion=(
+                    cross_feature_x1_spatial_pool_sobel_fusion
                 ),
                 cross_feature_x123_spatial_pool=cross_feature_x123_spatial_pool,
                 cross_feature_x123_spatial_max_pool_kernel=(
