@@ -177,6 +177,63 @@ class DepthWiseConv2d(nn.Module):
         return self.conv2(self.norm_layer(self.conv1(x)))
 
 
+class TwoBranchDilatedResidualMixer(nn.Module):
+    """RegSeg-inspired local/global dilation mixer for one encoder stage.
+
+    The channels are split into two equal parts after a pointwise projection.
+    One part uses a local 3x3 depth-wise convolution and the other a 3x3
+    dilated depth-wise convolution. A final pointwise layer mixes both views,
+    and the residual preserves the original GHPA feature.
+
+    EGE-UNet already applies GroupNorm and GELU immediately after each
+    encoder stage, so this module deliberately leaves normalization to that
+    existing stage path rather than introducing a second normalization path.
+    """
+
+    def __init__(self, channels, dilations):
+        super().__init__()
+        if channels <= 0 or channels % 2 != 0:
+            raise ValueError(
+                'TwoBranchDilatedResidualMixer channels must be a positive even integer'
+            )
+        if len(dilations) != 2 or any(
+                not isinstance(rate, int) or rate <= 0 for rate in dilations):
+            raise ValueError(
+                'TwoBranchDilatedResidualMixer dilations must contain two '
+                'positive integers'
+            )
+
+        r_local, r_context = dilations
+        half_channels = channels // 2
+        self.channels = channels
+        self.dilations = (r_local, r_context)
+        self.pre_project = nn.Conv2d(channels, channels, kernel_size=1)
+        self.local_conv = nn.Conv2d(
+            half_channels, half_channels, kernel_size=3,
+            padding=r_local, dilation=r_local, groups=half_channels,
+        )
+        self.context_conv = nn.Conv2d(
+            half_channels, half_channels, kernel_size=3,
+            padding=r_context, dilation=r_context, groups=half_channels,
+        )
+        self.post_project = nn.Conv2d(channels, channels, kernel_size=1)
+
+    def forward(self, x):
+        if x.ndim != 4:
+            raise ValueError(
+                'TwoBranchDilatedResidualMixer expects a four-dimensional input'
+            )
+        if x.shape[1] != self.channels:
+            raise ValueError(
+                'TwoBranchDilatedResidualMixer received an unexpected channel count'
+            )
+
+        local, context = torch.chunk(self.pre_project(x), 2, dim=1)
+        local = F.gelu(self.local_conv(local))
+        context = F.gelu(self.context_conv(context))
+        return x + self.post_project(torch.cat((local, context), dim=1))
+
+
 class LayerNorm(nn.Module):
     r""" From ConvNeXt (https://arxiv.org/pdf/2201.03545.pdf)
     """
@@ -823,6 +880,7 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_x4_spatial_pool=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
+                 cross_feature_x1_spatial_pool_learnable_scale=False,
                  pooled_cross_axis_gate=False,
                  pooled_cross_axis_spatial_residual=False,
                  cross_feature_gate_sigmoid=True,
@@ -1270,6 +1328,12 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_x1_spatial_pool_alpha requires "
                 "cross_feature_x1_spatial_pool_sigmoid=True"
             )
+        if (cross_feature_x1_spatial_pool_learnable_scale
+                and not cross_feature_x1_spatial_pool):
+            raise ValueError(
+                "cross_feature_x1_spatial_pool_learnable_scale requires "
+                "cross_feature_x1_spatial_pool=True"
+            )
         if (cross_feature_x1_spatial_pool_local_fusion
                 and (cross_feature_x1_spatial_pool_sigmoid
                      or cross_feature_x1_spatial_pool_alpha)):
@@ -1505,6 +1569,9 @@ class SharedPDirectionalGHPA(nn.Module):
         )
         self.cross_feature_x1_spatial_pool_alpha = (
             cross_feature_x1_spatial_pool_alpha
+        )
+        self.cross_feature_x1_spatial_pool_learnable_scale = (
+            cross_feature_x1_spatial_pool_learnable_scale
         )
         self.pooled_cross_axis_gate = pooled_cross_axis_gate
         self.pooled_cross_axis_spatial_residual = (
@@ -1951,6 +2018,13 @@ class SharedPDirectionalGHPA(nn.Module):
                 # cross-share at initialization.  Alpha learns how much
                 # of its bounded XY branch should be injected.
                 self.x1_spatial_scale = nn.Parameter(torch.zeros(1))
+            if self.cross_feature_x1_spatial_pool_learnable_scale:
+                # A logit keeps the learned X1-residual coefficient strictly
+                # in (0, 1).  sigmoid(12) is effectively the unscaled
+                # residual at initialization while retaining a gradient.
+                self.x1_spatial_residual_scale_logit = nn.Parameter(
+                    torch.full((1,), 12.0)
+                )
             if self.cross_feature_x123_spatial_pool:
                 # x1/x2/x3 each receive their own coarse XY branch.  The
                 # projectors deliberately remain group-specific, like the
@@ -2390,6 +2464,10 @@ class SharedPDirectionalGHPA(nn.Module):
             if (self.cross_feature_x1_spatial_pool_alpha
                     and not self.cross_feature_x1_spatial_pool_local_fusion):
                 x1_spatial = self.x1_spatial_scale * x1_spatial
+            if self.cross_feature_x1_spatial_pool_learnable_scale:
+                x1_spatial = torch.sigmoid(
+                    self.x1_spatial_residual_scale_logit
+                ) * x1_spatial
         x2_sobel_residual = None
         if self.cross_feature_x2_sobel_residual:
             gx = F.conv2d(
@@ -2879,6 +2957,7 @@ class EGEUNet(nn.Module):
                  cross_feature_x123_spatial_feature_only=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
+                 cross_feature_x1_spatial_pool_learnable_scale=False,
                  pooled_cross_axis_gate=False,
                  pooled_cross_axis_spatial_residual=False,
                  use_original_ghpa=False,
@@ -2893,7 +2972,8 @@ class EGEUNet(nn.Module):
                  use_ega_v4_e2_only=False,
                  use_ega_decoder_multidilation_fusion=False,
                  ghpa_feature_kernel_sizes=None,
-                 x1_spatial_fixed_pool_mode='max'):
+                 x1_spatial_fixed_pool_mode='max',
+                 encoder_dilated_mixer_rates=None):
         super().__init__()
 
         self.bridge = bridge
@@ -2904,6 +2984,28 @@ class EGEUNet(nn.Module):
         self.use_ega_decoder_multidilation_fusion = (
             use_ega_decoder_multidilation_fusion
         )
+        if encoder_dilated_mixer_rates is not None:
+            try:
+                encoder_dilated_mixer_rates = tuple(
+                    tuple(rates) for rates in encoder_dilated_mixer_rates
+                )
+            except TypeError as error:
+                raise ValueError(
+                    'encoder_dilated_mixer_rates must contain three dilation pairs'
+                ) from error
+            if (len(encoder_dilated_mixer_rates) != 3
+                    or any(
+                        len(rates) != 2
+                        or any(not isinstance(rate, int) or rate <= 0
+                               for rate in rates)
+                        for rates in encoder_dilated_mixer_rates
+                    )):
+                raise ValueError(
+                    'encoder_dilated_mixer_rates must contain three pairs of '
+                    'positive integer dilation rates for encoder4, encoder5, '
+                    'and encoder6'
+                )
+        self.encoder_dilated_mixer_rates = encoder_dilated_mixer_rates
         if self.use_ega_v2 and self.use_ega_v4:
             raise ValueError('use_ega_v2 and use_ega_v4 cannot be combined')
         if (self.use_ega_v2
@@ -3267,6 +3369,9 @@ class EGEUNet(nn.Module):
                 cross_feature_x1_spatial_pool_alpha=(
                     cross_feature_x1_spatial_pool_alpha
                 ),
+                cross_feature_x1_spatial_pool_learnable_scale=(
+                    cross_feature_x1_spatial_pool_learnable_scale
+                ),
                 pooled_cross_axis_gate=pooled_cross_axis_gate,
                 pooled_cross_axis_spatial_residual=(
                     pooled_cross_axis_spatial_residual
@@ -3347,6 +3452,20 @@ class EGEUNet(nn.Module):
                 ),
             ),
         )
+        if self.encoder_dilated_mixer_rates is None:
+            self.encoder4_dilated_mixer = nn.Identity()
+            self.encoder5_dilated_mixer = nn.Identity()
+            self.encoder6_dilated_mixer = nn.Identity()
+        else:
+            self.encoder4_dilated_mixer = TwoBranchDilatedResidualMixer(
+                c_list[3], self.encoder_dilated_mixer_rates[0]
+            )
+            self.encoder5_dilated_mixer = TwoBranchDilatedResidualMixer(
+                c_list[4], self.encoder_dilated_mixer_rates[1]
+            )
+            self.encoder6_dilated_mixer = TwoBranchDilatedResidualMixer(
+                c_list[5], self.encoder_dilated_mixer_rates[2]
+            )
 
         if bridge and not self.use_ega_decoder_multidilation_fusion:
             self.GAB1 = group_aggregation_bridge(
@@ -3600,13 +3719,19 @@ class EGEUNet(nn.Module):
         out = F.gelu(F.max_pool2d(self.ebn3(self.encoder3(out)),2,2))
         t3 = out # b, c2, H/8, W/8
         
-        out = F.gelu(F.max_pool2d(self.ebn4(self.encoder4(out)),2,2))
+        out = F.gelu(F.max_pool2d(
+            self.ebn4(self.encoder4_dilated_mixer(self.encoder4(out))), 2, 2
+        ))
         t4 = out # b, c3, H/16, W/16
         
-        out = F.gelu(F.max_pool2d(self.ebn5(self.encoder5(out)),2,2))
+        out = F.gelu(F.max_pool2d(
+            self.ebn5(self.encoder5_dilated_mixer(self.encoder5(out))), 2, 2
+        ))
         t5 = out # b, c4, H/32, W/32
         
-        out = F.gelu(self.encoder6(out)) # b, c5, H/32, W/32
+        out = F.gelu(self.encoder6_dilated_mixer(
+            self.encoder6(out)
+        )) # b, c5, H/32, W/32
         t6 = out
         
         out5 = F.gelu(self.dbn1(self.decoder1(out))) # b, c4, H/32, W/32

@@ -21,6 +21,15 @@ warnings.filterwarnings("ignore")
 
 
 ABLATION_OPTIONS = {
+    # Model D: RegSeg-inspired encoder-only local/global dilation mixers.
+    # They follow GHPA in E4/E5/E6 and precede the existing stage
+    # normalization/pooling. The decoder, GAB, and MaxPool remain unchanged.
+    'gsab-encoder-dilated-mixer-d': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'prior_channel_mixing': True,
+        'encoder_dilated_mixer_rates': ((1, 2), (1, 3), (1, 3)),
+    },
     # Unmodified paper GHPA: independent XY/ZX/ZY learned priors, with no
     # GSAB directional cross-share or pooling ablation.  It is useful when
     # evaluating decoder-only changes such as EGA v4.
@@ -213,6 +222,20 @@ ABLATION_OPTIONS = {
         'cross_feature_x1_spatial_pool': True,
         'x1_spatial_max_pool_strides': (3, 2, 1),
         'x1_spatial_fixed_pool_mode': 'avg',
+    },
+    # The fixed AvgPool 3/2/1 X1 residual with a separate learned coefficient
+    # in every GHPA block: cross-share + alpha * (X1 * mask), 0 < alpha < 1.
+    # alpha starts at sigmoid(12), effectively preserving the unscaled branch.
+    'gsab-cross-share-x1-spatial-avgpool2d-321-learnable-scale': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_x1_spatial_pool': True,
+        'x1_spatial_max_pool_strides': (3, 2, 1),
+        'x1_spatial_fixed_pool_mode': 'avg',
+        'cross_feature_x1_spatial_pool_learnable_scale': True,
     },
     # Preserve the X1 fixed AvgPool 3/2/1 branch unchanged. X2 receives a
     # separate spatial residual: fixed Sobel magnitude sqrt(Gx² + Gy²) ->
@@ -737,6 +760,7 @@ ABLATION_OPTIONS = {
 GHPA_ONLY_ABLATIONS = frozenset({
     'gsab-cross-share-x1-spatial-maxpool2d-321-axial357',
     'gsab-cross-share-x1-spatial-avgpool2d-321',
+    'gsab-cross-share-x1-spatial-avgpool2d-321-learnable-scale',
     'gsab-cross-share-x1-spatial-avgpool2d-321-x2-sobel-residual',
     'gsab-cross-share-x1-spatial-avgpool2d-321-sobel-fusion',
     'gsab-cross-share-x1-spatial-avgpool2d-321-sigmoid',

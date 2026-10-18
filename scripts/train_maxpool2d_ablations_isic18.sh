@@ -34,6 +34,8 @@ train_model gsab-cross-share-x1-spatial-maxpool2d-321 \
     "results_train_test_18/gsab_cross_share_x1_spatial_maxpool2d_321"
 train_model gsab-cross-share-x1-spatial-avgpool2d-321 \
     "results_train_test_18/gsab_cross_share_x1_spatial_avgpool2d_321"
+train_model gsab-cross-share-x1-spatial-avgpool2d-321-learnable-scale \
+    "results_train_test_18/gsab_cross_share_x1_spatial_avgpool2d_321_learnable_scale"
 train_model gsab-cross-share-x1-spatial-avg-maxpool2d-ln-fusion-321 \
     "results_train_test_18/gsab_cross_share_x1_spatial_avg_maxpool2d_ln_fusion_321"
 train_model gsab-cross-share-x1-spatial-maxpool2d-321-axial357 \
