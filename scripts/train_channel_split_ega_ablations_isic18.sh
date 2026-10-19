@@ -14,7 +14,7 @@ if [[ ! -x "$python_bin" ]]; then
     exit 1
 fi
 
-results_root="${RESULTS_ROOT:-results_train_test_18}"
+results_root="${RESULTS_ROOT:-results}"
 
 train_model() {
     local run_name="$1"
