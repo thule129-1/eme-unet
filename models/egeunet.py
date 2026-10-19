@@ -564,6 +564,198 @@ class FourGroupDilatedFusion(nn.Module):
         ], dim=1))
 
 
+class SafeCBAM(nn.Module):
+    """CBAM whose channel bottleneck remains valid for narrow EGE stages."""
+
+    def __init__(self, channels, reduction_ratio=16):
+        super().__init__()
+        hidden_channels = max(1, channels // reduction_ratio)
+        self.channel_mlp = nn.Sequential(
+            nn.Conv2d(channels, hidden_channels, kernel_size=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden_channels, channels, kernel_size=1),
+        )
+        self.spatial = nn.Conv2d(2, 1, kernel_size=7, padding=3)
+
+    def forward(self, x):
+        channel_attention = torch.sigmoid(
+            self.channel_mlp(F.adaptive_avg_pool2d(x, 1))
+            + self.channel_mlp(F.adaptive_max_pool2d(x, 1))
+        )
+        x = x * channel_attention
+        spatial_input = torch.cat(
+            (torch.amax(x, dim=1, keepdim=True), x.mean(dim=1, keepdim=True)),
+            dim=1,
+        )
+        return x * torch.sigmoid(self.spatial(spatial_input))
+
+
+class ChannelSplitEGA(nn.Module):
+    """Lightweight EGA with three edge cues and a fourth context branch.
+
+    ``sequential_context`` applies residual dilated context to x4 before CBAM.
+    ``post_cbam_dilation`` applies four parallel dilated groups after CBAM.
+    """
+
+    _DILATIONS = (1, 2, 5, 7)
+
+    def __init__(self, channels, variant):
+        super().__init__()
+        if channels <= 0 or channels % 4 != 0:
+            raise ValueError(
+                'ChannelSplitEGA channels must be positive and divisible by 4'
+            )
+        if variant not in ('sequential_context', 'post_cbam_dilation'):
+            raise ValueError(f'Unknown ChannelSplitEGA variant: {variant!r}')
+
+        self.channels = channels
+        self.group_channels = channels // 4
+        self.variant = variant
+        group_channels = self.group_channels
+
+        # Normalize the common encoder feature before splitting it. The three
+        # EGA maps are then applied after this normalization, so their
+        # multiplicative guidance is not cancelled by per-group LayerNorm.
+        self.pre_split_norm = LayerNorm(
+            channels, eps=1e-6, data_format='channels_first'
+        )
+        # After q1..q4 are concatenated, use one GAB-style normalization
+        # before the attention fusion operator.
+        self.guided_fusion_norm = LayerNorm(
+            channels, eps=1e-6, data_format='channels_first'
+        )
+        self.attention_conv = nn.Conv2d(channels, 1, kernel_size=3, padding=1)
+        self.attention_bn = nn.BatchNorm2d(1)
+        self.cbam = SafeCBAM(channels)
+
+        if variant == 'sequential_context':
+            self.context_convs = nn.ModuleList([
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3,
+                    padding=dilation, dilation=dilation, groups=group_channels,
+                )
+                for dilation in self._DILATIONS
+            ])
+            self.context_norms = nn.ModuleList([
+                LayerNorm(group_channels, eps=1e-6, data_format='channels_first')
+                for _ in self._DILATIONS
+            ])
+            self.context_fusion_norm = LayerNorm(
+                channels, eps=1e-6, data_format='channels_first'
+            )
+            self.context_mixer = nn.Conv2d(channels, group_channels, kernel_size=1)
+        else:
+            self.local_norm = LayerNorm(
+                group_channels, eps=1e-6, data_format='channels_first'
+            )
+            self.local_dw = nn.Conv2d(
+                group_channels, group_channels, kernel_size=3, padding=1,
+                groups=group_channels,
+            )
+            self.local_project = nn.Conv2d(
+                group_channels, group_channels, kernel_size=1,
+            )
+            # Keep the four post-CBAM groups in one normalized feature space
+            # before splitting them into their dilation-specific branches.
+            self.post_pre_split_norm = LayerNorm(
+                channels, eps=1e-6, data_format='channels_first'
+            )
+            self.post_branches = nn.ModuleList([
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3,
+                    padding=dilation, dilation=dilation, groups=group_channels,
+                )
+                for dilation in self._DILATIONS
+            ])
+            self.post_fusion_norm = LayerNorm(
+                channels, eps=1e-6, data_format='channels_first'
+            )
+            self.post_mixer = nn.Conv2d(channels, channels, kernel_size=1)
+
+    def _validate_inputs(self, encoder_feature, edge_feature, deeper_pred):
+        tensors = {
+            'encoder_feature': encoder_feature,
+            'edge_feature': edge_feature,
+            'deeper_pred': deeper_pred,
+        }
+        if any(tensor.ndim != 4 for tensor in tensors.values()):
+            raise ValueError('ChannelSplitEGA expects four-dimensional inputs')
+        if encoder_feature.shape[1] != self.channels:
+            raise ValueError('ChannelSplitEGA received an unexpected channel count')
+        if edge_feature.shape[1] != 1 or deeper_pred.shape[1] != 1:
+            raise ValueError(
+                'ChannelSplitEGA expects one-channel edge_feature and deeper_pred'
+            )
+        if encoder_feature.shape[2] < 3 or encoder_feature.shape[3] < 3:
+            raise ValueError(
+                'ChannelSplitEGA requires feature height and width of at least 3'
+            )
+        if any(tensor.shape[0] != encoder_feature.shape[0]
+               for tensor in tensors.values()):
+            raise ValueError('ChannelSplitEGA inputs must share a batch size')
+        if any(tensor.device != encoder_feature.device for tensor in tensors.values()):
+            raise ValueError('ChannelSplitEGA inputs must share a device')
+        if any(tensor.dtype != encoder_feature.dtype for tensor in tensors.values()):
+            raise ValueError('ChannelSplitEGA inputs must share a dtype')
+
+    def _sequential_context(self, x4):
+        current = x4
+        outputs = []
+        for conv, norm in zip(self.context_convs, self.context_norms):
+            current = current + F.gelu(conv(norm(current)))
+            outputs.append(current)
+        context_feature = torch.cat(outputs, dim=1)
+        return self.context_mixer(self.context_fusion_norm(context_feature))
+
+    def _post_cbam_dilation(self, x):
+        groups = torch.chunk(self.post_pre_split_norm(x), 4, dim=1)
+        outputs = [
+            branch(group)
+            for branch, group in zip(self.post_branches, groups)
+        ]
+        dilated_feature = torch.cat(outputs, dim=1)
+        return x + self.post_mixer(self.post_fusion_norm(dilated_feature))
+
+    def forward(self, encoder_feature, edge_feature, deeper_pred):
+        self._validate_inputs(encoder_feature, edge_feature, deeper_pred)
+        spatial_size = encoder_feature.shape[2:]
+        edge_map = F.interpolate(
+            edge_feature, size=spatial_size, mode='bilinear', align_corners=False,
+        )
+        # Follow original EGA semantics: obtain a probability map first, then
+        # resize that probability for this shallower encoder scale.
+        pred_probability = F.interpolate(
+            torch.sigmoid(deeper_pred), size=spatial_size,
+            mode='bilinear', align_corners=False,
+        )
+        reverse_attention = 1 - pred_probability
+        boundary_attention = make_laplace(pred_probability, 1)
+
+        x1, x2, x3, x4 = torch.chunk(
+            self.pre_split_norm(encoder_feature), 4, dim=1
+        )
+        if self.variant == 'sequential_context':
+            q4 = self._sequential_context(x4)
+        else:
+            q4 = self.local_project(F.gelu(self.local_dw(self.local_norm(x4))))
+        guided_groups = (
+            x1 * reverse_attention,
+            x2 * boundary_attention,
+            x3 * edge_map,
+            q4,
+        )
+        guided_feature = self.guided_fusion_norm(
+            torch.cat(guided_groups, dim=1)
+        )
+        attention_map = torch.sigmoid(
+            self.attention_bn(self.attention_conv(guided_feature))
+        )
+        output = self.cbam(encoder_feature + guided_feature * attention_map)
+        if self.variant == 'post_cbam_dilation':
+            output = self._post_cbam_dilation(output)
+        return output
+
+
 class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
     def __init__(self, dim_in, dim_out, x=8, y=8):
         super().__init__()
@@ -3094,6 +3286,8 @@ class EGEUNet(nn.Module):
                  use_ega_v4=False,
                  use_ega_v4_e2_only=False,
                  use_ega_decoder_multidilation_fusion=False,
+                 use_ega_split_sequential_context=False,
+                 use_ega_split_post_cbam_dilation=False,
                  ghpa_feature_kernel_sizes=None,
                  x1_spatial_fixed_pool_mode='max',
                  encoder_dilated_mixer_rates=None):
@@ -3106,6 +3300,16 @@ class EGEUNet(nn.Module):
         self.use_ega_v4_e2_only = use_ega_v4_e2_only
         self.use_ega_decoder_multidilation_fusion = (
             use_ega_decoder_multidilation_fusion
+        )
+        self.use_ega_split_sequential_context = (
+            use_ega_split_sequential_context
+        )
+        self.use_ega_split_post_cbam_dilation = (
+            use_ega_split_post_cbam_dilation
+        )
+        self.use_ega_split_replacement = (
+            self.use_ega_split_sequential_context
+            or self.use_ega_split_post_cbam_dilation
         )
         if encoder_dilated_mixer_rates is not None:
             try:
@@ -3129,6 +3333,17 @@ class EGEUNet(nn.Module):
                     'and encoder6'
                 )
         self.encoder_dilated_mixer_rates = encoder_dilated_mixer_rates
+        ega_replacement_count = sum((
+            self.use_ega_decoder_multidilation_fusion,
+            self.use_ega_split_sequential_context,
+            self.use_ega_split_post_cbam_dilation,
+        ))
+        if ega_replacement_count > 1:
+            raise ValueError('Select at most one decoder EGA replacement variant')
+        if self.use_ega_split_replacement and (self.use_ega_v2 or self.use_ega_v4):
+            raise ValueError(
+                'Channel-split EGA replacements cannot be combined with EGA v2/v4'
+            )
         if self.use_ega_v2 and self.use_ega_v4:
             raise ValueError('use_ega_v2 and use_ega_v4 cannot be combined')
         if (self.use_ega_v2
@@ -3173,6 +3388,24 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_ega_decoder_multidilation_fusion=True requires '
                 'input_channels to be 1 or 3'
+            )
+        if self.use_ega_split_replacement and not gt_ds:
+            raise ValueError(
+                'Channel-split EGA replacements require gt_ds=True for '
+                'deep prediction guidance'
+            )
+        if self.use_ega_split_replacement and not bridge:
+            raise ValueError(
+                'Channel-split EGA replacements require bridge=True to retain GAB5'
+            )
+        if self.use_ega_split_replacement and input_channels not in (1, 3):
+            raise ValueError(
+                'Channel-split EGA replacements require input_channels to be 1 or 3'
+            )
+        if self.use_ega_split_replacement and any(channel % 4 for channel in c_list[:4]):
+            raise ValueError(
+                'Channel-split EGA replacements require c_list[0:4] to be '
+                'divisible by 4'
             )
         if gab_mode not in ('independent', 'gridding_gab'):
             raise ValueError(
@@ -3595,38 +3828,29 @@ class EGEUNet(nn.Module):
                 c_list[5], self.encoder_dilated_mixer_rates[2]
             )
 
-        if bridge and not self.use_ega_decoder_multidilation_fusion:
-            self.GAB1 = group_aggregation_bridge(
-                c_list[1], c_list[0],
-                d_list=self.gab_dilation_lists[0],
-                pooled_pyramid=1 in self.gab_pooled_pyramid_stages,
-                gab_mode=self.gab_mode,
-            )
-            self.GAB2 = group_aggregation_bridge(
-                c_list[2], c_list[1],
-                d_list=self.gab_dilation_lists[1],
-                pooled_pyramid=2 in self.gab_pooled_pyramid_stages,
-                gab_mode=self.gab_mode,
-            )
-            self.GAB3 = group_aggregation_bridge(
-                c_list[3], c_list[2],
-                d_list=self.gab_dilation_lists[2],
-                pooled_pyramid=3 in self.gab_pooled_pyramid_stages,
-                gab_mode=self.gab_mode,
-            )
-            self.GAB4 = group_aggregation_bridge(
-                c_list[4], c_list[3],
-                d_list=self.gab_dilation_lists[3],
-                pooled_pyramid=4 in self.gab_pooled_pyramid_stages,
-                gab_mode=self.gab_mode,
-            )
-            self.GAB5 = group_aggregation_bridge(
-                c_list[5], c_list[4],
-                d_list=self.gab_dilation_lists[4],
-                pooled_pyramid=5 in self.gab_pooled_pyramid_stages,
-                gab_mode=self.gab_mode,
-            )
+        def make_gabs():
+            return [
+                group_aggregation_bridge(
+                    c_list[index + 1], c_list[index],
+                    d_list=self.gab_dilation_lists[index],
+                    pooled_pyramid=(index + 1) in self.gab_pooled_pyramid_stages,
+                    gab_mode=self.gab_mode,
+                )
+                for index in range(5)
+            ]
+
+        if (bridge and not self.use_ega_decoder_multidilation_fusion
+                and not self.use_ega_split_replacement):
+            self.GAB1, self.GAB2, self.GAB3, self.GAB4, self.GAB5 = make_gabs()
             print('group_aggregation_bridge was used')
+        elif bridge and self.use_ega_split_replacement:
+            # Retain the deepest GAB5 exactly as in the baseline. The first
+            # four shadow GABs reproduce the baseline initialization schedule
+            # during ``self.apply`` and are removed before use/checkpointing.
+            gab_modules = make_gabs()
+            self._gab_rng_shadow = nn.ModuleList(gab_modules[:4])
+            self.GAB5 = gab_modules[4]
+            print('GAB5 was retained; GAB1-GAB4 were replaced by EGA')
         if gt_ds:
             self.gt_conv1 = nn.Sequential(nn.Conv2d(c_list[4], 1, 1))
             self.gt_conv2 = nn.Sequential(nn.Conv2d(c_list[3], 1, 1))
@@ -3729,6 +3953,8 @@ class EGEUNet(nn.Module):
             if isinstance(module, SharedPDirectionalGHPA):
                 module.reset_cross_feature_postmix()
                 module.reset_x1_spatial_adaptive_fusion_gate()
+        if hasattr(self, '_gab_rng_shadow'):
+            del self._gab_rng_shadow
         # EGA is initialized after the base network.  Forking the RNG keeps
         # every shared parameter and subsequent DataLoader shuffle identical
         # to a baseline run with the same seed.
@@ -3771,6 +3997,28 @@ class EGEUNet(nn.Module):
                 self.dilated_decoder_fusion1 = FourGroupDilatedFusion(c_list[0])
             self.ega_pyramid_level = 5
             print('EGA decoder multi-dilation fusion was used')
+        elif self.use_ega_split_replacement:
+            variant = (
+                'sequential_context'
+                if self.use_ega_split_sequential_context
+                else 'post_cbam_dilation'
+            )
+            with torch.random.fork_rng(devices=[]):
+                self.ega_split4 = ChannelSplitEGA(c_list[3], variant)
+                self.ega_split3 = ChannelSplitEGA(c_list[2], variant)
+                self.ega_split2 = ChannelSplitEGA(c_list[1], variant)
+                self.ega_split1 = ChannelSplitEGA(c_list[0], variant)
+                # These modules are created after the base-model-wide
+                # ``self.apply`` call. Initialize their convolutions with the
+                # same project initializer while keeping the outer RNG state
+                # identical to the baseline model.
+                for module in (
+                        self.ega_split4, self.ega_split3,
+                        self.ega_split2, self.ega_split1):
+                    module.apply(self._init_weights)
+            # One image Laplacian band is resized to H/16, H/8, H/4 and H/2.
+            self.ega_pyramid_level = 4
+            print(f'Channel-split EGA ({variant}) was used')
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -3830,7 +4078,8 @@ class EGEUNet(nn.Module):
                 rgb_to_grayscale(x), level=self.ega_pyramid_level, channels=1
             )
         elif (self.use_ega_v4
-                or self.use_ega_decoder_multidilation_fusion):
+                or self.use_ega_decoder_multidilation_fusion
+                or self.use_ega_split_replacement):
             self._validate_ega_v4_input(x)
             # Use one input-image Laplacian band, then downsample it for the
             # EGA scales. This is deliberately not a fresh Laplacian per scale.
@@ -3870,12 +4119,19 @@ class EGEUNet(nn.Module):
             )
             out5 = self.dilated_decoder_fusion5(out5)
             gt_pre5 = F.interpolate(gt_pre5, scale_factor=32, mode ='bilinear', align_corners=True)
+        elif self.use_ega_split_replacement:
+            # Preserve the baseline H/32 fusion. Its raw p5 both guides GAB5
+            # and seeds the first EGA at H/16.
+            gt_pre5 = self.gt_conv1(out5)
+            t5 = self.GAB5(t6, t5, gt_pre5)
+            out5 = torch.add(out5, t5)
         elif self.gt_ds:
             gt_pre5 = self.gt_conv1(out5)
             t5 = self.GAB5(t6, t5, gt_pre5)
             gt_pre5 = F.interpolate(gt_pre5, scale_factor=32, mode ='bilinear', align_corners=True)
         else: t5 = self.GAB5(t6, t5)
-        if not self.use_ega_decoder_multidilation_fusion:
+        if (not self.use_ega_decoder_multidilation_fusion
+                and not self.use_ega_split_replacement):
             out5 = torch.add(out5, t5) # b, c4, H/32, W/32
         
         out4 = F.gelu(F.interpolate(self.dbn2(self.decoder2(out5)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c3, H/16, W/16
@@ -3886,12 +4142,19 @@ class EGEUNet(nn.Module):
             )
             out4 = self.dilated_decoder_fusion4(out4)
             gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode ='bilinear', align_corners=True)
+        elif self.use_ega_split_replacement:
+            skip4 = self.ega_split4(t4, edge_pyramid[4], gt_pre5)
+            out4 = torch.add(out4, skip4)
+            gt_pre4 = self.gt_conv2(out4)
+            gt_pre5 = F.interpolate(gt_pre5, scale_factor=32, mode='bilinear', align_corners=True)
+            # p4 remains at H/16 until it guides the next EGA.
         elif self.gt_ds:
             gt_pre4 = self.gt_conv2(out4)
             t4 = self.GAB4(t5, t4, gt_pre4)
             gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode ='bilinear', align_corners=True)
         else:t4 = self.GAB4(t5, t4)
-        if not self.use_ega_decoder_multidilation_fusion:
+        if (not self.use_ega_decoder_multidilation_fusion
+                and not self.use_ega_split_replacement):
             out4 = torch.add(out4, t4) # b, c3, H/16, W/16
         
         out3 = F.gelu(F.interpolate(self.dbn3(self.decoder3(out4)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c2, H/8, W/8
@@ -3902,12 +4165,18 @@ class EGEUNet(nn.Module):
             )
             out3 = self.dilated_decoder_fusion3(out3)
             gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode ='bilinear', align_corners=True)
+        elif self.use_ega_split_replacement:
+            skip3 = self.ega_split3(t3, edge_pyramid[3], gt_pre4)
+            out3 = torch.add(out3, skip3)
+            gt_pre3 = self.gt_conv3(out3)
+            gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode='bilinear', align_corners=True)
         elif self.gt_ds:
             gt_pre3 = self.gt_conv3(out3)
             t3 = self.GAB3(t4, t3, gt_pre3)
             gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode ='bilinear', align_corners=True)
         else: t3 = self.GAB3(t4, t3)
-        if not self.use_ega_decoder_multidilation_fusion:
+        if (not self.use_ega_decoder_multidilation_fusion
+                and not self.use_ega_split_replacement):
             out3 = torch.add(out3, t3) # b, c2, H/8, W/8
         
         out2 = F.gelu(F.interpolate(self.dbn4(self.decoder4(out3)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c1, H/4, W/4
@@ -3918,6 +4187,11 @@ class EGEUNet(nn.Module):
             )
             out2 = self.dilated_decoder_fusion2(out2)
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
+        elif self.use_ega_split_replacement:
+            skip2 = self.ega_split2(t2, edge_pyramid[2], gt_pre3)
+            out2 = torch.add(out2, skip2)
+            gt_pre2 = self.gt_conv4(out2)
+            gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode='bilinear', align_corners=True)
         elif self.gt_ds:
             gt_pre2 = self.gt_conv4(out2)
             if self.use_ega_v2:
@@ -3927,7 +4201,8 @@ class EGEUNet(nn.Module):
             t2 = self.GAB2(t3, t2, gt_pre2)
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
         else: t2 = self.GAB2(t3, t2)
-        if not self.use_ega_decoder_multidilation_fusion:
+        if (not self.use_ega_decoder_multidilation_fusion
+                and not self.use_ega_split_replacement):
             out2 = torch.add(out2, t2) # b, c1, H/4, W/4
         
         out1 = F.gelu(F.interpolate(self.dbn5(self.decoder5(out2)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c0, H/2, W/2
@@ -3938,6 +4213,12 @@ class EGEUNet(nn.Module):
             )
             out1 = self.dilated_decoder_fusion1(out1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
+        elif self.use_ega_split_replacement:
+            skip1 = self.ega_split1(t1, edge_pyramid[1], gt_pre2)
+            out1 = torch.add(out1, skip1)
+            gt_pre1 = self.gt_conv5(out1)
+            gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode='bilinear', align_corners=True)
+            gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode='bilinear', align_corners=True)
         elif self.gt_ds:
             gt_pre1 = self.gt_conv5(out1)
             if self.use_ega_v2:
@@ -3947,7 +4228,8 @@ class EGEUNet(nn.Module):
             t1 = self.GAB1(t2, t1, gt_pre1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
         else: t1 = self.GAB1(t2, t1)
-        if not self.use_ega_decoder_multidilation_fusion:
+        if (not self.use_ega_decoder_multidilation_fusion
+                and not self.use_ega_split_replacement):
             out1 = torch.add(out1, t1) # b, c0, H/2, W/2
         
         out0 = F.interpolate(self.final(out1),scale_factor=(2,2),mode ='bilinear',align_corners=True) # b, num_class, H, W

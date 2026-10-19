@@ -797,6 +797,8 @@ GHPA_ONLY_BASELINE_MODEL_SETTINGS = {
     'use_ega_v4': False,
     'use_ega_v4_e2_only': False,
     'use_ega_decoder_multidilation_fusion': False,
+    'use_ega_split_sequential_context': False,
+    'use_ega_split_post_cbam_dilation': False,
 }
 
 # Backward-compatible aliases for commands created before the experiments were
@@ -811,8 +813,15 @@ ABLATION_OPTIONS['gsab-cross-3x3-local-shared'] = (
 
 def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
+    if (args.ega_split_sequential_context
+            and args.ega_split_post_cbam_dilation):
+        raise ValueError(
+            'Select only one channel-split EGA decoder replacement variant'
+        )
     if (args.ghpa_ablation in GHPA_ONLY_ABLATIONS
-            and (args.ega_v2 or args.ega_v4 or args.ega_v4_e2_only)):
+            and (args.ega_v2 or args.ega_v4 or args.ega_v4_e2_only
+                 or args.ega_split_sequential_context
+                 or args.ega_split_post_cbam_dilation)):
         raise ValueError(
             f"{args.ghpa_ablation} is a GHPA-only ablation and cannot be "
             "combined with EGA"
@@ -825,6 +834,10 @@ def configure_run(config, args):
         config.model_config['use_ega_v4'] = True
     if args.ega_v4_e2_only:
         config.model_config['use_ega_v4_e2_only'] = True
+    if args.ega_split_sequential_context:
+        config.model_config['use_ega_split_sequential_context'] = True
+    if args.ega_split_post_cbam_dilation:
+        config.model_config['use_ega_split_post_cbam_dilation'] = True
     if args.ghpa_ablation in GHPA_ONLY_ABLATIONS:
         baseline_mismatches = {
             key: config.model_config.get(key, expected)
@@ -1137,6 +1150,22 @@ if __name__ == '__main__':
         help=(
             'Enable EGA v4 only at E2 (the H/4 skip). This implies EGA v4 '
             'and leaves E1 (the H/2 skip) unchanged.'
+        ),
+    )
+    parser.add_argument(
+        '--ega-split-sequential-context', action='store_true',
+        help=(
+            'Retain GAB5 and replace GAB1-GAB4 with channel-split EGAs. The fourth '
+            'channel group uses residual sequential DW dilations (1,2,5,7) '
+            'before CBAM.'
+        ),
+    )
+    parser.add_argument(
+        '--ega-split-post-cbam-dilation', action='store_true',
+        help=(
+            'Retain GAB5 and replace GAB1-GAB4 with channel-split EGAs. The fourth '
+            'channel group is local before CBAM; parallel DW dilations '
+            '(1,2,5,7) refine all groups after CBAM.'
         ),
     )
     parser.add_argument(
