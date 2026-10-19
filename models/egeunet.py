@@ -854,6 +854,8 @@ class SharedPDirectionalGHPA(nn.Module):
                  cross_feature_postmix=False,
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
+                 cross_feature_hybrid_avgpool_prior=False,
+                 cross_feature_hybrid_avgpool_stride=None,
                  cross_feature_x1_spatial_pool=False,
                  cross_feature_x1_spatial_max_pool=False,
                  cross_feature_x1_spatial_max_pool_kernel=None,
@@ -911,6 +913,57 @@ class SharedPDirectionalGHPA(nn.Module):
                 "cross_feature_gate and cross_feature_qkv_attention are "
                 "mutually exclusive"
             )
+        if cross_feature_hybrid_avgpool_prior:
+            if not cross_feature_gate:
+                raise ValueError(
+                    "cross_feature_hybrid_avgpool_prior requires "
+                    "cross_feature_gate=True"
+                )
+            if use_spatial_prior:
+                raise ValueError(
+                    "cross_feature_hybrid_avgpool_prior defines its own "
+                    "spatial prior; set use_spatial_prior=False"
+                )
+            if not share_cross_feature_projector:
+                raise ValueError(
+                    "cross_feature_hybrid_avgpool_prior requires the "
+                    "shared cross-feature projector"
+                )
+            if cross_feature_gate_kernel != 'pointwise':
+                raise ValueError(
+                    "cross_feature_hybrid_avgpool_prior requires the "
+                    "pointwise cross-feature gate"
+                )
+            if (not isinstance(cross_feature_hybrid_avgpool_stride, int)
+                    or cross_feature_hybrid_avgpool_stride <= 0):
+                raise ValueError(
+                    "cross_feature_hybrid_avgpool_stride must be a positive "
+                    "integer when the hybrid branch is enabled"
+                )
+            if any((
+                    cross_feature_gate_all_groups,
+                    cross_feature_all_groups_dilated_local,
+                    cross_feature_all_groups_x4_avg_pool,
+                    cross_feature_x234_local_projectors,
+                    cross_feature_postmix,
+                    cross_feature_local_postmix,
+                    cross_feature_qkv_attention,
+                    cross_feature_residual_scaling,
+                    cross_feature_residual_fusion,
+                    cross_feature_x1_spatial_pool,
+                    cross_feature_x1_half_resolution_pool_fusion,
+                    cross_feature_x1_half_resolution_pool_projected_fusion,
+                    cross_feature_x1_fixed8_pool_projected_fusion,
+                    cross_feature_group_weighted_max_pool_fusion,
+                    cross_feature_fusion_bottleneck_max_pool,
+                    cross_feature_x123_spatial_pool,
+                    cross_feature_x4_spatial_pool,
+                    pooled_cross_axis_gate,
+            )):
+                raise ValueError(
+                    "cross_feature_hybrid_avgpool_prior is defined only for "
+                    "plain three-group cross-share fusion"
+                )
         if pooled_cross_axis_gate and use_spatial_prior:
             raise ValueError(
                 "pooled_cross_axis_gate is defined for the feature-only "
@@ -1502,6 +1555,12 @@ class SharedPDirectionalGHPA(nn.Module):
         self.cross_feature_postmix = cross_feature_postmix
         self.cross_feature_local_postmix = cross_feature_local_postmix
         self.cross_feature_qkv_attention = cross_feature_qkv_attention
+        self.cross_feature_hybrid_avgpool_prior = (
+            cross_feature_hybrid_avgpool_prior
+        )
+        self.cross_feature_hybrid_avgpool_stride = (
+            cross_feature_hybrid_avgpool_stride
+        )
         self.cross_feature_x1_spatial_pool = cross_feature_x1_spatial_pool
         self.cross_feature_x1_spatial_max_pool = (
             cross_feature_x1_spatial_max_pool
@@ -2191,6 +2250,47 @@ class SharedPDirectionalGHPA(nn.Module):
                 nn.Parameter(torch.zeros(1))
                 for _ in range(cross_feature_projector_count)
             ])
+        if self.cross_feature_hybrid_avgpool_prior:
+            # Post-mix hybrid spatial fusion. The ordinary GSAB cross-share
+            # forms four C/4-channel group outputs first. Their concatenation
+            # is mixed, split into equal halves, and modulated respectively by
+            # image-conditioned AvgPool context and a learned XY prior.
+            hybrid_channels = dim_in // 2
+            self.hybrid_mix_projection = nn.Conv2d(
+                dim_in, dim_in, kernel_size=1, bias=True,
+            )
+            self.hybrid_avg_pool = nn.AvgPool2d(
+                kernel_size=self.cross_feature_hybrid_avgpool_stride,
+                stride=self.cross_feature_hybrid_avgpool_stride,
+            )
+
+            def hybrid_projection():
+                return nn.Sequential(
+                    nn.Conv2d(
+                        hybrid_channels, hybrid_channels, kernel_size=3,
+                        padding=1, groups=hybrid_channels, bias=True,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(
+                        hybrid_channels, hybrid_channels, kernel_size=1,
+                        bias=True,
+                    ),
+                )
+
+            self.hybrid_avg_projection = hybrid_projection()
+            self.hybrid_prior = nn.Parameter(
+                torch.ones(1, hybrid_channels, x, y)
+            )
+            self.hybrid_prior_projection = hybrid_projection()
+            self.hybrid_avg_norm = LayerNorm(
+                hybrid_channels, eps=1e-6, data_format='channels_first'
+            )
+            self.hybrid_prior_norm = LayerNorm(
+                hybrid_channels, eps=1e-6, data_format='channels_first'
+            )
+            self.hybrid_fusion_projection = nn.Conv2d(
+                dim_in, dim_in, kernel_size=1, bias=True,
+            )
         if self.use_spatial_prior:
             self.prior_conv_3x1 = nn.ModuleList([
                 directional_convs(3, 'vertical', prior_channel_mixing)
@@ -2739,7 +2839,29 @@ class SharedPDirectionalGHPA(nn.Module):
                 x4_output = x4_output + x4_spatial
             outputs.append(x4_output)
         fusion = torch.cat(outputs, dim=1)
-        if self.cross_feature_group_weighted_max_pool_fusion:
+        if self.cross_feature_hybrid_avgpool_prior:
+            mixed = self.hybrid_mix_projection(fusion)
+            avg_feature, prior_feature = torch.chunk(mixed, 2, dim=1)
+
+            avg_map = self.hybrid_avg_projection(
+                self.hybrid_avg_pool(avg_feature)
+            )
+            avg_map = F.interpolate(
+                avg_map, size=avg_feature.shape[2:], mode='bilinear',
+                align_corners=True,
+            )
+            prior_map = self.hybrid_prior_projection(self.hybrid_prior)
+            prior_map = F.interpolate(
+                prior_map, size=prior_feature.shape[2:], mode='bilinear',
+                align_corners=True,
+            )
+            fusion = self.hybrid_fusion_projection(torch.cat([
+                self.hybrid_avg_norm(avg_feature + avg_feature * avg_map),
+                self.hybrid_prior_norm(
+                    prior_feature + prior_feature * prior_map
+                ),
+            ], dim=1))
+        elif self.cross_feature_group_weighted_max_pool_fusion:
             group_weights = self.group_weighted_max_pool_weights.softmax(dim=0)
             group_summary = sum(
                 weight * output for weight, output in zip(group_weights, outputs)
@@ -2933,6 +3055,7 @@ class EGEUNet(nn.Module):
                  cross_feature_postmix=False,
                  cross_feature_local_postmix=False,
                  cross_feature_qkv_attention=False,
+                 cross_feature_hybrid_avgpool_prior=False,
                  cross_feature_x1_spatial_pool=False,
                  cross_feature_x1_spatial_max_pool=False,
                  cross_feature_x1_spatial_low_rank_projection=False,
@@ -3191,6 +3314,7 @@ class EGEUNet(nn.Module):
                 cross_feature_fusion_bottleneck_max_pool,
                 cross_feature_x123_spatial_pool,
                 cross_feature_x4_spatial_pool,
+                cross_feature_hybrid_avgpool_prior,
         )):
             raise ValueError(
                 'use_original_ghpa cannot be combined with a GHPA/GSAB ablation'
@@ -3285,6 +3409,10 @@ class EGEUNet(nn.Module):
                 cross_feature_postmix=cross_feature_postmix,
                 cross_feature_local_postmix=cross_feature_local_postmix,
                 cross_feature_qkv_attention=cross_feature_qkv_attention,
+                cross_feature_hybrid_avgpool_prior=(
+                    cross_feature_hybrid_avgpool_prior
+                ),
+                cross_feature_hybrid_avgpool_stride=x1_spatial_max_pool_stride,
                 cross_feature_x1_spatial_pool=(
                     cross_feature_x1_spatial_pool
                     and enable_x1_spatial_branch

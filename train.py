@@ -223,6 +223,19 @@ ABLATION_OPTIONS = {
         'x1_spatial_max_pool_strides': (3, 2, 1),
         'x1_spatial_fixed_pool_mode': 'avg',
     },
+    # Fuse all four ordinary GSAB outputs before spatial modulation. A 1x1
+    # mixed feature is split in half: one half receives fixed-window AvgPool
+    # 3/2/1 context and the other is modulated by a learned XY prior. Both
+    # residual modulations are normalized, concatenated, and 1x1 fused.
+    'gsab-cross-share-hybrid-avgpool-prior-321': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'cross_feature_hybrid_avgpool_prior': True,
+        'x1_spatial_max_pool_strides': (3, 2, 1),
+    },
     # The fixed AvgPool 3/2/1 X1 residual with a separate learned coefficient
     # in every GHPA block: cross-share + alpha * (X1 * mask), 0 < alpha < 1.
     # alpha starts at sigmoid(12), effectively preserving the unscaled branch.
@@ -760,6 +773,7 @@ ABLATION_OPTIONS = {
 GHPA_ONLY_ABLATIONS = frozenset({
     'gsab-cross-share-x1-spatial-maxpool2d-321-axial357',
     'gsab-cross-share-x1-spatial-avgpool2d-321',
+    'gsab-cross-share-hybrid-avgpool-prior-321',
     'gsab-cross-share-x1-spatial-avgpool2d-321-learnable-scale',
     'gsab-cross-share-x1-spatial-avgpool2d-321-x2-sobel-residual',
     'gsab-cross-share-x1-spatial-avgpool2d-321-sobel-fusion',
