@@ -226,7 +226,8 @@ ABLATION_OPTIONS = {
     # Fuse all four ordinary GSAB outputs before spatial modulation. A 1x1
     # mixed feature is split in half: one half receives fixed-window AvgPool
     # 3/2/1 context and the other is modulated by a learned XY prior. Both
-    # residual modulations are normalized, concatenated, and 1x1 fused.
+    # residual modulations are concatenated, normalized as one tensor, and
+    # 1x1 fused. The usual GHPA output LN is deliberately not used.
     'gsab-cross-share-hybrid-avgpool-prior-321': {
         'encoder4_feature_kernel_sizes': (3, 3, 3),
         'feature_channel_mixing': True,

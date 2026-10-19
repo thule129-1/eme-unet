@@ -2474,11 +2474,11 @@ class SharedPDirectionalGHPA(nn.Module):
                 torch.ones(1, hybrid_channels, x, y)
             )
             self.hybrid_prior_projection = hybrid_projection()
-            self.hybrid_avg_norm = LayerNorm(
-                hybrid_channels, eps=1e-6, data_format='channels_first'
+            self.hybrid_input_norm = LayerNorm(
+                dim_in, eps=1e-6, data_format='channels_first'
             )
-            self.hybrid_prior_norm = LayerNorm(
-                hybrid_channels, eps=1e-6, data_format='channels_first'
+            self.hybrid_concat_norm = LayerNorm(
+                dim_in, eps=1e-6, data_format='channels_first'
             )
             self.hybrid_fusion_projection = nn.Conv2d(
                 dim_in, dim_in, kernel_size=1, bias=True,
@@ -2520,7 +2520,12 @@ class SharedPDirectionalGHPA(nn.Module):
                           groups=c_dim_in)
             )
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
-        self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        # The hybrid branch normalizes F and the concatenated two-branch
+        # representation internally, so it intentionally has no final LN2.
+        self.norm2 = (
+            None if self.cross_feature_hybrid_avgpool_prior
+            else LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        )
         self.ldw = nn.Sequential(
             nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
             nn.GELU(),
@@ -3032,6 +3037,7 @@ class SharedPDirectionalGHPA(nn.Module):
             outputs.append(x4_output)
         fusion = torch.cat(outputs, dim=1)
         if self.cross_feature_hybrid_avgpool_prior:
+            fusion = self.hybrid_input_norm(fusion)
             mixed = self.hybrid_mix_projection(fusion)
             avg_feature, prior_feature = torch.chunk(mixed, 2, dim=1)
 
@@ -3047,12 +3053,13 @@ class SharedPDirectionalGHPA(nn.Module):
                 prior_map, size=prior_feature.shape[2:], mode='bilinear',
                 align_corners=True,
             )
-            fusion = self.hybrid_fusion_projection(torch.cat([
-                self.hybrid_avg_norm(avg_feature + avg_feature * avg_map),
-                self.hybrid_prior_norm(
-                    prior_feature + prior_feature * prior_map
-                ),
-            ], dim=1))
+            fusion = torch.cat([
+                avg_feature + avg_feature * avg_map,
+                prior_feature + prior_feature * prior_map,
+            ], dim=1)
+            fusion = self.hybrid_fusion_projection(
+                self.hybrid_concat_norm(fusion)
+            )
         elif self.cross_feature_group_weighted_max_pool_fusion:
             group_weights = self.group_weighted_max_pool_weights.softmax(dim=0)
             group_summary = sum(
@@ -3076,6 +3083,8 @@ class SharedPDirectionalGHPA(nn.Module):
                 align_corners=True,
             )
             fusion = fusion * (1.0 + spatial_map)
+        if self.cross_feature_hybrid_avgpool_prior:
+            return self.ldw(fusion)
         return self.ldw(self.norm2(fusion))
 
 
