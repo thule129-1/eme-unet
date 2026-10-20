@@ -1271,7 +1271,8 @@ class SharedPDirectionalGHPA(nn.Module):
     """
     def __init__(self, dim_in, dim_out, x=8, y=8,
                  feature_kernel_sizes=(3, 3, 3),
-                 feature_channel_mixing=False, prior_channel_mixing=False,
+                 feature_channel_mixing=False, feature_pointwise_first=False,
+                 prior_channel_mixing=False,
                  gated_spatial_modulation=False,
                  share_feature_projectors=False,
                  use_spatial_prior=True,
@@ -1332,6 +1333,10 @@ class SharedPDirectionalGHPA(nn.Module):
         if share_feature_projectors and len(set(feature_kernel_sizes)) != 1:
             raise ValueError(
                 "shared feature projectors require identical feature kernel sizes"
+            )
+        if feature_pointwise_first and not feature_channel_mixing:
+            raise ValueError(
+                "feature_pointwise_first requires feature_channel_mixing=True"
             )
         if cross_feature_gate and use_spatial_prior:
             raise ValueError(
@@ -2077,7 +2082,8 @@ class SharedPDirectionalGHPA(nn.Module):
             4 if self.cross_feature_gate_all_groups else 3
         )
 
-        def directional_convs(kernel_size, orientation, channel_mixing):
+        def directional_convs(kernel_size, orientation, channel_mixing,
+                              pointwise_first=False):
             if orientation == 'horizontal':
                 kernel = (1, kernel_size)
                 padding = (0, kernel_size // 2)
@@ -2090,10 +2096,19 @@ class SharedPDirectionalGHPA(nn.Module):
             )
             if not channel_mixing:
                 return depthwise
+            pointwise = nn.Conv2d(
+                c_dim_in, c_dim_in, kernel_size=1, bias=True
+            )
+            if pointwise_first:
+                return nn.Sequential(
+                    pointwise,
+                    nn.GELU(),
+                    depthwise,
+                )
             return nn.Sequential(
                 depthwise,
                 nn.GELU(),
-                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+                pointwise,
             )
 
         # The X234-local ablation only needs directional H/V features for x1;
@@ -2110,11 +2125,17 @@ class SharedPDirectionalGHPA(nn.Module):
             # fourth feature projector uses the final configured kernel size.
             feature_projector_kernel_sizes += (self.feature_kernel_sizes[-1],)
         self.feature_conv_1x3 = nn.ModuleList([
-            directional_convs(kernel_size, 'horizontal', feature_channel_mixing)
+            directional_convs(
+                kernel_size, 'horizontal', feature_channel_mixing,
+                pointwise_first=feature_pointwise_first,
+            )
             for kernel_size in feature_projector_kernel_sizes[:feature_projector_count]
         ])
         self.feature_conv_3x1 = nn.ModuleList([
-            directional_convs(kernel_size, 'vertical', feature_channel_mixing)
+            directional_convs(
+                kernel_size, 'vertical', feature_channel_mixing,
+                pointwise_first=feature_pointwise_first,
+            )
             for kernel_size in feature_projector_kernel_sizes[:feature_projector_count]
         ])
         if self.cross_feature_gate:
@@ -3337,9 +3358,13 @@ class DualPoolDownsampleMaskGHPA(nn.Module):
     This intentionally does not run GSAB cross-share.  The normalized input
     groups are rejoined and mixed into Z, a mask M is generated from Z at
     half resolution, and the block outputs Z + Z * M. ``sigmoid_mask``
-    optionally bounds the restored mask before that multiplication.
+    optionally bounds the restored mask before that multiplication.  The
+    learned stride-two branch normally normalizes its output before GELU; the
+    ``learned_branch_norm`` switch exists solely for a controlled ablation of
+    that normalization.
     """
-    def __init__(self, dim_in, dim_out, sigmoid_mask=False):
+    def __init__(self, dim_in, dim_out, sigmoid_mask=False,
+                 learned_branch_norm=True):
         super().__init__()
         if dim_in % 4 != 0:
             raise ValueError("dim_in must be divisible by 4")
@@ -3354,8 +3379,9 @@ class DualPoolDownsampleMaskGHPA(nn.Module):
             half_dim, half_dim, kernel_size=3, stride=2, padding=1,
             groups=half_dim, bias=True,
         )
-        self.learned_norm = LayerNorm(
-            half_dim, eps=1e-6, data_format='channels_first'
+        self.learned_norm = (
+            LayerNorm(half_dim, eps=1e-6, data_format='channels_first')
+            if learned_branch_norm else nn.Identity()
         )
         self.learned_projection = nn.Conv2d(
             half_dim, half_dim, kernel_size=1, bias=True,
@@ -3421,15 +3447,22 @@ class TriDilatedDualPoolSigmoidGateGHPA(nn.Module):
     rates 1, 2, and 5. The fourth group is processed by both average and max
     pooling, then projected back to one quarter of the channels. Their
     concatenation produces a half-resolution mask which is restored,
-    sigmoid-bounded, and applied as ``Z + Z * mask``.
+    sigmoid-bounded, and applied as ``Z + Z * mask``.  Optionally, the
+    dual-pool output from the fourth group routes the three dilated maps with
+    a channel- and position-specific softmax gate before mask fusion.
     """
-    def __init__(self, dim_in, dim_out):
+    def __init__(self, dim_in, dim_out, z4_dilation_router=False,
+                 project_before_norm=False):
         super().__init__()
         if dim_out % 4 != 0:
             raise ValueError("dim_out must be divisible by 4")
 
         group_dim = dim_out // 4
-        self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.project_before_norm = project_before_norm
+        self.norm1 = LayerNorm(
+            dim_out if project_before_norm else dim_in,
+            eps=1e-6, data_format='channels_first',
+        )
         self.input_projection = nn.Conv2d(
             dim_in, dim_out, kernel_size=1, bias=True,
         )
@@ -3451,6 +3484,17 @@ class TriDilatedDualPoolSigmoidGateGHPA(nn.Module):
         self.pool_projection = nn.Conv2d(
             dim_out // 2, group_dim, kernel_size=1, bias=True,
         )
+        self.z4_dilation_router = None
+        if z4_dilation_router:
+            # Constructing a Conv2d normally consumes RNG before EGEUNet's
+            # model-wide initializer runs. Fork it so all shared parameters
+            # retain the same seeded initialization as the base tri-dilated
+            # block; _init_weights below then initializes this router to zero.
+            with torch.random.fork_rng(devices=[]):
+                self.z4_dilation_router = nn.Conv2d(
+                    group_dim, 3 * group_dim, kernel_size=1, bias=True,
+                )
+            self.z4_dilation_router._zero_initialized_router = True
         self.fusion_norm = LayerNorm(
             dim_out, eps=1e-6, data_format='channels_first'
         )
@@ -3462,8 +3506,18 @@ class TriDilatedDualPoolSigmoidGateGHPA(nn.Module):
             bias=True,
         )
 
+    def reset_z4_dilation_router(self):
+        """Start routed blocks exactly as the ordinary tri-dilated block."""
+        if self.z4_dilation_router is not None:
+            nn.init.zeros_(self.z4_dilation_router.weight)
+            if self.z4_dilation_router.bias is not None:
+                nn.init.zeros_(self.z4_dilation_router.bias)
+
     def forward(self, x):
-        z = self.input_projection(self.norm1(x))
+        if self.project_before_norm:
+            z = self.norm1(self.input_projection(x))
+        else:
+            z = self.input_projection(self.norm1(x))
         z1, z2, z3, z4 = torch.chunk(z, 4, dim=1)
 
         dilated_maps = [branch(group) for branch, group in zip(
@@ -3472,6 +3526,18 @@ class TriDilatedDualPoolSigmoidGateGHPA(nn.Module):
         pooled_map = self.pool_projection(self.pool_norm(torch.cat((
             self.avg_pool(z4), self.max_pool(z4),
         ), dim=1)))
+        if self.z4_dilation_router is not None:
+            batch_size, group_dim, height, width = pooled_map.shape
+            routing_logits = self.z4_dilation_router(pooled_map)
+            routing_weights = 3.0 * F.softmax(
+                routing_logits.reshape(
+                    batch_size, 3, group_dim, height, width
+                ), dim=1,
+            )
+            dilated_maps = [
+                feature * routing_weights[:, index]
+                for index, feature in enumerate(dilated_maps)
+            ]
 
         mask = torch.cat((*dilated_maps, pooled_map), dim=1)
         mask = self.output_dwconv(F.gelu(
@@ -3481,6 +3547,37 @@ class TriDilatedDualPoolSigmoidGateGHPA(nn.Module):
             mask, size=z.shape[2:], mode='bilinear', align_corners=True,
         )
         return z + z * torch.sigmoid(mask)
+
+
+class CrossShareTriDilatedDualPoolGHPA(nn.Module):
+    """Cross-share followed by the tri-dilated dual-pool sigmoid gate.
+
+    The feature-only cross-share stage uses one shared cross gate for x1/x2/x3
+    and retains x4's paper-local branch. Its directional feature projectors
+    are either depth-wise-first or pointwise-first. The C_out feature is then
+    refined by the tri-dilated dual-pool sigmoid gate. Optionally, its z4
+    dual-pool feature routes the dilation-1/2/5 maps.
+    """
+    def __init__(self, dim_in, dim_out, feature_pointwise_first=False,
+                 z4_dilation_router=False):
+        super().__init__()
+        self.cross_share = SharedPDirectionalGHPA(
+            dim_in, dim_out,
+            feature_kernel_sizes=(3, 3, 3),
+            feature_channel_mixing=True,
+            feature_pointwise_first=feature_pointwise_first,
+            use_spatial_prior=False,
+            cross_feature_gate=True,
+            share_cross_feature_projector=True,
+        )
+        self.tridilated_gate = TriDilatedDualPoolSigmoidGateGHPA(
+            dim_out, dim_out,
+            z4_dilation_router=z4_dilation_router,
+            project_before_norm=True,
+        )
+
+    def forward(self, x):
+        return self.tridilated_gate(self.cross_share(x))
 
 
 class X123SpatialPoolOnlyGHPA(nn.Module):
@@ -3632,6 +3729,7 @@ class EGEUNet(nn.Module):
                  gab_mode='independent',
                  gab_dilation_lists=((1, 2, 5, 7),) * 5,
                  feature_channel_mixing=False, prior_channel_mixing=False,
+                 feature_pointwise_first=False,
                  gated_spatial_modulation=False,
                  share_feature_projectors=False,
                  use_spatial_prior=True,
@@ -3662,7 +3760,11 @@ class EGEUNet(nn.Module):
                  cross_feature_fusion_bottleneck_max_pool=False,
                  cross_feature_fusion_dual_pool_downsample_mask=False,
                  cross_feature_fusion_dual_pool_downsample_mask_sigmoid=False,
+                 cross_feature_fusion_dual_pool_learned_branch_norm=True,
                  cross_feature_fusion_tridilated_dual_pool_sigmoid_gate=False,
+                 cross_feature_fusion_tridilated_dual_pool_z4_router=False,
+                 cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first=False,
+                 cross_feature_fusion_tridilated_dual_pool_z4_router_cross_share_pointwise_first=False,
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_fixed_avg_max_pool_fusion=False,
@@ -3933,6 +4035,28 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 "select only one dual-pool GHPA replacement"
             )
+        if (cross_feature_fusion_tridilated_dual_pool_z4_router
+                and not cross_feature_fusion_tridilated_dual_pool_sigmoid_gate):
+            raise ValueError(
+                "cross_feature_fusion_tridilated_dual_pool_z4_router requires "
+                "cross_feature_fusion_tridilated_dual_pool_sigmoid_gate=True"
+            )
+        if (cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first
+                and not cross_feature_fusion_tridilated_dual_pool_sigmoid_gate):
+            raise ValueError(
+                "cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first "
+                "requires cross_feature_fusion_tridilated_dual_pool_sigmoid_gate=True"
+            )
+        if (
+                cross_feature_fusion_tridilated_dual_pool_z4_router_cross_share_pointwise_first
+                and not (
+                    cross_feature_fusion_tridilated_dual_pool_sigmoid_gate
+                    and cross_feature_fusion_tridilated_dual_pool_z4_router
+                )):
+            raise ValueError(
+                "cross_feature_fusion_tridilated_dual_pool_z4_router_cross_share_pointwise_first "
+                "requires both the tri-dilated sigmoid gate and z4 router"
+            )
         invalid_gab_stages = set(gab_pooled_pyramid_stages).difference({1, 2, 3, 4, 5})
         if invalid_gab_stages:
             raise ValueError(
@@ -4047,9 +4171,30 @@ class EGEUNet(nn.Module):
                 return DualPoolDownsampleMaskGHPA(
                     dim_in, dim_out,
                     sigmoid_mask=cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
+                    learned_branch_norm=(
+                        cross_feature_fusion_dual_pool_learned_branch_norm
+                    ),
+                )
+            if cross_feature_fusion_tridilated_dual_pool_z4_router:
+                return CrossShareTriDilatedDualPoolGHPA(
+                    dim_in, dim_out,
+                    feature_pointwise_first=(
+                        cross_feature_fusion_tridilated_dual_pool_z4_router_cross_share_pointwise_first
+                    ),
+                    z4_dilation_router=True,
+                )
+            if cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first:
+                return CrossShareTriDilatedDualPoolGHPA(
+                    dim_in, dim_out,
+                    feature_pointwise_first=True,
                 )
             if cross_feature_fusion_tridilated_dual_pool_sigmoid_gate:
-                return TriDilatedDualPoolSigmoidGateGHPA(dim_in, dim_out)
+                return TriDilatedDualPoolSigmoidGateGHPA(
+                    dim_in, dim_out,
+                    z4_dilation_router=(
+                        cross_feature_fusion_tridilated_dual_pool_z4_router
+                    ),
+                )
             if cross_feature_x123_spatial_only:
                 return X123SpatialPoolOnlyGHPA(dim_in, dim_out)
             if cross_feature_x123_spatial_feature_only:
@@ -4058,6 +4203,7 @@ class EGEUNet(nn.Module):
                 dim_in, dim_out,
                 feature_kernel_sizes=feature_kernel_sizes,
                 feature_channel_mixing=feature_channel_mixing,
+                feature_pointwise_first=feature_pointwise_first,
                 prior_channel_mixing=prior_channel_mixing,
                 gated_spatial_modulation=gated_spatial_modulation,
                 share_feature_projectors=share_feature_projectors,
@@ -4405,6 +4551,8 @@ class EGEUNet(nn.Module):
             if isinstance(module, SharedPDirectionalGHPA):
                 module.reset_cross_feature_postmix()
                 module.reset_x1_spatial_adaptive_fusion_gate()
+            elif isinstance(module, TriDilatedDualPoolSigmoidGateGHPA):
+                module.reset_z4_dilation_router()
         if hasattr(self, '_gab_rng_shadow'):
             del self._gab_rng_shadow
         # EGA is initialized after the base network.  Forking the RNG keeps
@@ -4484,6 +4632,11 @@ class EGEUNet(nn.Module):
             if m.bias is not None:
                 m.bias.data.zero_()
         elif isinstance(m, nn.Conv2d):
+            if getattr(m, '_zero_initialized_router', False):
+                nn.init.zeros_(m.weight)
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+                return
             fan_out = m.kernel_size[0] * m.kernel_size[1] * m.out_channels
             fan_out //= m.groups
             m.weight.data.normal_(0, math.sqrt(2.0 / fan_out))

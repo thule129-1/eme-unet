@@ -201,6 +201,18 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
     },
+    # Match the standard feature-only cross-share gate, but form each
+    # directional feature as 1x1 channel mixing -> GELU -> directional
+    # depth-wise convolution. x4 already uses this pointwise-first order in
+    # its paper-local branch and is therefore unchanged.
+    'gsab-cross-share-pointwise-first': {
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'feature_pointwise_first': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+    },
     # One axial receptive-field scale per directional group in every GHPA:
     # x1 uses 3, x2 uses 7, and x3 uses 11. x4 retains its paper DW branch.
     'gsab-cross-share-axial-3711': {
@@ -541,12 +553,53 @@ ABLATION_OPTIONS = {
         'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
         'gab_pooled_pyramid_stages': (),
     },
+    # Controlled variant of the sigmoid dual-pool mask block: remove only
+    # the LayerNorm immediately after the learned branch's stride-two DWConv.
+    # The pooling branch, mask fusion, sigmoid gate, GAB, and decoder are
+    # intentionally identical to the sigmoid dual-pool reference.
+    'dualpool-sigmoid-no-learned-norm': {
+        'cross_feature_fusion_dual_pool_downsample_mask_sigmoid': True,
+        'cross_feature_fusion_dual_pool_learned_branch_norm': False,
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
     # Project to C_out before splitting Z into four groups. Three groups use
     # stride-two DWConv context at dilation 1/2/5; the fourth fuses AvgPool2d
     # and MaxPool2d. The restored sigmoid mask gates Z as Z + Z * sigmoid(M).
     'tridilated-dualpool-sigmoid-gate': {
         'cross_feature_fusion_tridilated_dual_pool_sigmoid_gate': True,
         # Retain the paper GAB: independent 1/2/5/7 branches in all bridges.
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
+    # Apply feature-only cross-share with pointwise-first x1/x2/x3
+    # projectors before the tri-dilated dual-pool sigmoid gate; no Z4 router.
+    'tridilated-dualpool-sigmoid-cross-share-pointwise-first': {
+        'cross_feature_fusion_tridilated_dual_pool_sigmoid_gate': True,
+        'cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first': True,
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
+    # First apply feature-only cross-share with the original DW-first
+    # directional projectors, then use z4's projected dual-pool tensor to
+    # route the dilation-1/2/5 maps. The zero-initialized router starts with
+    # a unit weight for every dilated branch.
+    'tridilated-dualpool-sigmoid-z4-router': {
+        'cross_feature_fusion_tridilated_dual_pool_sigmoid_gate': True,
+        'cross_feature_fusion_tridilated_dual_pool_z4_router': True,
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
+    # Same routed cross-share architecture, but x1/x2/x3 use pointwise-first
+    # directional projectors rather than the DW-first reference projectors.
+    'tridilated-dualpool-sigmoid-z4-router-cross-share-pointwise-first': {
+        'cross_feature_fusion_tridilated_dual_pool_sigmoid_gate': True,
+        'cross_feature_fusion_tridilated_dual_pool_z4_router': True,
+        'cross_feature_fusion_tridilated_dual_pool_z4_router_cross_share_pointwise_first': True,
         'gab_mode': 'independent',
         'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
         'gab_pooled_pyramid_stages': (),
@@ -829,6 +882,7 @@ GHPA_ONLY_ABLATIONS = frozenset({
     # Feature-only directional cross-share.  Like the spatial variants below,
     # this changes GHPA only and must keep the paper GAB/decoder unchanged.
     'gsab-cross-feature-gate-shared-projection',
+    'gsab-cross-share-pointwise-first',
     'gsab-cross-share-axial-3711',
     'gsab-cross-share-x1-spatial-maxpool2d-321-axial357',
     'gsab-cross-share-x1-spatial-avgpool2d-321',
@@ -841,7 +895,11 @@ GHPA_ONLY_ABLATIONS = frozenset({
     'gsab-cross-share-all-groups-dilated-local-7521',
     'gsab-cross-share-all-groups-dilated-local-7521-x4-avgpool2d-321',
     'gsab-cross-share-x1-spatial-avg-maxpool2d-ln-fusion-321',
+    'dualpool-sigmoid-no-learned-norm',
     'tridilated-dualpool-sigmoid-gate',
+    'tridilated-dualpool-sigmoid-cross-share-pointwise-first',
+    'tridilated-dualpool-sigmoid-z4-router',
+    'tridilated-dualpool-sigmoid-z4-router-cross-share-pointwise-first',
 })
 
 # These settings define the unmodified paper network outside GHPA.  Keep them
