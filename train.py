@@ -507,6 +507,26 @@ ABLATION_OPTIONS = {
         'cross_feature_fusion_bottleneck_max_pool': True,
         'fusion_bottleneck_max_pool_strides': (3, 2, 1),
     },
+    # Join x1/x2/x3/x4 into Z, then generate a raw C-channel mask from Z:
+    # one half uses learned DWConv stride-2 context; the other fuses AvgPool2d
+    # and MaxPool2d. The restored mask is applied as Z + Z * M, so this is a
+    # standalone four-group spatial block rather than a cross-share variant.
+    'gsab-cross-share-fusion-dualpool-downsample-mask': {
+        'cross_feature_fusion_dual_pool_downsample_mask': True,
+        # Retain the paper GAB: independent 1/2/5/7 branches in all bridges.
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
+    # Same four-group Z-mask module, but bound the restored mask with sigmoid
+    # before modulation: Z + Z * sigmoid(M).
+    'gsab-cross-share-fusion-dualpool-downsample-sigmoid-mask': {
+        'cross_feature_fusion_dual_pool_downsample_mask_sigmoid': True,
+        # Retain the paper GAB: independent 1/2/5/7 branches in all bridges.
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
     # Keep the x1-only 8x8 spatial residual, but process x4 with its own
     # horizontal/vertical feature projectors and the shared cross gate, just
     # like x2/x3. This replaces x4's independent 1x1 -> DWConv3x3 branch.

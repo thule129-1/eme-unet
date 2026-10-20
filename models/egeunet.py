@@ -3088,6 +3088,87 @@ class SharedPDirectionalGHPA(nn.Module):
         return self.ldw(self.norm2(fusion))
 
 
+class DualPoolDownsampleMaskGHPA(nn.Module):
+    """Four-group, half-resolution dual-pooling spatial-mask block.
+
+    This intentionally does not run GSAB cross-share.  The normalized input
+    groups are rejoined and mixed into Z, a mask M is generated from Z at
+    half resolution, and the block outputs Z + Z * M. ``sigmoid_mask``
+    optionally bounds the restored mask before that multiplication.
+    """
+    def __init__(self, dim_in, dim_out, sigmoid_mask=False):
+        super().__init__()
+        if dim_in % 4 != 0:
+            raise ValueError("dim_in must be divisible by 4")
+
+        half_dim = dim_in // 2
+        self.sigmoid_mask = sigmoid_mask
+        self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.input_projection = nn.Conv2d(
+            dim_in, dim_in, kernel_size=1, bias=True,
+        )
+        self.learned_dwconv = nn.Conv2d(
+            half_dim, half_dim, kernel_size=3, stride=2, padding=1,
+            groups=half_dim, bias=True,
+        )
+        self.learned_norm = LayerNorm(
+            half_dim, eps=1e-6, data_format='channels_first'
+        )
+        self.learned_projection = nn.Conv2d(
+            half_dim, half_dim, kernel_size=1, bias=True,
+        )
+        # ceil_mode matches the output shape of the stride-2 DWConv for odd
+        # spatial dimensions as well as the usual even-sized feature maps.
+        self.avg_pool = nn.AvgPool2d(2, 2, ceil_mode=True)
+        self.max_pool = nn.MaxPool2d(2, 2, ceil_mode=True)
+        self.pool_norm = LayerNorm(
+            half_dim, eps=1e-6, data_format='channels_first'
+        )
+        self.pool_projection = nn.Conv2d(
+            half_dim, half_dim, kernel_size=1, bias=True,
+        )
+        self.fusion_norm = LayerNorm(
+            dim_in, eps=1e-6, data_format='channels_first'
+        )
+        self.fusion_projection = nn.Conv2d(
+            dim_in, dim_in, kernel_size=1, bias=True,
+        )
+        self.output_dwconv = nn.Conv2d(
+            dim_in, dim_in, kernel_size=3, padding=1,
+            groups=dim_in, bias=True,
+        )
+        self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.ldw = nn.Sequential(
+            nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
+            nn.GELU(),
+            nn.Conv2d(dim_in, dim_out, kernel_size=1),
+        )
+
+    def forward(self, x):
+        x1, x2, x3, x4 = torch.chunk(self.norm1(x), 4, dim=1)
+        z = self.input_projection(torch.cat((x1, x2, x3, x4), dim=1))
+        learned_input, pooled_input = torch.chunk(z, 2, dim=1)
+
+        learned_map = self.learned_projection(
+            F.gelu(self.learned_norm(self.learned_dwconv(learned_input)))
+        )
+        avg_input, max_input = torch.chunk(pooled_input, 2, dim=1)
+        pooled_map = self.pool_projection(self.pool_norm(torch.cat((
+            self.avg_pool(avg_input), self.max_pool(max_input),
+        ), dim=1)))
+
+        mask = torch.cat((learned_map, pooled_map), dim=1)
+        mask = self.output_dwconv(F.gelu(
+            self.fusion_projection(self.fusion_norm(mask))
+        ))
+        mask = F.interpolate(
+            mask, size=z.shape[2:], mode='bilinear', align_corners=True,
+        )
+        if self.sigmoid_mask:
+            mask = torch.sigmoid(mask)
+        return self.ldw(self.norm2(z + z * mask))
+
+
 class X123SpatialPoolOnlyGHPA(nn.Module):
     """Spatial-only GHPA ablation for x1/x2/x3.
 
@@ -3265,6 +3346,8 @@ class EGEUNet(nn.Module):
                  cross_feature_x1_fixed8_pool_projected_fusion=False,
                  cross_feature_group_weighted_max_pool_fusion=False,
                  cross_feature_fusion_bottleneck_max_pool=False,
+                 cross_feature_fusion_dual_pool_downsample_mask=False,
+                 cross_feature_fusion_dual_pool_downsample_mask_sigmoid=False,
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_fixed_avg_max_pool_fusion=False,
@@ -3524,6 +3607,11 @@ class EGEUNet(nn.Module):
                 "fusion_bottleneck_max_pool_strides requires "
                 "cross_feature_fusion_bottleneck_max_pool=True"
             )
+        if (cross_feature_fusion_dual_pool_downsample_mask
+                and cross_feature_fusion_dual_pool_downsample_mask_sigmoid):
+            raise ValueError(
+                "select either the raw or sigmoid dual-pool downsample mask"
+            )
         invalid_gab_stages = set(gab_pooled_pyramid_stages).difference({1, 2, 3, 4, 5})
         if invalid_gab_stages:
             raise ValueError(
@@ -3554,6 +3642,8 @@ class EGEUNet(nn.Module):
                 cross_feature_x1_fixed8_pool_projected_fusion,
                 cross_feature_group_weighted_max_pool_fusion,
                 cross_feature_fusion_bottleneck_max_pool,
+                cross_feature_fusion_dual_pool_downsample_mask,
+                cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
                 cross_feature_x123_spatial_pool,
                 cross_feature_x4_spatial_pool,
                 cross_feature_hybrid_avgpool_prior,
@@ -3613,6 +3703,12 @@ class EGEUNet(nn.Module):
                     x23_descriptor_cross_share=(
                         input_adaptive_multi_axis_x23_descriptor_cross_share
                     ),
+                )
+            if (cross_feature_fusion_dual_pool_downsample_mask
+                    or cross_feature_fusion_dual_pool_downsample_mask_sigmoid):
+                return DualPoolDownsampleMaskGHPA(
+                    dim_in, dim_out,
+                    sigmoid_mask=cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
                 )
             if cross_feature_x123_spatial_only:
                 return X123SpatialPoolOnlyGHPA(dim_in, dim_out)
