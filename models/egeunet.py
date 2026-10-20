@@ -818,6 +818,249 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
         return x
 
 
+class MCAWithBiasLayerNorm(nn.Module):
+    """The channel-wise, biased LayerNorm used by MCANet's MCA code.
+
+    The reference implementation flattens each HxW location and applies
+    LayerNorm over channels.  Keeping it explicit here avoids changing that
+    behavior to the ConvNeXt-style normalization used elsewhere in EGE-UNet.
+    """
+
+    def __init__(self, channels, eps=1e-5):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(channels))
+        self.bias = nn.Parameter(torch.zeros(channels))
+        self.eps = eps
+
+    def forward(self, x):
+        mean = x.mean(dim=1, keepdim=True)
+        variance = (x - mean).pow(2).mean(dim=1, keepdim=True)
+        normalized = (x - mean) / torch.sqrt(variance + self.eps)
+        return normalized * self.weight[:, None, None] + self.bias[:, None, None]
+
+
+class MultiScaleCrossAxisAttention(nn.Module):
+    """MCA attention from MCANet with configurable strip-convolution scales.
+
+    This follows the paper repository's attention ordering: horizontal strip
+    features provide K/V for one attention and vertical strip features provide
+    its Q, while the second attention exchanges those directions.  Its learned
+    temperature tensor is retained for checkpoint compatibility with the
+    paper's implementation; that implementation declares but does not apply it
+    to the attention logits.
+    """
+
+    def __init__(self, channels, num_heads=2, kernel_sizes=(3, 7),
+                 apply_input_norm=True):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('MCA channels must be positive')
+        if num_heads <= 0 or channels % num_heads != 0:
+            raise ValueError(
+                'MCA channels must be divisible by a positive num_heads'
+            )
+        if (not kernel_sizes
+                or any(not isinstance(kernel, int) or kernel <= 0
+                       or kernel % 2 == 0 for kernel in kernel_sizes)):
+            raise ValueError(
+                'MCA kernel_sizes must contain positive odd kernel sizes'
+            )
+
+        self.num_heads = num_heads
+        self.temperature = nn.Parameter(torch.ones(num_heads, 1, 1))
+        self.norm = (
+            MCAWithBiasLayerNorm(channels)
+            if apply_input_norm else nn.Identity()
+        )
+        # MCANet shares this 1x1 convolution across the two feature branches
+        # and the two output projections.
+        self.project_out = nn.Conv2d(channels, channels, kernel_size=1)
+        self.horizontal_convs = nn.ModuleList([
+            nn.Conv2d(
+                channels, channels, kernel_size=(1, kernel),
+                padding=(0, kernel // 2), groups=channels,
+            )
+            for kernel in kernel_sizes
+        ])
+        self.vertical_convs = nn.ModuleList([
+            nn.Conv2d(
+                channels, channels, kernel_size=(kernel, 1),
+                padding=(kernel // 2, 0), groups=channels,
+            )
+            for kernel in kernel_sizes
+        ])
+
+    def forward(self, x):
+        batch, channels, height, width = x.shape
+        normalized = self.norm(x)
+        horizontal = sum(conv(normalized) for conv in self.horizontal_convs)
+        vertical = sum(conv(normalized) for conv in self.vertical_convs)
+        horizontal = self.project_out(horizontal)
+        vertical = self.project_out(vertical)
+
+        # This is the same dual cross-axis arrangement as MCANet's Attention:
+        # Q from one axial path, K/V from the other axial path.
+        key_horizontal = rearrange(
+            horizontal, 'b (head c) h w -> b head h (w c)',
+            head=self.num_heads,
+        )
+        value_horizontal = rearrange(
+            horizontal, 'b (head c) h w -> b head h (w c)',
+            head=self.num_heads,
+        )
+        key_vertical = rearrange(
+            vertical, 'b (head c) h w -> b head w (h c)',
+            head=self.num_heads,
+        )
+        value_vertical = rearrange(
+            vertical, 'b (head c) h w -> b head w (h c)',
+            head=self.num_heads,
+        )
+        query_horizontal = rearrange(
+            vertical, 'b (head c) h w -> b head h (w c)',
+            head=self.num_heads,
+        )
+        query_vertical = rearrange(
+            horizontal, 'b (head c) h w -> b head w (h c)',
+            head=self.num_heads,
+        )
+
+        query_horizontal = F.normalize(query_horizontal, dim=-1)
+        key_horizontal = F.normalize(key_horizontal, dim=-1)
+        query_vertical = F.normalize(query_vertical, dim=-1)
+        key_vertical = F.normalize(key_vertical, dim=-1)
+
+        attended_horizontal = (
+            (query_horizontal @ key_horizontal.transpose(-2, -1)).softmax(-1)
+            @ value_horizontal
+        ) + query_horizontal
+        attended_vertical = (
+            (query_vertical @ key_vertical.transpose(-2, -1)).softmax(-1)
+            @ value_vertical
+        ) + query_vertical
+
+        attended_horizontal = rearrange(
+            attended_horizontal, 'b head h (w c) -> b (head c) h w',
+            head=self.num_heads, h=height, w=width,
+        )
+        attended_vertical = rearrange(
+            attended_vertical, 'b head w (h c) -> b (head c) h w',
+            head=self.num_heads, h=height, w=width,
+        )
+        return (self.project_out(attended_horizontal)
+                + self.project_out(attended_vertical) + x)
+
+
+class FourGroupMCA(nn.Module):
+    """Project, split into four groups, and run an independent MCA per group.
+
+    MCA itself preserves channel count, so the input is first projected from
+    ``dim_in`` to ``dim_out`` and normalized over all output channels before
+    splitting.  No attention weights are shared between channel groups; every
+    element of ``attentions`` owns its own strip filters, projection, and
+    temperature tensor.  The one pre-split LayerNorm replaces the four
+    per-group input LayerNorms, matching MCA's single input normalization
+    while letting its statistics span all four channel groups.  A final 1x1
+    convolution mixes information across the four independently attended
+    groups after they are concatenated.
+    """
+
+    def __init__(self, dim_in, dim_out, num_groups=4, num_heads=2):
+        super().__init__()
+        if dim_in <= 0 or dim_out <= 0:
+            raise ValueError('FourGroupMCA dimensions must be positive')
+        if dim_out % num_groups != 0:
+            raise ValueError('FourGroupMCA dim_out must be divisible by 4')
+        group_channels = dim_out // num_groups
+        if group_channels % num_heads != 0:
+            raise ValueError(
+                'FourGroupMCA group channels must be divisible by num_heads'
+            )
+
+        self.num_groups = num_groups
+        self.input_projection = nn.Conv2d(dim_in, dim_out, kernel_size=1)
+        self.pre_split_norm = MCAWithBiasLayerNorm(dim_out)
+        self.attentions = nn.ModuleList([
+            MultiScaleCrossAxisAttention(
+                group_channels, num_heads=num_heads, kernel_sizes=(3, 7),
+                apply_input_norm=False,
+            )
+            for _ in range(num_groups)
+        ])
+        self.output_projection = nn.Conv2d(dim_out, dim_out, kernel_size=1)
+
+    def forward(self, x):
+        projected = self.pre_split_norm(self.input_projection(x))
+        groups = torch.chunk(projected, self.num_groups, dim=1)
+        attended = torch.cat([
+            attention(group)
+            for attention, group in zip(self.attentions, groups)
+        ], dim=1)
+        return self.output_projection(attended)
+
+
+class MCABridge(nn.Module):
+    """MCANet-style multi-scale bridge for EGE-UNet's H/8 encoder feature.
+
+    The three deeper EGE features are resized to the H/8 feature-map size,
+    concatenated, compressed to the shallow channel width, processed by the
+    full MCA from MCANet (7/11/21 strip kernels), then fused with the original
+    H/8 feature using a learned 1x1 convolution.
+    """
+
+    def __init__(self, shallow_channels, deeper_channels, num_heads=8):
+        super().__init__()
+        if shallow_channels <= 0:
+            raise ValueError('MCABridge shallow_channels must be positive')
+        if not deeper_channels or any(channels <= 0 for channels in deeper_channels):
+            raise ValueError('MCABridge deeper_channels must be positive')
+        if shallow_channels % num_heads != 0:
+            raise ValueError(
+                'MCABridge shallow_channels must be divisible by num_heads'
+            )
+
+        self.shallow_channels = shallow_channels
+        self.deeper_channels = tuple(deeper_channels)
+        self.deep_fusion = nn.Conv2d(
+            sum(self.deeper_channels), shallow_channels, kernel_size=1
+        )
+        self.mca = MultiScaleCrossAxisAttention(
+            shallow_channels,
+            num_heads=num_heads,
+            kernel_sizes=(7, 11, 21),
+        )
+        self.shallow_fusion = nn.Conv2d(
+            2 * shallow_channels, shallow_channels, kernel_size=1
+        )
+
+    def forward(self, shallow, *deeper_features):
+        if shallow.ndim != 4:
+            raise ValueError('MCABridge shallow feature must be four-dimensional')
+        if len(deeper_features) != len(self.deeper_channels):
+            raise ValueError(
+                f'MCABridge expects {len(self.deeper_channels)} deeper features'
+            )
+        if shallow.shape[1] != self.shallow_channels:
+            raise ValueError('MCABridge received an unexpected shallow width')
+        if any(
+                feature.ndim != 4 or feature.shape[0] != shallow.shape[0]
+                or feature.shape[1] != channels
+                for feature, channels in zip(deeper_features, self.deeper_channels)):
+            raise ValueError(
+                'MCABridge deeper features must match the configured batch and widths'
+            )
+
+        spatial_size = shallow.shape[2:]
+        resized_deeper = [
+            F.interpolate(
+                feature, size=spatial_size, mode='bilinear', align_corners=True
+            )
+            for feature in deeper_features
+        ]
+        bridge_feature = self.mca(self.deep_fusion(torch.cat(resized_deeper, dim=1)))
+        return self.shallow_fusion(torch.cat((shallow, bridge_feature), dim=1))
+
+
 class InputAdaptiveMultiAxisGHPA(nn.Module):
     """GHPA whose three axis priors are generated from each input feature.
 
@@ -3169,6 +3412,77 @@ class DualPoolDownsampleMaskGHPA(nn.Module):
         return self.ldw(self.norm2(z + z * mask))
 
 
+class TriDilatedDualPoolSigmoidGateGHPA(nn.Module):
+    """Four-way half-resolution spatial gate with tri-dilated context.
+
+    ``Z`` is first projected to ``dim_out`` so this block has the same
+    input/output interface as GHPA. Three quarter-channel groups obtain
+    learned stride-two context through depth-wise convolutions at dilation
+    rates 1, 2, and 5. The fourth group is processed by both average and max
+    pooling, then projected back to one quarter of the channels. Their
+    concatenation produces a half-resolution mask which is restored,
+    sigmoid-bounded, and applied as ``Z + Z * mask``.
+    """
+    def __init__(self, dim_in, dim_out):
+        super().__init__()
+        if dim_out % 4 != 0:
+            raise ValueError("dim_out must be divisible by 4")
+
+        group_dim = dim_out // 4
+        self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.input_projection = nn.Conv2d(
+            dim_in, dim_out, kernel_size=1, bias=True,
+        )
+        self.dilated_branches = nn.ModuleList([
+            nn.Conv2d(
+                group_dim, group_dim, kernel_size=3, stride=2,
+                padding=dilation, dilation=dilation, groups=group_dim,
+                bias=True,
+            )
+            for dilation in (1, 2, 5)
+        ])
+        # ceil_mode keeps the pooling branch aligned with stride-two DWConv
+        # when a feature map has an odd height or width.
+        self.avg_pool = nn.AvgPool2d(2, 2, ceil_mode=True)
+        self.max_pool = nn.MaxPool2d(2, 2, ceil_mode=True)
+        self.pool_norm = LayerNorm(
+            dim_out // 2, eps=1e-6, data_format='channels_first'
+        )
+        self.pool_projection = nn.Conv2d(
+            dim_out // 2, group_dim, kernel_size=1, bias=True,
+        )
+        self.fusion_norm = LayerNorm(
+            dim_out, eps=1e-6, data_format='channels_first'
+        )
+        self.fusion_projection = nn.Conv2d(
+            dim_out, dim_out, kernel_size=1, bias=True,
+        )
+        self.output_dwconv = nn.Conv2d(
+            dim_out, dim_out, kernel_size=3, padding=1, groups=dim_out,
+            bias=True,
+        )
+
+    def forward(self, x):
+        z = self.input_projection(self.norm1(x))
+        z1, z2, z3, z4 = torch.chunk(z, 4, dim=1)
+
+        dilated_maps = [branch(group) for branch, group in zip(
+            self.dilated_branches, (z1, z2, z3)
+        )]
+        pooled_map = self.pool_projection(self.pool_norm(torch.cat((
+            self.avg_pool(z4), self.max_pool(z4),
+        ), dim=1)))
+
+        mask = torch.cat((*dilated_maps, pooled_map), dim=1)
+        mask = self.output_dwconv(F.gelu(
+            self.fusion_projection(self.fusion_norm(mask))
+        ))
+        mask = F.interpolate(
+            mask, size=z.shape[2:], mode='bilinear', align_corners=True,
+        )
+        return z + z * torch.sigmoid(mask)
+
+
 class X123SpatialPoolOnlyGHPA(nn.Module):
     """Spatial-only GHPA ablation for x1/x2/x3.
 
@@ -3348,6 +3662,7 @@ class EGEUNet(nn.Module):
                  cross_feature_fusion_bottleneck_max_pool=False,
                  cross_feature_fusion_dual_pool_downsample_mask=False,
                  cross_feature_fusion_dual_pool_downsample_mask_sigmoid=False,
+                 cross_feature_fusion_tridilated_dual_pool_sigmoid_gate=False,
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
                  cross_feature_x1_fixed_avg_max_pool_fusion=False,
@@ -3368,6 +3683,8 @@ class EGEUNet(nn.Module):
                  pooled_cross_axis_gate=False,
                  pooled_cross_axis_spatial_residual=False,
                  use_original_ghpa=False,
+                 use_four_group_mca=False,
+                 use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
                  input_adaptive_multi_axis_x1_cross_share=False,
@@ -3387,6 +3704,7 @@ class EGEUNet(nn.Module):
 
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.use_mca_bridge = use_mca_bridge
         self.use_ega_v2 = use_ega_v2
         self.use_ega_v4 = use_ega_v4
         self.use_ega_v4_e2_only = use_ega_v4_e2_only
@@ -3607,10 +3925,13 @@ class EGEUNet(nn.Module):
                 "fusion_bottleneck_max_pool_strides requires "
                 "cross_feature_fusion_bottleneck_max_pool=True"
             )
-        if (cross_feature_fusion_dual_pool_downsample_mask
-                and cross_feature_fusion_dual_pool_downsample_mask_sigmoid):
+        if sum((
+                cross_feature_fusion_dual_pool_downsample_mask,
+                cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
+                cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
+        )) > 1:
             raise ValueError(
-                "select either the raw or sigmoid dual-pool downsample mask"
+                "select only one dual-pool GHPA replacement"
             )
         invalid_gab_stages = set(gab_pooled_pyramid_stages).difference({1, 2, 3, 4, 5})
         if invalid_gab_stages:
@@ -3631,6 +3952,7 @@ class EGEUNet(nn.Module):
                 "cross_feature_x123_spatial_feature_only, not both"
             )
         if use_original_ghpa and any((
+                use_four_group_mca,
                 input_adaptive_multi_axis_ghpa,
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
@@ -3644,6 +3966,7 @@ class EGEUNet(nn.Module):
                 cross_feature_fusion_bottleneck_max_pool,
                 cross_feature_fusion_dual_pool_downsample_mask,
                 cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
+                cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
                 cross_feature_x123_spatial_pool,
                 cross_feature_x4_spatial_pool,
                 cross_feature_hybrid_avgpool_prior,
@@ -3651,9 +3974,22 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_original_ghpa cannot be combined with a GHPA/GSAB ablation'
             )
+        if use_four_group_mca and any((
+                input_adaptive_multi_axis_ghpa,
+                cross_feature_x123_spatial_only,
+                cross_feature_x123_spatial_feature_only,
+                cross_feature_fusion_dual_pool_downsample_mask,
+                cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
+                cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
+        )):
+            raise ValueError(
+                'use_four_group_mca cannot be combined with another '
+                'whole-GHPA replacement'
+            )
         if input_adaptive_multi_axis_ghpa and any((
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
+                cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
         )):
             raise ValueError(
                 "input_adaptive_multi_axis_ghpa cannot be combined with "
@@ -3695,6 +4031,8 @@ class EGEUNet(nn.Module):
                 return Grouped_multi_axis_Hadamard_Product_Attention(
                     dim_in, dim_out
                 )
+            if use_four_group_mca:
+                return FourGroupMCA(dim_in, dim_out, num_heads=2)
             if input_adaptive_multi_axis_ghpa:
                 return InputAdaptiveMultiAxisGHPA(
                     dim_in, dim_out,
@@ -3710,6 +4048,8 @@ class EGEUNet(nn.Module):
                     dim_in, dim_out,
                     sigmoid_mask=cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
                 )
+            if cross_feature_fusion_tridilated_dual_pool_sigmoid_gate:
+                return TriDilatedDualPoolSigmoidGateGHPA(dim_in, dim_out)
             if cross_feature_x123_spatial_only:
                 return X123SpatialPoolOnlyGHPA(dim_in, dim_out)
             if cross_feature_x123_spatial_feature_only:
@@ -3918,6 +4258,13 @@ class EGEUNet(nn.Module):
                 ),
             ),
         )
+        if self.use_mca_bridge:
+            # t3 is the H/8 shallow anchor.  The three deeper encoder maps
+            # (t4/t5/t6) become MCA's multi-scale input, as in MCANet.
+            self.mca_bridge = MCABridge(
+                c_list[2], (c_list[3], c_list[4], c_list[5]), num_heads=8
+            )
+            print('MCANet-style multi-scale bridge was used')
         if self.encoder_dilated_mixer_rates is None:
             self.encoder4_dilated_mixer = nn.Identity()
             self.encoder5_dilated_mixer = nn.Identity()
@@ -4215,6 +4562,8 @@ class EGEUNet(nn.Module):
             self.encoder6(out)
         )) # b, c5, H/32, W/32
         t6 = out
+        if self.use_mca_bridge:
+            t3 = self.mca_bridge(t3, t4, t5, t6)
         
         out5 = F.gelu(self.dbn1(self.decoder1(out))) # b, c4, H/32, W/32
         if self.use_ega_decoder_multidilation_fusion:

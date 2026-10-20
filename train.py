@@ -36,6 +36,20 @@ ABLATION_OPTIONS = {
     'original-ghpa': {
         'use_original_ghpa': True,
     },
+    # Preserve paper GHPA/GAB and add one MCANet-style multi-scale bridge:
+    # t4/t5/t6 are fused at t3's H/8 resolution, processed by full MCA, then
+    # learned-fused with t3 before the decoder reaches the corresponding GAB.
+    'original-ghpa-mca-bridge': {
+        'use_original_ghpa': True,
+        'use_mca_bridge': True,
+    },
+    # Replace every GHPA with an MCA-inspired block: project to the target
+    # width, split into four channel groups, then apply independent (not
+    # weight-shared) cross-axis attention to each group.  It uses only 3/7
+    # strip kernels and two heads so the narrowest six-channel group is valid.
+    'four-group-mca-37': {
+        'use_four_group_mca': True,
+    },
     # Replace fixed GHPA priors and GSAB cross-share with input-adaptive axis
     # gates: x1 uses a pooled XY map; x2/x3 use pooled row/column descriptors.
     'input-adaptive-multi-axis-ghpa': {
@@ -527,6 +541,16 @@ ABLATION_OPTIONS = {
         'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
         'gab_pooled_pyramid_stages': (),
     },
+    # Project to C_out before splitting Z into four groups. Three groups use
+    # stride-two DWConv context at dilation 1/2/5; the fourth fuses AvgPool2d
+    # and MaxPool2d. The restored sigmoid mask gates Z as Z + Z * sigmoid(M).
+    'tridilated-dualpool-sigmoid-gate': {
+        'cross_feature_fusion_tridilated_dual_pool_sigmoid_gate': True,
+        # Retain the paper GAB: independent 1/2/5/7 branches in all bridges.
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
     # Keep the x1-only 8x8 spatial residual, but process x4 with its own
     # horizontal/vertical feature projectors and the shared cross gate, just
     # like x2/x3. This replaces x4's independent 1x1 -> DWConv3x3 branch.
@@ -801,6 +825,7 @@ ABLATION_OPTIONS = {
 # GAB configuration must remain the baseline configuration, and EGA must not
 # be enabled through command-line flags.
 GHPA_ONLY_ABLATIONS = frozenset({
+    'four-group-mca-37',
     # Feature-only directional cross-share.  Like the spatial variants below,
     # this changes GHPA only and must keep the paper GAB/decoder unchanged.
     'gsab-cross-feature-gate-shared-projection',
@@ -816,6 +841,7 @@ GHPA_ONLY_ABLATIONS = frozenset({
     'gsab-cross-share-all-groups-dilated-local-7521',
     'gsab-cross-share-all-groups-dilated-local-7521-x4-avgpool2d-321',
     'gsab-cross-share-x1-spatial-avg-maxpool2d-ln-fusion-321',
+    'tridilated-dualpool-sigmoid-gate',
 })
 
 # These settings define the unmodified paper network outside GHPA.  Keep them
