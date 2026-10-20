@@ -187,6 +187,15 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
     },
+    # One axial receptive-field scale per directional group in every GHPA:
+    # x1 uses 3, x2 uses 7, and x3 uses 11. x4 retains its paper DW branch.
+    'gsab-cross-share-axial-3711': {
+        'ghpa_feature_kernel_sizes': (3, 7, 11),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+    },
     # Cross share plus an XY branch for x1 only: adaptive average-pool to
     # 8x8, DWConv3x3 -> GELU -> Conv1x1, bilinear upsample, and multiplication
     # with x1. Its result is added to x1's regular cross-share fusion.
@@ -772,6 +781,10 @@ ABLATION_OPTIONS = {
 # GAB configuration must remain the baseline configuration, and EGA must not
 # be enabled through command-line flags.
 GHPA_ONLY_ABLATIONS = frozenset({
+    # Feature-only directional cross-share.  Like the spatial variants below,
+    # this changes GHPA only and must keep the paper GAB/decoder unchanged.
+    'gsab-cross-feature-gate-shared-projection',
+    'gsab-cross-share-axial-3711',
     'gsab-cross-share-x1-spatial-maxpool2d-321-axial357',
     'gsab-cross-share-x1-spatial-avgpool2d-321',
     'gsab-cross-share-hybrid-avgpool-prior-321',
