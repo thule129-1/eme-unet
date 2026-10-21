@@ -583,6 +583,21 @@ ABLATION_OPTIONS = {
         'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
         'gab_pooled_pyramid_stages': (),
     },
+    # Combine the strongest full-width GHPA candidate with EGA v4 at the E1
+    # and E2 skips. EGA's residual scale is learned independently for each
+    # encoder channel and starts at zero, so both EGA blocks are identities at
+    # initialization. This is intentionally not a GHPA-only entry.
+    'tridilated-dualpool-sigmoid-cross-share-pointwise-first-ega-v4-channelwise-alpha': {
+        'bridge': True,
+        'gt_ds': True,
+        'cross_feature_fusion_tridilated_dual_pool_sigmoid_gate': True,
+        'cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
     # Normalize and split the original C_in feature before tri-dilated
     # dual-pool gating, then apply pointwise-first cross-share. The gate has
     # no input 1x1 projection, so Cross-Share performs the only C_in -> C_out
