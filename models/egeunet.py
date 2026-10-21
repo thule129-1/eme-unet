@@ -3764,6 +3764,7 @@ class EGEUNet(nn.Module):
                  cross_feature_fusion_tridilated_dual_pool_sigmoid_gate=False,
                  cross_feature_fusion_tridilated_dual_pool_z4_router=False,
                  cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first=False,
+                 cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first_encoder4_only=False,
                  cross_feature_fusion_tridilated_dual_pool_z4_router_cross_share_pointwise_first=False,
                  cross_feature_x1_dual_resolution_spatial_pool=False,
                  cross_feature_x1_avg_max_spatial_pool=False,
@@ -4048,6 +4049,26 @@ class EGEUNet(nn.Module):
                 "requires cross_feature_fusion_tridilated_dual_pool_sigmoid_gate=True"
             )
         if (
+                cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first_encoder4_only
+                and not cross_feature_fusion_tridilated_dual_pool_sigmoid_gate
+        ):
+            raise ValueError(
+                "cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first_encoder4_only "
+                "requires cross_feature_fusion_tridilated_dual_pool_sigmoid_gate=True"
+            )
+        if (
+                cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first_encoder4_only
+                and (
+                    cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first
+                    or cross_feature_fusion_tridilated_dual_pool_z4_router
+                    or cross_feature_fusion_tridilated_dual_pool_z4_router_cross_share_pointwise_first
+                )
+        ):
+            raise ValueError(
+                "cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first_encoder4_only "
+                "cannot be combined with a global cross-share or z4-router variant"
+            )
+        if (
                 cross_feature_fusion_tridilated_dual_pool_z4_router_cross_share_pointwise_first
                 and not (
                     cross_feature_fusion_tridilated_dual_pool_sigmoid_gate
@@ -4143,6 +4164,13 @@ class EGEUNet(nn.Module):
                 "input_adaptive_multi_axis_x23_descriptor_cross_share "
                 "requires input_adaptive_multi_axis_x1_cross_share=True"
             )
+        # The E4-only cross-share ablation must not shift the random
+        # initialization of E5/E6, the decoder, or GAB relative to the
+        # full-width tri-dilated reference.  This unregistered shadow is
+        # constructed and initialized in the reference E4's place solely to
+        # consume its RNG sequence.
+        encoder4_rng_shadow = None
+
         def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3),
                  use_x1_dual_resolution_pool=False,
                  use_x1_avg_max_pool=False,
@@ -4150,7 +4178,9 @@ class EGEUNet(nn.Module):
                  x1_spatial_max_pool_stride=None,
                  fusion_bottleneck_max_pool_stride=None,
                  cross_feature_all_groups_dilation_rates=(1, 1, 1, 1),
-                 cross_feature_all_groups_x4_avg_pool_stride=None):
+                 cross_feature_all_groups_x4_avg_pool_stride=None,
+                 stage_name=None):
+            nonlocal encoder4_rng_shadow
             if use_original_ghpa:
                 return Grouped_multi_axis_Hadamard_Product_Attention(
                     dim_in, dim_out
@@ -4175,6 +4205,21 @@ class EGEUNet(nn.Module):
                         cross_feature_fusion_dual_pool_learned_branch_norm
                     ),
                 )
+            if (
+                    cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first_encoder4_only
+                    and stage_name == 'encoder4'
+            ):
+                # Advance the outer RNG exactly as a reference E4
+                # TriDilatedDualPoolSigmoidGateGHPA would.  Construct the
+                # additional cross-share path in a fork so it affects no
+                # later shared module's initialization.
+                encoder4_rng_shadow = TriDilatedDualPoolSigmoidGateGHPA(
+                    dim_in, dim_out,
+                )
+                with torch.random.fork_rng(devices=[]):
+                    return CrossShareTriDilatedDualPoolGHPA(
+                        dim_in, dim_out, feature_pointwise_first=True,
+                    )
             if cross_feature_fusion_tridilated_dual_pool_z4_router:
                 return CrossShareTriDilatedDualPoolGHPA(
                     dim_in, dim_out,
@@ -4362,6 +4407,7 @@ class EGEUNet(nn.Module):
                     None if self.fusion_bottleneck_max_pool_strides is None
                     else self.fusion_bottleneck_max_pool_strides[0]
                 ),
+                stage_name='encoder4',
             ),
         )
         self.encoder5 = nn.Sequential(
@@ -4383,6 +4429,7 @@ class EGEUNet(nn.Module):
                     None if self.fusion_bottleneck_max_pool_strides is None
                     else self.fusion_bottleneck_max_pool_strides[1]
                 ),
+                stage_name='encoder5',
             ),
         )
         self.encoder6 = nn.Sequential(
@@ -4402,6 +4449,7 @@ class EGEUNet(nn.Module):
                     None if self.fusion_bottleneck_max_pool_strides is None
                     else self.fusion_bottleneck_max_pool_strides[2]
                 ),
+                stage_name='encoder6',
             ),
         )
         if self.use_mca_bridge:
@@ -4477,6 +4525,7 @@ class EGEUNet(nn.Module):
                     None if self.fusion_bottleneck_max_pool_strides is None
                     else self.fusion_bottleneck_max_pool_strides[2]
                 ),
+                stage_name='decoder1',
             ),
         )
         self.decoder2 = nn.Sequential(
@@ -4500,6 +4549,7 @@ class EGEUNet(nn.Module):
                     None if self.fusion_bottleneck_max_pool_strides is None
                     else self.fusion_bottleneck_max_pool_strides[2]
                 ),
+                stage_name='decoder2',
             ),
         )
         self.decoder3 = nn.Sequential(
@@ -4525,6 +4575,7 @@ class EGEUNet(nn.Module):
                     None if self.fusion_bottleneck_max_pool_strides is None
                     else self.fusion_bottleneck_max_pool_strides[1]
                 ),
+                stage_name='decoder3',
             ),
         )
         self.decoder4 = nn.Sequential(
@@ -4546,7 +4597,17 @@ class EGEUNet(nn.Module):
 
         self.final = nn.Conv2d(c_list[0], num_classes, kernel_size=1)
 
-        self.apply(self._init_weights)
+        if encoder4_rng_shadow is None:
+            self.apply(self._init_weights)
+        else:
+            # Initialize the added E4 path without affecting the outer RNG,
+            # then initialize all shared modules while substituting the
+            # reference E4 shadow for the actual E4 module.
+            with torch.random.fork_rng(devices=[]):
+                self.encoder4.apply(self._init_weights)
+            self._initialize_weights_with_encoder4_rng_shadow(
+                encoder4_rng_shadow
+            )
         for module in self.modules():
             if isinstance(module, SharedPDirectionalGHPA):
                 module.reset_cross_feature_postmix()
@@ -4642,6 +4703,18 @@ class EGEUNet(nn.Module):
             m.weight.data.normal_(0, math.sqrt(2.0 / fan_out))
             if m.bias is not None:
                 m.bias.data.zero_()
+
+    def _initialize_weights_with_encoder4_rng_shadow(self, shadow):
+        """Initialize shared modules as if E4 were the tri-dilated reference."""
+        def apply_recursively(module):
+            for child in module.children():
+                if child is self.encoder4:
+                    shadow.apply(self._init_weights)
+                else:
+                    apply_recursively(child)
+            self._init_weights(module)
+
+        apply_recursively(self)
 
     def _validate_ega_v4_input(self, x):
         if x.ndim != 4:

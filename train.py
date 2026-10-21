@@ -583,6 +583,16 @@ ABLATION_OPTIONS = {
         'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
         'gab_pooled_pyramid_stages': (),
     },
+    # Apply full pointwise-first cross-share -> tri-dilated processing only
+    # at E4 (the H/8 feature map). Every other GHPA remains the full-width
+    # tri-dilated sigmoid reference.
+    'tridilated-dualpool-sigmoid-cross-share-pointwise-first-encoder4-only': {
+        'cross_feature_fusion_tridilated_dual_pool_sigmoid_gate': True,
+        'cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first_encoder4_only': True,
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
     # First apply feature-only cross-share with the original DW-first
     # directional projectors, then use z4's projected dual-pool tensor to
     # route the dilation-1/2/5 maps. The zero-initialized router starts with
@@ -898,6 +908,7 @@ GHPA_ONLY_ABLATIONS = frozenset({
     'dualpool-sigmoid-no-learned-norm',
     'tridilated-dualpool-sigmoid-gate',
     'tridilated-dualpool-sigmoid-cross-share-pointwise-first',
+    'tridilated-dualpool-sigmoid-cross-share-pointwise-first-encoder4-only',
     'tridilated-dualpool-sigmoid-z4-router',
     'tridilated-dualpool-sigmoid-z4-router-cross-share-pointwise-first',
 })
