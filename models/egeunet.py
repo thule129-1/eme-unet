@@ -376,7 +376,9 @@ class group_aggregation_bridge(nn.Module):
 class EGAAgreement(nn.Module):
     """Decoder-conditioned edge/boundary agreement gate used by EGA v4."""
 
-    def __init__(self, channels, hidden_channels=None, eps=1e-6):
+    def __init__(
+            self, channels, hidden_channels=None, eps=1e-6,
+            channelwise_alpha=False):
         super().__init__()
         if channels <= 0:
             raise ValueError('EGAAgreement channels must be positive')
@@ -395,7 +397,10 @@ class EGAAgreement(nn.Module):
         self.mask_refine = nn.Conv2d(hidden_channels, 1, kernel_size=3, padding=1)
         self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
         # The EGA residual begins as an exact identity on the encoder skip.
-        self.alpha = nn.Parameter(torch.tensor(0.0))
+        # The default scalar preserves the original EGA v4.  The ablation
+        # learns an independent residual scale for every encoder channel.
+        alpha_shape = (1, channels, 1, 1) if channelwise_alpha else ()
+        self.alpha = nn.Parameter(torch.zeros(alpha_shape))
 
     def _normalize_spatial(self, x):
         x_min = x.amin(dim=(2, 3), keepdim=True)
@@ -3854,6 +3859,7 @@ class EGEUNet(nn.Module):
                  use_ega_v2=False,
                  use_ega_v4=False,
                  use_ega_v4_e2_only=False,
+                 use_ega_v4_channelwise_alpha=False,
                  use_ega_decoder_multidilation_fusion=False,
                  use_ega_split_sequential_context=False,
                  use_ega_split_post_cbam_dilation=False,
@@ -3868,6 +3874,7 @@ class EGEUNet(nn.Module):
         self.use_ega_v2 = use_ega_v2
         self.use_ega_v4 = use_ega_v4
         self.use_ega_v4_e2_only = use_ega_v4_e2_only
+        self.use_ega_v4_channelwise_alpha = use_ega_v4_channelwise_alpha
         self.use_ega_decoder_multidilation_fusion = (
             use_ega_decoder_multidilation_fusion
         )
@@ -3925,6 +3932,10 @@ class EGEUNet(nn.Module):
         if self.use_ega_v4_e2_only and not self.use_ega_v4:
             raise ValueError(
                 'use_ega_v4_e2_only=True requires use_ega_v4=True'
+            )
+        if self.use_ega_v4_channelwise_alpha and not self.use_ega_v4:
+            raise ValueError(
+                'use_ega_v4_channelwise_alpha=True requires use_ega_v4=True'
             )
         if (self.use_ega_decoder_multidilation_fusion
                 and self.use_ega_v4):
@@ -4720,10 +4731,19 @@ class EGEUNet(nn.Module):
                     # Consume E1's initialization so E2 begins from exactly
                     # the same random state as E2 in the E1+E2 variant.
                     # E1 is deliberately not registered or used.
-                    EGAAgreement(c_list[0])
+                    EGAAgreement(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
                 else:
-                    self.ega_lite1 = EGAAgreement(c_list[0])
-                self.ega_lite2 = EGAAgreement(c_list[1])
+                    self.ega_lite1 = EGAAgreement(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                self.ega_lite2 = EGAAgreement(
+                    c_list[1],
+                    channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                )
             # Keep the original EGA v4 pyramid construction: E1/E2 consume
             # levels 1/2 and level 3 is retained as the unused next scale.
             self.ega_pyramid_level = 3

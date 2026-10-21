@@ -937,6 +937,7 @@ GHPA_ONLY_BASELINE_MODEL_SETTINGS = {
     'use_ega_v2': False,
     'use_ega_v4': False,
     'use_ega_v4_e2_only': False,
+    'use_ega_v4_channelwise_alpha': False,
     'use_ega_decoder_multidilation_fusion': False,
     'use_ega_split_sequential_context': False,
     'use_ega_split_post_cbam_dilation': False,
@@ -961,6 +962,7 @@ def configure_run(config, args):
         )
     if (args.ghpa_ablation in GHPA_ONLY_ABLATIONS
             and (args.ega_v2 or args.ega_v4 or args.ega_v4_e2_only
+                 or args.ega_v4_channelwise_alpha
                  or args.ega_split_sequential_context
                  or args.ega_split_post_cbam_dilation)):
         raise ValueError(
@@ -971,10 +973,12 @@ def configure_run(config, args):
     config.model_config.update(ABLATION_OPTIONS[args.ghpa_ablation])
     if args.ega_v2:
         config.model_config['use_ega_v2'] = True
-    if args.ega_v4 or args.ega_v4_e2_only:
+    if args.ega_v4 or args.ega_v4_e2_only or args.ega_v4_channelwise_alpha:
         config.model_config['use_ega_v4'] = True
     if args.ega_v4_e2_only:
         config.model_config['use_ega_v4_e2_only'] = True
+    if args.ega_v4_channelwise_alpha:
+        config.model_config['use_ega_v4_channelwise_alpha'] = True
     if args.ega_split_sequential_context:
         config.model_config['use_ega_split_sequential_context'] = True
     if args.ega_split_post_cbam_dilation:
@@ -1291,6 +1295,13 @@ if __name__ == '__main__':
         help=(
             'Enable EGA v4 only at E2 (the H/4 skip). This implies EGA v4 '
             'and leaves E1 (the H/2 skip) unchanged.'
+        ),
+    )
+    parser.add_argument(
+        '--ega-v4-channelwise-alpha', action='store_true',
+        help=(
+            'Ablate EGA v4 with one identity-initialized residual alpha per '
+            'encoder channel at E1 and E2. This implies --ega-v4.'
         ),
     )
     parser.add_argument(
