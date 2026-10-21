@@ -615,6 +615,20 @@ ABLATION_OPTIONS = {
         'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
         'gab_pooled_pyramid_stages': (),
     },
+    # x1/x2/x3 use pointwise-first cross-share. Its output Z is refined as a
+    # whole: AvgPool2d -> DWConv3x3 -> GELU -> pointwise Conv generates a
+    # C-channel sigmoid mask. A raw, zero-initialized channel-wise residual
+    # alpha gates Z * mask. EGA v4 retains its independent channel-wise alpha.
+    'cross-share-pointwise-first-avgpool-gate-ega-v4-channelwise-alpha': {
+        'bridge': True,
+        'gt_ds': True,
+        'cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
     # Normalize and split the original C_in feature before tri-dilated
     # dual-pool gating, then apply pointwise-first cross-share. The gate has
     # no input 1x1 projection, so Cross-Share performs the only C_in -> C_out

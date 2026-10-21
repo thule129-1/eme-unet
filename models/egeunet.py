@@ -3598,6 +3598,49 @@ class CrossShareTriDilatedDualPoolGHPA(nn.Module):
         return self.tridilated_gate(self.cross_share(x))
 
 
+class CrossShareAvgPoolGateGHPA(nn.Module):
+    """Pointwise-first cross-share followed by a whole-feature avg-pool gate.
+
+    Cross-share retains its four internal directional groups. Its output Z,
+    however, is deliberately not split again: one average-pooled, depth-wise
+    spatial path creates a C_out-channel mask for all of Z. A raw, per-output
+    channel residual scale starts at zero, making the gate an exact identity at
+    initialization: Z + alpha * Z * sigmoid(M) = Z.
+    """
+    def __init__(self, dim_in, dim_out):
+        super().__init__()
+        self.cross_share = SharedPDirectionalGHPA(
+            dim_in, dim_out,
+            feature_kernel_sizes=(3, 3, 3),
+            feature_channel_mixing=True,
+            feature_pointwise_first=True,
+            use_spatial_prior=False,
+            cross_feature_gate=True,
+            share_cross_feature_projector=True,
+        )
+        # ceil_mode matches the half-resolution convention of the preceding
+        # dual-pool gates for odd-sized feature maps as well.
+        self.avg_pool = nn.AvgPool2d(2, 2, ceil_mode=True)
+        self.mask_dwconv = nn.Conv2d(
+            dim_out, dim_out, kernel_size=3, padding=1,
+            groups=dim_out, bias=True,
+        )
+        self.mask_projection = nn.Conv2d(
+            dim_out, dim_out, kernel_size=1, bias=True,
+        )
+        # Distinct from EGAAgreement.alpha: raw, H/W-broadcast, and
+        # zero-initialized so this residual gate starts as the identity.
+        self.alpha = nn.Parameter(torch.zeros(1, dim_out, 1, 1))
+
+    def forward(self, x):
+        z = self.cross_share(x)
+        mask = self.mask_projection(F.gelu(self.mask_dwconv(self.avg_pool(z))))
+        mask = F.interpolate(
+            mask, size=z.shape[2:], mode='bilinear', align_corners=True,
+        )
+        return z + self.alpha * z * torch.sigmoid(mask)
+
+
 class TriDilatedFirstCrossSharePointwiseFirstGHPA(nn.Module):
     """Projection-free tri-dilated gate followed by pointwise-first cross-share.
 
@@ -3822,6 +3865,7 @@ class EGEUNet(nn.Module):
                  cross_feature_fusion_dual_pool_downsample_mask=False,
                  cross_feature_fusion_dual_pool_downsample_mask_sigmoid=False,
                  cross_feature_fusion_dual_pool_learned_branch_norm=True,
+                 cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha=False,
                  cross_feature_fusion_tridilated_dual_pool_sigmoid_gate=False,
                  cross_feature_fusion_tridilated_dual_pool_z4_router=False,
                  cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first=False,
@@ -4099,10 +4143,11 @@ class EGEUNet(nn.Module):
         if sum((
                 cross_feature_fusion_dual_pool_downsample_mask,
                 cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
+                cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
                 cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
         )) > 1:
             raise ValueError(
-                "select only one dual-pool GHPA replacement"
+                "select only one whole-GHPA replacement"
             )
         if (cross_feature_fusion_tridilated_dual_pool_z4_router
                 and not cross_feature_fusion_tridilated_dual_pool_sigmoid_gate):
@@ -4200,6 +4245,7 @@ class EGEUNet(nn.Module):
                 cross_feature_fusion_bottleneck_max_pool,
                 cross_feature_fusion_dual_pool_downsample_mask,
                 cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
+                cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
                 cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
                 cross_feature_x123_spatial_pool,
                 cross_feature_x4_spatial_pool,
@@ -4214,6 +4260,7 @@ class EGEUNet(nn.Module):
                 cross_feature_x123_spatial_feature_only,
                 cross_feature_fusion_dual_pool_downsample_mask,
                 cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
+                cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
                 cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
         )):
             raise ValueError(
@@ -4223,6 +4270,7 @@ class EGEUNet(nn.Module):
         if input_adaptive_multi_axis_ghpa and any((
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
+                cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
                 cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
         )):
             raise ValueError(
@@ -4294,6 +4342,8 @@ class EGEUNet(nn.Module):
                         cross_feature_fusion_dual_pool_learned_branch_norm
                     ),
                 )
+            if cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha:
+                return CrossShareAvgPoolGateGHPA(dim_in, dim_out)
             if (
                     cross_feature_fusion_tridilated_dual_pool_cross_share_pointwise_first_encoder4_only
                     and stage_name == 'encoder4'
