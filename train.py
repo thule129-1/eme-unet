@@ -201,6 +201,23 @@ ABLATION_OPTIONS = {
         'cross_feature_gate': True,
         'share_cross_feature_projector': True,
     },
+    # Controlled cross-share/EGA interaction experiment.  Retain the
+    # feature-only shared cross-direction gate used by
+    # ``gsab-cross-feature-gate-shared-projection`` and add EGA v4 at the E1
+    # and E2 skips.  The channel-wise, zero-initialized alpha is used for the
+    # EGA residual.  Do not enable ``use_original_ghpa`` here: that would
+    # replace the cross-share GHPA path and confound this comparison.
+    'gsab-cross-share-only-ega-v4-channelwise-alpha': {
+        'bridge': True,
+        'gt_ds': True,
+        'encoder4_feature_kernel_sizes': (3, 3, 3),
+        'feature_channel_mixing': True,
+        'use_spatial_prior': False,
+        'cross_feature_gate': True,
+        'share_cross_feature_projector': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Match the standard feature-only cross-share gate, but form each
     # directional feature as 1x1 channel mixing -> GELU -> directional
     # depth-wise convolution. x4 already uses this pointwise-first order in
