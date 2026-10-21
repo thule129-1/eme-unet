@@ -583,6 +583,17 @@ ABLATION_OPTIONS = {
         'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
         'gab_pooled_pyramid_stages': (),
     },
+    # Normalize and split the original C_in feature before tri-dilated
+    # dual-pool gating, then apply pointwise-first cross-share. The gate has
+    # no input 1x1 projection, so Cross-Share performs the only C_in -> C_out
+    # width change in each GHPA block.
+    'tridilated-dualpool-sigmoid-first-cross-share-pointwise-first': {
+        'cross_feature_fusion_tridilated_dual_pool_sigmoid_gate': True,
+        'cross_feature_fusion_tridilated_dual_pool_sigmoid_first_cross_share_pointwise_first': True,
+        'gab_mode': 'independent',
+        'gab_dilation_lists': ((1, 2, 5, 7),) * 5,
+        'gab_pooled_pyramid_stages': (),
+    },
     # Apply full pointwise-first cross-share -> tri-dilated processing only
     # at E4 (the H/8 feature map). Every other GHPA remains the full-width
     # tri-dilated sigmoid reference.
@@ -908,6 +919,7 @@ GHPA_ONLY_ABLATIONS = frozenset({
     'dualpool-sigmoid-no-learned-norm',
     'tridilated-dualpool-sigmoid-gate',
     'tridilated-dualpool-sigmoid-cross-share-pointwise-first',
+    'tridilated-dualpool-sigmoid-first-cross-share-pointwise-first',
     'tridilated-dualpool-sigmoid-cross-share-pointwise-first-encoder4-only',
     'tridilated-dualpool-sigmoid-z4-router',
     'tridilated-dualpool-sigmoid-z4-router-cross-share-pointwise-first',

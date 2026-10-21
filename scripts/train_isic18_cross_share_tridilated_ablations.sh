@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Train the five cross-share / tri-dilated GHPA ablations on ISIC 2018.
+# Train the six cross-share / tri-dilated GHPA ablations on ISIC 2018.
 # Each run writes to a separate directory under results_18_off/.
 set -euo pipefail
 
@@ -34,6 +34,8 @@ train_model gsab-cross-share-pointwise-first \
     "results_18_off/gsab_cross_share_pointwise_first"
 train_model tridilated-dualpool-sigmoid-cross-share-pointwise-first \
     "results_18_off/isic18_tridilated_dualpool_sigmoid_cross_share_pointwise_first"
+train_model tridilated-dualpool-sigmoid-first-cross-share-pointwise-first \
+    "results_18_off/isic18_tridilated_dualpool_sigmoid_first_cross_share_pointwise_first"
 train_model tridilated-dualpool-sigmoid-cross-share-pointwise-first-encoder4-only \
     "results_18_off/isic18_tridilated_dualpool_sigmoid_cross_share_pointwise_first_encoder4_only"
 train_model tridilated-dualpool-sigmoid-z4-router \
