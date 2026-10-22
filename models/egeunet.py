@@ -3940,6 +3940,87 @@ class IndependentPXYThreeBranchGHPA(SharedPXYThreeBranchGHPA):
         return self.P[branch_index]
 
 
+class SharedPResidualSigmoidGHPA(nn.Module):
+    """Shared-Pxy residual sigmoid gates for the first three GHPA groups.
+
+    A single learned ``P`` at 8x8 is interpreted by three independent
+    depth-wise prior projectors.  Each projected mask is sigmoid-bounded and
+    injected through a zero-initialized, channel-wise residual scale.  The
+    paper's x4 branch and the final GHPA fusion are retained unchanged.
+    """
+    def __init__(self, dim_in, dim_out, x=8, y=8):
+        super().__init__()
+        if dim_in % 4 != 0:
+            raise ValueError("dim_in must be divisible by 4")
+
+        group_dim = dim_in // 4
+        self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.P = nn.Parameter(torch.ones(1, group_dim, x, y))
+        self.prior_projection = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv2d(
+                    group_dim, group_dim, kernel_size=3, padding=1,
+                    groups=group_dim, bias=True,
+                ),
+                nn.GELU(),
+                nn.Conv2d(group_dim, group_dim, kernel_size=1, bias=True),
+            )
+            for _ in range(3)
+        ])
+        # alpha[i] is dedicated to xi and begins at the exact identity.
+        self.alpha = nn.Parameter(torch.zeros(3, group_dim, 1, 1))
+        self.dw = nn.Sequential(
+            nn.Conv2d(group_dim, group_dim, kernel_size=1),
+            nn.GELU(),
+            nn.Conv2d(
+                group_dim, group_dim, kernel_size=3, padding=1,
+                groups=group_dim,
+            ),
+        )
+        self.ldw = nn.Sequential(
+            nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
+            nn.GELU(),
+            nn.Conv2d(dim_in, dim_out, kernel_size=1),
+        )
+
+    def _mask_source(self, branch_index, feature):
+        """Return the native 8x8 source for one x1/x2/x3 mask."""
+        return self.P
+
+    def forward(self, x):
+        x1, x2, x3, x4 = torch.chunk(self.norm1(x), 4, dim=1)
+        outputs = []
+        for branch_index, (feature, projection, alpha) in enumerate(zip(
+                (x1, x2, x3), self.prior_projection, self.alpha)):
+            mask = projection(self._mask_source(branch_index, feature))
+            mask = F.interpolate(
+                mask, size=feature.shape[-2:], mode='bilinear',
+                align_corners=True,
+            )
+            outputs.append(feature + alpha * feature * torch.sigmoid(mask))
+        outputs.append(self.dw(x4))
+        return self.ldw(self.norm2(torch.cat(outputs, dim=1)))
+
+
+class SharedPX12AdaptiveX3ResidualSigmoidGHPA(SharedPResidualSigmoidGHPA):
+    """Use the shared Pxy gate for x1/x2 and input-adaptive gating for x3.
+
+    The only change from :class:`SharedPResidualSigmoidGHPA` is x3's mask
+    source: it is its own AdaptiveAvgPool2d(8x8) descriptor rather than P.
+    Its projector, sigmoid gate, residual alpha, x4 path, and output fusion
+    remain identical, making the source of x3's mask the sole ablation.
+    """
+    def __init__(self, dim_in, dim_out, x=8, y=8):
+        super().__init__(dim_in, dim_out, x=x, y=y)
+        self.x3_adaptive_pool = nn.AdaptiveAvgPool2d((x, y))
+
+    def _mask_source(self, branch_index, feature):
+        if branch_index == 2:
+            return self.x3_adaptive_pool(feature)
+        return self.P
+
+
 class HWDX123IndependentGHPA(nn.Module):
     """Independent HWD sigmoid priors for x1/x2/x3 with the paper x4 path.
 
@@ -4082,6 +4163,8 @@ class EGEUNet(nn.Module):
                  hwd_x123_independent_prior=False,
                  shared_pxy_three_branch_prior=False,
                  independent_pxy_three_branch_prior=False,
+                 shared_pxy_residual_sigmoid_prior=False,
+                 shared_pxy_x12_adaptive_x3_residual_sigmoid_prior=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
                  cross_feature_x1_spatial_pool_learnable_scale=False,
@@ -4344,6 +4427,8 @@ class EGEUNet(nn.Module):
                 hwd_x123_independent_prior,
                 shared_pxy_three_branch_prior,
                 independent_pxy_three_branch_prior,
+                shared_pxy_residual_sigmoid_prior,
+                shared_pxy_x12_adaptive_x3_residual_sigmoid_prior,
         )) > 1:
             raise ValueError(
                 "select only one whole-GHPA replacement"
@@ -4429,6 +4514,8 @@ class EGEUNet(nn.Module):
                 hwd_x123_independent_prior,
                 shared_pxy_three_branch_prior,
                 independent_pxy_three_branch_prior,
+                shared_pxy_residual_sigmoid_prior,
+                shared_pxy_x12_adaptive_x3_residual_sigmoid_prior,
         )) > 1:
             raise ValueError(
                 "select only one x123 whole-GHPA replacement"
@@ -4441,6 +4528,8 @@ class EGEUNet(nn.Module):
                 hwd_x123_independent_prior,
                 shared_pxy_three_branch_prior,
                 independent_pxy_three_branch_prior,
+                shared_pxy_residual_sigmoid_prior,
+                shared_pxy_x12_adaptive_x3_residual_sigmoid_prior,
                 cross_feature_gate,
                 cross_feature_qkv_attention,
                 cross_feature_x1_spatial_pool,
@@ -4467,6 +4556,8 @@ class EGEUNet(nn.Module):
                 hwd_x123_independent_prior,
                 shared_pxy_three_branch_prior,
                 independent_pxy_three_branch_prior,
+                shared_pxy_residual_sigmoid_prior,
+                shared_pxy_x12_adaptive_x3_residual_sigmoid_prior,
                 cross_feature_fusion_dual_pool_downsample_mask,
                 cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
                 cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
@@ -4482,6 +4573,8 @@ class EGEUNet(nn.Module):
                 hwd_x123_independent_prior,
                 shared_pxy_three_branch_prior,
                 independent_pxy_three_branch_prior,
+                shared_pxy_residual_sigmoid_prior,
+                shared_pxy_x12_adaptive_x3_residual_sigmoid_prior,
                 cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
                 cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
         )):
@@ -4603,7 +4696,9 @@ class EGEUNet(nn.Module):
                     ),
                 )
             if (shared_pxy_three_branch_prior
-                    or independent_pxy_three_branch_prior):
+                    or independent_pxy_three_branch_prior
+                    or shared_pxy_residual_sigmoid_prior
+                    or shared_pxy_x12_adaptive_x3_residual_sigmoid_prior):
                 # Build the reference block on the main RNG stream, exactly
                 # as the ordinary ega_v4_channelwise_alpha baseline does.
                 # Build the new branches in a fork, so their constructor
@@ -4630,11 +4725,14 @@ class EGEUNet(nn.Module):
                     ),
                 )
                 with torch.random.fork_rng(devices=[]):
-                    replacement_class = (
-                        IndependentPXYThreeBranchGHPA
-                        if independent_pxy_three_branch_prior
-                        else SharedPXYThreeBranchGHPA
-                    )
+                    if shared_pxy_x12_adaptive_x3_residual_sigmoid_prior:
+                        replacement_class = SharedPX12AdaptiveX3ResidualSigmoidGHPA
+                    elif shared_pxy_residual_sigmoid_prior:
+                        replacement_class = SharedPResidualSigmoidGHPA
+                    elif independent_pxy_three_branch_prior:
+                        replacement_class = IndependentPXYThreeBranchGHPA
+                    else:
+                        replacement_class = SharedPXYThreeBranchGHPA
                     replacement = replacement_class(dim_in, dim_out)
                 shared_pxy_rng_shadows[id(replacement)] = reference_shadow
                 return replacement
@@ -5001,7 +5099,9 @@ class EGEUNet(nn.Module):
             if cross_feature_fusion_tridilated_dual_pool_sigmoid_first_cross_share_pointwise_first:
                 self._initialize_weights_with_tridilated_first_rng_shadows()
             elif (shared_pxy_three_branch_prior
-                    or independent_pxy_three_branch_prior):
+                    or independent_pxy_three_branch_prior
+                    or shared_pxy_residual_sigmoid_prior
+                    or shared_pxy_x12_adaptive_x3_residual_sigmoid_prior):
                 self._initialize_weights_with_shared_pxy_rng_shadows(
                     shared_pxy_rng_shadows
                 )
@@ -5175,7 +5275,10 @@ class EGEUNet(nn.Module):
         """
         def apply_recursively(module):
             for child in module.children():
-                if isinstance(child, SharedPXYThreeBranchGHPA):
+                if isinstance(child, (
+                        SharedPXYThreeBranchGHPA,
+                        SharedPResidualSigmoidGHPA,
+                )):
                     shadow = shadows[id(child)]
                     shadow.apply(self._init_weights)
                     with torch.random.fork_rng(devices=[]):

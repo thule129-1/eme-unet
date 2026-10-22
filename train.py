@@ -61,6 +61,23 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Control for input-adaptive x3 gating: x1/x2/x3 share one learned Pxy,
+    # but use independent DWConv3x3 -> GELU -> Conv1x1 projectors. Every
+    # branch is a zero-initialized channel-wise residual sigmoid gate; x4,
+    # GHPA fusion, and EGA v4 channel-wise alpha remain unchanged.
+    'shared-pxy-residual-sigmoid-ega-v4-channelwise-alpha': {
+        'shared_pxy_residual_sigmoid_prior': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Same as the shared-Pxy residual-sigmoid control, except x3's mask comes
+    # from AdaptiveAvgPool2d(8x8) of x3 itself. Thus x3's mask source is the
+    # only architectural difference between these two ablations.
+    'shared-pxy-x12-adaptive-x3-residual-sigmoid-ega-v4-channelwise-alpha': {
+        'shared_pxy_x12_adaptive_x3_residual_sigmoid_prior': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Preserve paper GHPA/GAB and add one MCANet-style multi-scale bridge:
     # t4/t5/t6 are fused at t3's H/8 resolution, processed by full MCA, then
     # learned-fused with t3 before the decoder reaches the corresponding GAB.
