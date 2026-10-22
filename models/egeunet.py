@@ -3823,6 +3823,116 @@ class X123SpatialPoolFeatureOnlyGHPA(nn.Module):
         return self.ldw(self.norm2(torch.cat(outputs, dim=1)))
 
 
+class HaarWaveletDownsample(nn.Module):
+    """One-level, channel-wise 2D Haar analysis transform.
+
+    The four fixed filters preserve the LL, LH, HL, and HH subbands while
+    halving the spatial dimensions.  They are registered as a buffer rather
+    than learned parameters.  Right/bottom replication makes the transform
+    well-defined for an occasional odd-sized feature map; normal EGE-UNet
+    stages are even-sized, where this is exactly the usual Haar transform.
+    """
+    def __init__(self, channels):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError("HaarWaveletDownsample requires positive channels")
+        filters = torch.tensor([
+            [[1.0, 1.0], [1.0, 1.0]],    # LL
+            [[1.0, -1.0], [1.0, -1.0]],  # LH
+            [[1.0, 1.0], [-1.0, -1.0]],  # HL
+            [[1.0, -1.0], [-1.0, 1.0]],  # HH
+        ]).unsqueeze(1) / 2.0
+        self.register_buffer('filters', filters.repeat(channels, 1, 1, 1))
+        self.channels = channels
+
+    def forward(self, x):
+        if x.ndim != 4 or x.shape[1] != self.channels:
+            raise ValueError(
+                f"expected [B, {self.channels}, H, W], got {tuple(x.shape)}"
+            )
+        pad_h = x.shape[-2] % 2
+        pad_w = x.shape[-1] % 2
+        if pad_h or pad_w:
+            x = F.pad(x, (0, pad_w, 0, pad_h), mode='replicate')
+        return F.conv2d(x, self.filters, stride=2, groups=self.channels)
+
+
+class HWDX123IndependentGHPA(nn.Module):
+    """Independent HWD sigmoid priors for x1/x2/x3 with the paper x4 path.
+
+    Each active group has an independent HWD encoder
+    ``HWT -> Conv1x1 -> BatchNorm -> ReLU`` followed by an independent
+    ``DWConv3x3 -> GELU -> Conv1x1`` mask projector.  The first pointwise
+    convolution mixes HWT's 4C subbands back to C channels.  A
+    zero-initialized channel-wise alpha keeps every prior branch an identity
+    residual at initialization: ``y_i = x_i + alpha_i * x_i * sigmoid(mask_i)``.
+    """
+    def __init__(self, dim_in, dim_out):
+        super().__init__()
+        if dim_in % 4 != 0:
+            raise ValueError("dim_in must be divisible by 4")
+
+        c_dim_in = dim_in // 4
+        hwt_channels = 4 * c_dim_in
+        self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        # Separate module instances make the three HWD paths explicit. Their
+        # Haar filters are fixed, while their subband-mixing HWD blocks and
+        # mask projectors are independently learned.
+        self.haar = nn.ModuleList([
+            HaarWaveletDownsample(c_dim_in) for _ in range(3)
+        ])
+        self.hwd_projection = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv2d(hwt_channels, c_dim_in, kernel_size=1, bias=False),
+                nn.BatchNorm2d(c_dim_in),
+                nn.ReLU(inplace=True),
+            )
+            for _ in range(3)
+        ])
+        self.prior_projection = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv2d(
+                    c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                    groups=c_dim_in, bias=True,
+                ),
+                nn.GELU(),
+                nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1, bias=True),
+            )
+            for _ in range(3)
+        ])
+        self.alpha = nn.Parameter(torch.zeros(3, c_dim_in, 1, 1))
+        # Preserve x4's original local pointwise-first/depth-wise logic.
+        self.dw = nn.Sequential(
+            nn.Conv2d(c_dim_in, c_dim_in, kernel_size=1),
+            nn.GELU(),
+            nn.Conv2d(
+                c_dim_in, c_dim_in, kernel_size=3, padding=1,
+                groups=c_dim_in,
+            ),
+        )
+        self.ldw = nn.Sequential(
+            nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
+            nn.GELU(),
+            nn.Conv2d(dim_in, dim_out, kernel_size=1),
+        )
+
+    def forward(self, x):
+        x1, x2, x3, x4 = torch.chunk(self.norm1(x), 4, dim=1)
+        outputs = []
+        for feature, haar, hwd_projection, projection, alpha in zip(
+                (x1, x2, x3), self.haar, self.hwd_projection,
+                self.prior_projection, self.alpha):
+            mask = projection(hwd_projection(haar(feature)))
+            mask = F.interpolate(
+                mask, size=feature.shape[-2:], mode='bilinear',
+                align_corners=True,
+            )
+            outputs.append(feature + alpha * feature * torch.sigmoid(mask))
+        outputs.append(self.dw(x4))
+        return self.ldw(self.norm2(torch.cat(outputs, dim=1)))
+
+
 class EGEUNet(nn.Module):
     
     def __init__(self, num_classes=1, input_channels=3, c_list=[8,16,24,32,48,64],
@@ -3886,6 +3996,7 @@ class EGEUNet(nn.Module):
                  cross_feature_x4_spatial_pool=False,
                  cross_feature_x123_spatial_only=False,
                  cross_feature_x123_spatial_feature_only=False,
+                 hwd_x123_independent_prior=False,
                  cross_feature_x1_spatial_pool_sigmoid=False,
                  cross_feature_x1_spatial_pool_alpha=False,
                  cross_feature_x1_spatial_pool_learnable_scale=False,
@@ -4145,6 +4256,7 @@ class EGEUNet(nn.Module):
                 cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
                 cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
                 cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
+                hwd_x123_independent_prior,
         )) > 1:
             raise ValueError(
                 "select only one whole-GHPA replacement"
@@ -4224,17 +4336,20 @@ class EGEUNet(nn.Module):
                 'gab_mode=gridding_gab cannot be combined with '
                 'gab_pooled_pyramid_stages'
             )
-        if (cross_feature_x123_spatial_only
-                and cross_feature_x123_spatial_feature_only):
+        if sum((
+                cross_feature_x123_spatial_only,
+                cross_feature_x123_spatial_feature_only,
+                hwd_x123_independent_prior,
+        )) > 1:
             raise ValueError(
-                "select either cross_feature_x123_spatial_only or "
-                "cross_feature_x123_spatial_feature_only, not both"
+                "select only one x123 whole-GHPA replacement"
             )
         if use_original_ghpa and any((
                 use_four_group_mca,
                 input_adaptive_multi_axis_ghpa,
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
+                hwd_x123_independent_prior,
                 cross_feature_gate,
                 cross_feature_qkv_attention,
                 cross_feature_x1_spatial_pool,
@@ -4258,6 +4373,7 @@ class EGEUNet(nn.Module):
                 input_adaptive_multi_axis_ghpa,
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
+                hwd_x123_independent_prior,
                 cross_feature_fusion_dual_pool_downsample_mask,
                 cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
                 cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
@@ -4270,6 +4386,7 @@ class EGEUNet(nn.Module):
         if input_adaptive_multi_axis_ghpa and any((
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
+                hwd_x123_independent_prior,
                 cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
                 cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
         )):
@@ -4383,6 +4500,8 @@ class EGEUNet(nn.Module):
                         cross_feature_fusion_tridilated_dual_pool_z4_router
                     ),
                 )
+            if hwd_x123_independent_prior:
+                return HWDX123IndependentGHPA(dim_in, dim_out)
             if cross_feature_x123_spatial_only:
                 return X123SpatialPoolOnlyGHPA(dim_in, dim_out)
             if cross_feature_x123_spatial_feature_only:

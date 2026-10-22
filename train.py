@@ -36,6 +36,16 @@ ABLATION_OPTIONS = {
     'original-ghpa': {
         'use_original_ghpa': True,
     },
+    # Three independent Haar-wavelet priors replace x1/x2/x3's GHPA priors.
+    # Each branch is HWT -> 1x1 -> BN -> ReLU -> DWConv3x3 -> GELU -> 1x1,
+    # then a sigmoid mask is injected through a zero-initialized channel-wise
+    # residual alpha. The paper x4 branch, concat/fusion, and EGA v4
+    # channel-wise alpha remain.
+    'hwd-x123-independent-ega-v4-channelwise-alpha': {
+        'hwd_x123_independent_prior': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Preserve paper GHPA/GAB and add one MCANet-style multi-scale bridge:
     # t4/t5/t6 are fused at t3's H/8 resolution, processed by full MCA, then
     # learned-fused with t3 before the decoder reaches the corresponding GAB.
