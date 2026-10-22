@@ -46,6 +46,14 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep paper GHPA's four-way split, x4 local branch, and output fusion.
+    # x1/x2/x3 use one shared learned Pxy tensor, but each receives an
+    # independent DWConv3x3 -> GELU -> 1x1 prior projector.
+    'shared-pxy-three-branch-ega-v4-channelwise-alpha': {
+        'shared_pxy_three_branch_prior': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Preserve paper GHPA/GAB and add one MCANet-style multi-scale bridge:
     # t4/t5/t6 are fused at t3's H/8 resolution, processed by full MCA, then
     # learned-fused with t3 before the decoder reaches the corresponding GAB.
