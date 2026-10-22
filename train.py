@@ -54,6 +54,13 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Control for shared-Pxy: retain the same three branch-specific 2D
+    # projectors but give x1/x2/x3 independent learned Pxy tensors.
+    'independent-pxy-three-branch-ega-v4-channelwise-alpha': {
+        'independent_pxy_three_branch_prior': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Preserve paper GHPA/GAB and add one MCANet-style multi-scale bridge:
     # t4/t5/t6 are fused at t3's H/8 resolution, processed by full MCA, then
     # learned-fused with t3 before the decoder reaches the corresponding GAB.
