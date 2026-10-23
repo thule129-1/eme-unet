@@ -823,6 +823,97 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
         return x
 
 
+class FourGroupEMAGHPA(nn.Module):
+    """Four-group EMA replacement that preserves GHPA's output fusion.
+
+    The input is split into four channel groups as in the paper GHPA. Each
+    group independently creates an EMA-style, input-adaptive spatial mask:
+    coordinate gates form one feature path and a pointwise -> GELU ->
+    depthwise-3x3 path forms the local feature path. The two paths generate
+    the cross-spatial mask, which reweights the original group feature.
+
+    GHPA already supplies the four semantic groups, so each EMA operates on
+    all C/4 channels of its group (equivalent to EMA's internal factor=1).
+    The four EMA modules have independent weights. The paper GHPA's
+    pre-split LayerNorm, post-concat LayerNorm, and output fusion are kept.
+    """
+
+    def __init__(self, dim_in, dim_out):
+        super().__init__()
+        if dim_in <= 0 or dim_in % 4 != 0:
+            raise ValueError(
+                'FourGroupEMAGHPA requires a positive dim_in divisible by 4'
+            )
+
+        group_channels = dim_in // 4
+        self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.coordinate_convs = nn.ModuleList([
+            nn.Conv2d(group_channels, group_channels, kernel_size=1)
+            for _ in range(4)
+        ])
+        self.local_convs = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3, padding=1,
+                    groups=group_channels,
+                ),
+            )
+            for _ in range(4)
+        ])
+        # GroupNorm(d, d) is the normalization used by official EMA code.
+        self.ema_norms = nn.ModuleList([
+            nn.GroupNorm(group_channels, group_channels)
+            for _ in range(4)
+        ])
+        self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
+        self.ldw = nn.Sequential(
+            nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
+            nn.GELU(),
+            nn.Conv2d(dim_in, dim_out, kernel_size=1),
+        )
+
+    @staticmethod
+    def _ema_group(x, coordinate_conv, local_conv, ema_norm):
+        """Return the EMA reweighting for one GHPA channel group."""
+        batch, channels, height, width = x.shape
+
+        # Directional global pooling and the EMA coordinate branch.
+        x_h = x.mean(dim=3, keepdim=True)                 # B, Cg, H, 1
+        x_w = x.mean(dim=2, keepdim=True).transpose(2, 3) # B, Cg, W, 1
+        hw = coordinate_conv(torch.cat((x_h, x_w), dim=2))
+        gate_h, gate_w = torch.split(hw, (height, width), dim=2)
+        x1 = ema_norm(
+            x * gate_h.sigmoid() * gate_w.transpose(2, 3).sigmoid()
+        )
+
+        # Lightweight local EMA branch replacing EMA's dense 3x3 Conv.
+        x2 = local_conv(x)
+
+        x11 = torch.softmax(x1.mean(dim=(2, 3)).unsqueeze(1), dim=-1)
+        x12 = x2.reshape(batch, channels, -1)
+        x21 = torch.softmax(x2.mean(dim=(2, 3)).unsqueeze(1), dim=-1)
+        x22 = x1.reshape(batch, channels, -1)
+        weights = torch.matmul(x11, x12) + torch.matmul(x21, x22)
+        weights = weights.reshape(batch, 1, height, width)
+
+        # As in official EMA, reweight the raw group feature, not x1/x2.
+        return x * weights.sigmoid()
+
+    def forward(self, x):
+        normalized = self.norm1(x)
+        groups = torch.chunk(normalized, 4, dim=1)
+        reweighted_groups = [
+            self._ema_group(group, coordinate_conv, local_conv, ema_norm)
+            for group, coordinate_conv, local_conv, ema_norm in zip(
+                groups, self.coordinate_convs, self.local_convs, self.ema_norms
+            )
+        ]
+        fused = self.norm2(torch.cat(reweighted_groups, dim=1))
+        return self.ldw(fused)
+
+
 class MCAWithBiasLayerNorm(nn.Module):
     """The channel-wise, biased LayerNorm used by MCANet's MCA code.
 
@@ -4172,6 +4263,7 @@ class EGEUNet(nn.Module):
                  pooled_cross_axis_spatial_residual=False,
                  use_original_ghpa=False,
                  use_four_group_mca=False,
+                 use_four_group_ema_ghpa=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -4420,6 +4512,7 @@ class EGEUNet(nn.Module):
                 "cross_feature_fusion_bottleneck_max_pool=True"
             )
         if sum((
+                use_four_group_ema_ghpa,
                 cross_feature_fusion_dual_pool_downsample_mask,
                 cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
                 cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
@@ -4522,6 +4615,7 @@ class EGEUNet(nn.Module):
             )
         if use_original_ghpa and any((
                 use_four_group_mca,
+                use_four_group_ema_ghpa,
                 input_adaptive_multi_axis_ghpa,
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
@@ -4550,6 +4644,7 @@ class EGEUNet(nn.Module):
                 'use_original_ghpa cannot be combined with a GHPA/GSAB ablation'
             )
         if use_four_group_mca and any((
+                use_four_group_ema_ghpa,
                 input_adaptive_multi_axis_ghpa,
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
@@ -4565,6 +4660,24 @@ class EGEUNet(nn.Module):
         )):
             raise ValueError(
                 'use_four_group_mca cannot be combined with another '
+                'whole-GHPA replacement'
+            )
+        if use_four_group_ema_ghpa and any((
+                input_adaptive_multi_axis_ghpa,
+                cross_feature_x123_spatial_only,
+                cross_feature_x123_spatial_feature_only,
+                hwd_x123_independent_prior,
+                shared_pxy_three_branch_prior,
+                independent_pxy_three_branch_prior,
+                shared_pxy_residual_sigmoid_prior,
+                shared_pxy_x12_adaptive_x3_residual_sigmoid_prior,
+                cross_feature_fusion_dual_pool_downsample_mask,
+                cross_feature_fusion_dual_pool_downsample_mask_sigmoid,
+                cross_feature_fusion_cross_share_avgpool_gate_channelwise_alpha,
+                cross_feature_fusion_tridilated_dual_pool_sigmoid_gate,
+        )):
+            raise ValueError(
+                'use_four_group_ema_ghpa cannot be combined with another '
                 'whole-GHPA replacement'
             )
         if input_adaptive_multi_axis_ghpa and any((
@@ -4619,6 +4732,11 @@ class EGEUNet(nn.Module):
         # ega_v4_channelwise_alpha baseline.  The shadows are intentionally
         # unregistered and live only until model-wide initialization finishes.
         shared_pxy_rng_shadows = {}
+        # FourGroupEMAGHPA replaces the complete GHPA block.  Its Conv layout
+        # consumes a different number of random values from the paper GHPA.
+        # These unregistered GHPA shadows preserve the reference RNG stream so
+        # common encoder/decoder/GAB/EGA parameters remain seed-aligned.
+        ema_rng_shadows = {}
 
         def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3),
                  use_x1_dual_resolution_pool=False,
@@ -4636,6 +4754,18 @@ class EGEUNet(nn.Module):
                 )
             if use_four_group_mca:
                 return FourGroupMCA(dim_in, dim_out, num_heads=2)
+            if use_four_group_ema_ghpa:
+                # Build the reference block on the main RNG stream, exactly
+                # as the original-GHPA baseline does.  Build the replacement
+                # in a fork so its additional Conv initializers cannot shift
+                # the stream seen by every shared downstream module.
+                reference_shadow = Grouped_multi_axis_Hadamard_Product_Attention(
+                    dim_in, dim_out
+                )
+                with torch.random.fork_rng(devices=[]):
+                    replacement = FourGroupEMAGHPA(dim_in, dim_out)
+                ema_rng_shadows[id(replacement)] = reference_shadow
+                return replacement
             if input_adaptive_multi_axis_ghpa:
                 return InputAdaptiveMultiAxisGHPA(
                     dim_in, dim_out,
@@ -5105,6 +5235,8 @@ class EGEUNet(nn.Module):
                 self._initialize_weights_with_shared_pxy_rng_shadows(
                     shared_pxy_rng_shadows
                 )
+            elif use_four_group_ema_ghpa:
+                self._initialize_weights_with_ema_rng_shadows(ema_rng_shadows)
             else:
                 self.apply(self._init_weights)
         else:
@@ -5127,6 +5259,7 @@ class EGEUNet(nn.Module):
         # Reference modules are no longer needed after their values have been
         # copied into the retained shared branches.
         shared_pxy_rng_shadows.clear()
+        ema_rng_shadows.clear()
         # EGA is initialized after the base network.  Forking the RNG keeps
         # every shared parameter and subsequent DataLoader shuffle identical
         # to a baseline run with the same seed.
@@ -5287,6 +5420,29 @@ class EGEUNet(nn.Module):
                     child.norm2.load_state_dict(shadow.norm2.state_dict())
                     child.dw.load_state_dict(shadow.dw.state_dict())
                     child.ldw.load_state_dict(shadow.ldw.state_dict())
+                else:
+                    apply_recursively(child)
+            self._init_weights(module)
+
+        apply_recursively(self)
+
+    def _initialize_weights_with_ema_rng_shadows(self, shadows):
+        """Keep non-EMA initialization identical to original GHPA baseline.
+
+        A FourGroupEMAGHPA block replaces all four GHPA branches and therefore
+        has a different set of convolutions.  Its matching unregistered paper
+        GHPA shadow is initialized on the main stream, consuming precisely the
+        reference random sequence.  The replacement itself is initialized in
+        a fork, so it learns from a valid seed without perturbing common
+        encoder/decoder/GAB/EGA parameter initialization.
+        """
+        def apply_recursively(module):
+            for child in module.children():
+                if isinstance(child, FourGroupEMAGHPA):
+                    shadow = shadows[id(child)]
+                    shadow.apply(self._init_weights)
+                    with torch.random.fork_rng(devices=[]):
+                        child.apply(self._init_weights)
                 else:
                     apply_recursively(child)
             self._init_weights(module)

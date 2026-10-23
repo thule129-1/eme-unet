@@ -92,6 +92,16 @@ ABLATION_OPTIONS = {
     'four-group-mca-37': {
         'use_four_group_mca': True,
     },
+    # Replace every GHPA with four independent EMA-style channel groups.
+    # Each group uses coordinate gates plus a lightweight local
+    # 1x1 -> GELU -> DWConv3x3 branch, then the original GHPA concat/LN/ldw
+    # fusion. EGA v4's identity-initialized channel-wise residual alpha at
+    # E1/E2 is intentionally retained.
+    'four-group-ema-pw-gelu-dw-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Replace fixed GHPA priors and GSAB cross-share with input-adaptive axis
     # gates: x1 uses a pooled XY map; x2/x3 use pooled row/column descriptors.
     'input-adaptive-multi-axis-ghpa': {
