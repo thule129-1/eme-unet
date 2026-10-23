@@ -112,6 +112,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Hybrid residual EMA/GHPA: x1/x2/x3 use identity-initialized EMA
+    # residual gates; x4 stays exactly on GHPA's local PW -> GELU -> DWConv3x3
+    # branch. Concat, post-concat LN, ldw, and EGA v4 are unchanged.
+    'four-group-ema-pw-gelu-dw-residual-x4-ghpa-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_original_x4_local_branch': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Replace fixed GHPA priors and GSAB cross-share with input-adaptive axis
     # gates: x1 uses a pooled XY map; x2/x3 use pooled row/column descriptors.
     'input-adaptive-multi-axis-ghpa': {

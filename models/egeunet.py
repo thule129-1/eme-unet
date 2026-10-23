@@ -834,11 +834,15 @@ class FourGroupEMAGHPA(nn.Module):
 
     GHPA already supplies the four semantic groups, so each EMA operates on
     all C/4 channels of its group (equivalent to EMA's internal factor=1).
-    The four EMA modules have independent weights. The paper GHPA's
-    pre-split LayerNorm, post-concat LayerNorm, and output fusion are kept.
+    The EMA modules have independent weights. Optionally, the fourth group
+    can retain the paper GHPA's local pointwise -> GELU -> depthwise-3x3
+    branch while EMA is applied only to the first three groups. The paper
+    GHPA's pre-split LayerNorm, post-concat LayerNorm, and output fusion are
+    kept in both cases.
     """
 
-    def __init__(self, dim_in, dim_out, residual_gates=False):
+    def __init__(self, dim_in, dim_out, residual_gates=False,
+                 original_x4_local_branch=False):
         super().__init__()
         if dim_in <= 0 or dim_in % 4 != 0:
             raise ValueError(
@@ -847,10 +851,12 @@ class FourGroupEMAGHPA(nn.Module):
 
         group_channels = dim_in // 4
         self.residual_gates = residual_gates
+        self.original_x4_local_branch = original_x4_local_branch
+        self.num_ema_groups = 3 if original_x4_local_branch else 4
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
         self.coordinate_convs = nn.ModuleList([
             nn.Conv2d(group_channels, group_channels, kernel_size=1)
-            for _ in range(4)
+            for _ in range(self.num_ema_groups)
         ])
         self.local_convs = nn.ModuleList([
             nn.Sequential(
@@ -861,18 +867,30 @@ class FourGroupEMAGHPA(nn.Module):
                     groups=group_channels,
                 ),
             )
-            for _ in range(4)
+            for _ in range(self.num_ema_groups)
         ])
         # GroupNorm(d, d) is the normalization used by official EMA code.
         self.ema_norms = nn.ModuleList([
             nn.GroupNorm(group_channels, group_channels)
-            for _ in range(4)
+            for _ in range(self.num_ema_groups)
         ])
+        if self.original_x4_local_branch:
+            # This is structurally identical to paper GHPA's ``dw`` branch.
+            # It deliberately bypasses EMA and residual alpha.
+            self.x4_dw = nn.Sequential(
+                nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3, padding=1,
+                    groups=group_channels,
+                ),
+            )
         if self.residual_gates:
-            # alpha[i] is dedicated to the i-th GHPA group and begins at the
-            # exact identity: Yi = Xi + 0 * Xi * Mi = Xi.
+            # alpha[i] is dedicated to EMA group i and begins at the exact
+            # identity: Yi = Xi + 0 * Xi * Mi = Xi. In the x4-local hybrid,
+            # only x1/x2/x3 are EMA groups, so x4 has no alpha.
             self.residual_alpha = nn.Parameter(
-                torch.zeros(4, group_channels, 1, 1)
+                torch.zeros(self.num_ema_groups, group_channels, 1, 1)
             )
         self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
         self.ldw = nn.Sequential(
@@ -912,8 +930,13 @@ class FourGroupEMAGHPA(nn.Module):
         normalized = self.norm1(x)
         groups = torch.chunk(normalized, 4, dim=1)
         reweighted_groups = []
-        for group_index, (group, coordinate_conv, local_conv, ema_norm) in enumerate(
-                zip(groups, self.coordinate_convs, self.local_convs, self.ema_norms)):
+        for group_index, group in enumerate(groups):
+            if self.original_x4_local_branch and group_index == 3:
+                reweighted_groups.append(self.x4_dw(group))
+                continue
+            coordinate_conv = self.coordinate_convs[group_index]
+            local_conv = self.local_convs[group_index]
+            ema_norm = self.ema_norms[group_index]
             masked_group = self._ema_group(
                 group, coordinate_conv, local_conv, ema_norm
             )
@@ -4278,6 +4301,7 @@ class EGEUNet(nn.Module):
                  use_four_group_mca=False,
                  use_four_group_ema_ghpa=False,
                  use_four_group_ema_ghpa_residual_gates=False,
+                 use_four_group_ema_ghpa_original_x4_local_branch=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -4700,6 +4724,12 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_residual_gates requires '
                 'use_four_group_ema_ghpa=True'
             )
+        if (use_four_group_ema_ghpa_original_x4_local_branch
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_original_x4_local_branch requires '
+                'use_four_group_ema_ghpa_residual_gates=True'
+            )
         if input_adaptive_multi_axis_ghpa and any((
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
@@ -4786,6 +4816,9 @@ class EGEUNet(nn.Module):
                     replacement = FourGroupEMAGHPA(
                         dim_in, dim_out,
                         residual_gates=use_four_group_ema_ghpa_residual_gates,
+                        original_x4_local_branch=(
+                            use_four_group_ema_ghpa_original_x4_local_branch
+                        ),
                     )
                 ema_rng_shadows[id(replacement)] = reference_shadow
                 return replacement
@@ -5466,6 +5499,15 @@ class EGEUNet(nn.Module):
                     shadow.apply(self._init_weights)
                     with torch.random.fork_rng(devices=[]):
                         child.apply(self._init_weights)
+                    if child.original_x4_local_branch:
+                        # The hybrid retains these paper-GHPA computations.
+                        # Copy the matching initialized state so the only
+                        # initial difference from the original-GHPA baseline
+                        # is the EMA residual replacement of x1/x2/x3.
+                        child.norm1.load_state_dict(shadow.norm1.state_dict())
+                        child.norm2.load_state_dict(shadow.norm2.state_dict())
+                        child.ldw.load_state_dict(shadow.ldw.state_dict())
+                        child.x4_dw.load_state_dict(shadow.dw.state_dict())
                 else:
                     apply_recursively(child)
             self._init_weights(module)
