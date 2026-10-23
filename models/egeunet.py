@@ -834,7 +834,9 @@ class FourGroupEMAGHPA(nn.Module):
 
     GHPA already supplies the four semantic groups, so each EMA operates on
     all C/4 channels of its group (equivalent to EMA's internal factor=1).
-    The EMA modules have independent weights. Optionally, the fourth group
+    The EMA modules have independent weights. Their local branch can use
+    either pointwise -> GELU -> depthwise-3x3 (default) or the reversed
+    depthwise-3x3 -> GELU -> pointwise order. Optionally, the fourth group
     can retain the paper GHPA's local pointwise -> GELU -> depthwise-3x3
     branch while EMA is applied only to the first three groups. The paper
     GHPA's pre-split LayerNorm, post-concat LayerNorm, and output fusion are
@@ -842,8 +844,9 @@ class FourGroupEMAGHPA(nn.Module):
     """
 
     def __init__(self, dim_in, dim_out, residual_gates=False,
+                 original_x4_local_branch=False,
                  centered_residual_gates=False,
-                 original_x4_local_branch=False):
+                 local_depthwise_first=False):
         super().__init__()
         if dim_in <= 0 or dim_in % 4 != 0:
             raise ValueError(
@@ -858,14 +861,24 @@ class FourGroupEMAGHPA(nn.Module):
         self.residual_gates = residual_gates
         self.centered_residual_gates = centered_residual_gates
         self.original_x4_local_branch = original_x4_local_branch
+        self.local_depthwise_first = local_depthwise_first
         self.num_ema_groups = 3 if original_x4_local_branch else 4
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
         self.coordinate_convs = nn.ModuleList([
             nn.Conv2d(group_channels, group_channels, kernel_size=1)
             for _ in range(self.num_ema_groups)
         ])
-        self.local_convs = nn.ModuleList([
-            nn.Sequential(
+        def make_local_branch():
+            if self.local_depthwise_first:
+                return nn.Sequential(
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=3,
+                        padding=1, groups=group_channels,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                )
+            return nn.Sequential(
                 nn.Conv2d(group_channels, group_channels, kernel_size=1),
                 nn.GELU(),
                 nn.Conv2d(
@@ -873,7 +886,9 @@ class FourGroupEMAGHPA(nn.Module):
                     groups=group_channels,
                 ),
             )
-            for _ in range(self.num_ema_groups)
+
+        self.local_convs = nn.ModuleList([
+            make_local_branch() for _ in range(self.num_ema_groups)
         ])
         # GroupNorm(d, d) is the normalization used by official EMA code.
         self.ema_norms = nn.ModuleList([
@@ -4317,6 +4332,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa=False,
                  use_four_group_ema_ghpa_residual_gates=False,
                  use_four_group_ema_ghpa_centered_residual_gates=False,
+                 use_four_group_ema_ghpa_local_depthwise_first=False,
                  use_four_group_ema_ghpa_original_x4_local_branch=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
@@ -4752,6 +4768,12 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_centered_residual_gates requires '
                 'use_four_group_ema_ghpa_residual_gates=True'
             )
+        if (use_four_group_ema_ghpa_local_depthwise_first
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_local_depthwise_first requires '
+                'use_four_group_ema_ghpa=True'
+            )
         if input_adaptive_multi_axis_ghpa and any((
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
@@ -4840,6 +4862,9 @@ class EGEUNet(nn.Module):
                         residual_gates=use_four_group_ema_ghpa_residual_gates,
                         centered_residual_gates=(
                             use_four_group_ema_ghpa_centered_residual_gates
+                        ),
+                        local_depthwise_first=(
+                            use_four_group_ema_ghpa_local_depthwise_first
                         ),
                         original_x4_local_branch=(
                             use_four_group_ema_ghpa_original_x4_local_branch

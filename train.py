@@ -112,6 +112,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Same four-group residual EMA, but reverse its local branch to
+    # DWConv3x3 -> GELU -> Conv1x1. Coordinate gates, EMA masking, residual
+    # alpha, concat/LN/ldw fusion, and EGA v4 channel-wise alpha are unchanged.
+    'four-group-ema-dw-gelu-pw-residual-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_local_depthwise_first': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Centered residual EMA for all x1/x2/x3/x4 groups. EMA masks are mapped
     # from [0, 1] to [-1, 1], while tanh(gamma) bounds the total feature scale
     # in (0, 2). Thus high-mask locations can be boosted and low-mask
