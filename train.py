@@ -112,6 +112,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Four-group residual EMA with stage-aware multi-scale local branches.
+    # At 32x32 and 16x16, group dilations are (1, 2, 5, 7); at 8x8 they are
+    # capped at (1, 1, 2, 2), avoiding excessive zero-padding at H/32.
+    'four_groups_ema_stage_dialation_residua_ega_v4': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_stage_aware_dilation': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Same four-group residual EMA, but reverse its local branch to
     # DWConv3x3 -> GELU -> Conv1x1. Coordinate gates, EMA masking, residual
     # alpha, concat/LN/ldw fusion, and EGA v4 channel-wise alpha are unchanged.
