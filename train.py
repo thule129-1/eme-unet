@@ -102,6 +102,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Identity-initialized residual counterpart of the direct EMA gate above:
+    # Yi = Xi + alpha_i * Xi * Mi, where alpha_i is channel-wise within each
+    # of the four GHPA groups. The original GHPA concat/LN/ldw fusion and EGA
+    # v4 channel-wise alpha remain unchanged.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Replace fixed GHPA priors and GSAB cross-share with input-adaptive axis
     # gates: x1 uses a pooled XY map; x2/x3 use pooled row/column descriptors.
     'input-adaptive-multi-axis-ghpa': {

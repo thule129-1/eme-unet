@@ -838,7 +838,7 @@ class FourGroupEMAGHPA(nn.Module):
     pre-split LayerNorm, post-concat LayerNorm, and output fusion are kept.
     """
 
-    def __init__(self, dim_in, dim_out):
+    def __init__(self, dim_in, dim_out, residual_gates=False):
         super().__init__()
         if dim_in <= 0 or dim_in % 4 != 0:
             raise ValueError(
@@ -846,6 +846,7 @@ class FourGroupEMAGHPA(nn.Module):
             )
 
         group_channels = dim_in // 4
+        self.residual_gates = residual_gates
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
         self.coordinate_convs = nn.ModuleList([
             nn.Conv2d(group_channels, group_channels, kernel_size=1)
@@ -867,6 +868,12 @@ class FourGroupEMAGHPA(nn.Module):
             nn.GroupNorm(group_channels, group_channels)
             for _ in range(4)
         ])
+        if self.residual_gates:
+            # alpha[i] is dedicated to the i-th GHPA group and begins at the
+            # exact identity: Yi = Xi + 0 * Xi * Mi = Xi.
+            self.residual_alpha = nn.Parameter(
+                torch.zeros(4, group_channels, 1, 1)
+            )
         self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
         self.ldw = nn.Sequential(
             nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
@@ -904,12 +911,18 @@ class FourGroupEMAGHPA(nn.Module):
     def forward(self, x):
         normalized = self.norm1(x)
         groups = torch.chunk(normalized, 4, dim=1)
-        reweighted_groups = [
-            self._ema_group(group, coordinate_conv, local_conv, ema_norm)
-            for group, coordinate_conv, local_conv, ema_norm in zip(
-                groups, self.coordinate_convs, self.local_convs, self.ema_norms
+        reweighted_groups = []
+        for group_index, (group, coordinate_conv, local_conv, ema_norm) in enumerate(
+                zip(groups, self.coordinate_convs, self.local_convs, self.ema_norms)):
+            masked_group = self._ema_group(
+                group, coordinate_conv, local_conv, ema_norm
             )
-        ]
+            if self.residual_gates:
+                reweighted_groups.append(
+                    group + self.residual_alpha[group_index] * masked_group
+                )
+            else:
+                reweighted_groups.append(masked_group)
         fused = self.norm2(torch.cat(reweighted_groups, dim=1))
         return self.ldw(fused)
 
@@ -4264,6 +4277,7 @@ class EGEUNet(nn.Module):
                  use_original_ghpa=False,
                  use_four_group_mca=False,
                  use_four_group_ema_ghpa=False,
+                 use_four_group_ema_ghpa_residual_gates=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -4680,6 +4694,12 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa cannot be combined with another '
                 'whole-GHPA replacement'
             )
+        if (use_four_group_ema_ghpa_residual_gates
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_residual_gates requires '
+                'use_four_group_ema_ghpa=True'
+            )
         if input_adaptive_multi_axis_ghpa and any((
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
@@ -4763,7 +4783,10 @@ class EGEUNet(nn.Module):
                     dim_in, dim_out
                 )
                 with torch.random.fork_rng(devices=[]):
-                    replacement = FourGroupEMAGHPA(dim_in, dim_out)
+                    replacement = FourGroupEMAGHPA(
+                        dim_in, dim_out,
+                        residual_gates=use_four_group_ema_ghpa_residual_gates,
+                    )
                 ema_rng_shadows[id(replacement)] = reference_shadow
                 return replacement
             if input_adaptive_multi_axis_ghpa:
