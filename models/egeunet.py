@@ -842,15 +842,21 @@ class FourGroupEMAGHPA(nn.Module):
     """
 
     def __init__(self, dim_in, dim_out, residual_gates=False,
+                 centered_residual_gates=False,
                  original_x4_local_branch=False):
         super().__init__()
         if dim_in <= 0 or dim_in % 4 != 0:
             raise ValueError(
                 'FourGroupEMAGHPA requires a positive dim_in divisible by 4'
             )
+        if centered_residual_gates and not residual_gates:
+            raise ValueError(
+                'centered_residual_gates requires residual_gates=True'
+            )
 
         group_channels = dim_in // 4
         self.residual_gates = residual_gates
+        self.centered_residual_gates = centered_residual_gates
         self.original_x4_local_branch = original_x4_local_branch
         self.num_ema_groups = 3 if original_x4_local_branch else 4
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
@@ -887,8 +893,9 @@ class FourGroupEMAGHPA(nn.Module):
             )
         if self.residual_gates:
             # alpha[i] is dedicated to EMA group i and begins at the exact
-            # identity: Yi = Xi + 0 * Xi * Mi = Xi. In the x4-local hybrid,
-            # only x1/x2/x3 are EMA groups, so x4 has no alpha.
+            # identity. In centered mode it is the unconstrained gamma in
+            # tanh(gamma), keeping the resulting modulation scale in (0, 2).
+            # In the x4-local hybrid, only x1/x2/x3 are EMA groups.
             self.residual_alpha = nn.Parameter(
                 torch.zeros(self.num_ema_groups, group_channels, 1, 1)
             )
@@ -941,9 +948,17 @@ class FourGroupEMAGHPA(nn.Module):
                 group, coordinate_conv, local_conv, ema_norm
             )
             if self.residual_gates:
-                reweighted_groups.append(
-                    group + self.residual_alpha[group_index] * masked_group
-                )
+                alpha = self.residual_alpha[group_index]
+                if self.centered_residual_gates:
+                    # masked_group = group * M. Therefore this is exactly
+                    # group + tanh(alpha) * group * (2 * M - 1): high-mask
+                    # locations are boosted and low-mask locations suppressed.
+                    contrastive_group = 2 * masked_group - group
+                    reweighted_groups.append(
+                        group + alpha.tanh() * contrastive_group
+                    )
+                else:
+                    reweighted_groups.append(group + alpha * masked_group)
             else:
                 reweighted_groups.append(masked_group)
         fused = self.norm2(torch.cat(reweighted_groups, dim=1))
@@ -4301,6 +4316,7 @@ class EGEUNet(nn.Module):
                  use_four_group_mca=False,
                  use_four_group_ema_ghpa=False,
                  use_four_group_ema_ghpa_residual_gates=False,
+                 use_four_group_ema_ghpa_centered_residual_gates=False,
                  use_four_group_ema_ghpa_original_x4_local_branch=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
@@ -4730,6 +4746,12 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_original_x4_local_branch requires '
                 'use_four_group_ema_ghpa_residual_gates=True'
             )
+        if (use_four_group_ema_ghpa_centered_residual_gates
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_centered_residual_gates requires '
+                'use_four_group_ema_ghpa_residual_gates=True'
+            )
         if input_adaptive_multi_axis_ghpa and any((
                 cross_feature_x123_spatial_only,
                 cross_feature_x123_spatial_feature_only,
@@ -4816,6 +4838,9 @@ class EGEUNet(nn.Module):
                     replacement = FourGroupEMAGHPA(
                         dim_in, dim_out,
                         residual_gates=use_four_group_ema_ghpa_residual_gates,
+                        centered_residual_gates=(
+                            use_four_group_ema_ghpa_centered_residual_gates
+                        ),
                         original_x4_local_branch=(
                             use_four_group_ema_ghpa_original_x4_local_branch
                         ),

@@ -112,12 +112,35 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Centered residual EMA for all x1/x2/x3/x4 groups. EMA masks are mapped
+    # from [0, 1] to [-1, 1], while tanh(gamma) bounds the total feature scale
+    # in (0, 2). Thus high-mask locations can be boosted and low-mask
+    # locations suppressed, starting from the exact residual identity.
+    'four-group-ema-pw-gelu-dw-centered-residual-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_centered_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Hybrid residual EMA/GHPA: x1/x2/x3 use identity-initialized EMA
     # residual gates; x4 stays exactly on GHPA's local PW -> GELU -> DWConv3x3
     # branch. Concat, post-concat LN, ldw, and EGA v4 are unchanged.
     'four-group-ema-pw-gelu-dw-residual-x4-ghpa-ega-v4-channelwise-alpha': {
         'use_four_group_ema_ghpa': True,
         'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_original_x4_local_branch': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Centered residual hybrid: EMA's x1/x2/x3 mask is mapped from [0, 1]
+    # to [-1, 1], so high-mask locations can be boosted while low-mask
+    # locations can be suppressed. tanh(gamma) keeps the total feature scale
+    # in (0, 2); x4 remains the original GHPA local branch.
+    'four-group-ema-pw-gelu-dw-centered-residual-x4-ghpa-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_centered_residual_gates': True,
         'use_four_group_ema_ghpa_original_x4_local_branch': True,
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
