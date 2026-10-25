@@ -112,14 +112,56 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Finer-grained residual EMA: split each GHPA replacement into eight
+    # independently parameterized EMA groups. The local PW -> GELU ->
+    # DWConv3x3 projector, residual alpha, fusion, and EGA v4 are unchanged.
+    'ema-8-groups': {
+        'use_four_group_ema_ghpa': True,
+        'use_eight_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Keep four EMA groups everywhere except decoder1, the sole GHPA block
+    # with 64 input channels. It uses eight groups (eight channels per group)
+    # while the remaining stages retain their original four-group EMA.
+    'ema-4-groups-8-groups-at-deepest-stage': {
+        'use_four_group_ema_ghpa': True,
+        'use_eight_group_ema_ghpa_highest_channel_stage': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Dense-convolution control for the residual EMA above. The local
     # PW -> GELU -> DWConv3x3 projector in every EMA group is replaced by one
     # ordinary Conv3x3; no GELU follows that convolution. Coordinate gates,
     # EMA masking, residual alpha, GHPA fusion, and EGA v4 remain unchanged.
-    'four-group-ema-conv3x3-residual-ega-v4-channelwise-alpha': {
+    'ema-4-groups-3x3': {
         'use_four_group_ema_ghpa': True,
         'use_four_group_ema_ghpa_residual_gates': True,
         'use_four_group_ema_ghpa_local_dense_conv3x3': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Precondition each EMA block with fixed multi-scale spatial context:
+    # LN -> four DWConv3x3 branches at dilations (1, 2, 5, 7) -> concat ->
+    # LN -> Conv1x1. The output then enters the unchanged residual EMA block.
+    # The 1/2/5/7 schedule is deliberately used at every stage, including
+    # the H/32 blocks.
+    'ema-4-groups-dialated-1257': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pre_dilated_1257': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Stage-aware counterpart of the pre-EMA multi-scale adapter above. The
+    # adapter uses dilations (1, 2, 5, 7) at H/8 and H/16, then (1, 1, 2, 2)
+    # at the three H/32 GHPA blocks. EMA itself remains unchanged.
+    'ema-4-groups-dialted-1257-1122': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pre_dilated_stage_aware': True,
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
