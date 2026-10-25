@@ -112,6 +112,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Dense-convolution control for the residual EMA above. The local
+    # PW -> GELU -> DWConv3x3 projector in every EMA group is replaced by one
+    # ordinary Conv3x3; no GELU follows that convolution. Coordinate gates,
+    # EMA masking, residual alpha, GHPA fusion, and EGA v4 remain unchanged.
+    'four-group-ema-conv3x3-residual-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_local_dense_conv3x3': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Four-group residual EMA with stage-aware multi-scale local branches.
     # At 32x32 and 16x16, group dilations are (1, 2, 5, 7); at 8x8 they are
     # capped at (1, 1, 2, 2), avoiding excessive zero-padding at H/32.

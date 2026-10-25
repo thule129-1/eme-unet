@@ -835,9 +835,10 @@ class FourGroupEMAGHPA(nn.Module):
     GHPA already supplies the four semantic groups, so each EMA operates on
     all C/4 channels of its group (equivalent to EMA's internal factor=1).
     The EMA modules have independent weights. Their local branch can use
-    either pointwise -> GELU -> depthwise-3x3 (default) or the reversed
-    depthwise-3x3 -> GELU -> pointwise order; each group can also have an
-    independent depthwise dilation rate. Optionally, the fourth group
+    either pointwise -> GELU -> depthwise-3x3 (default), the reversed
+    depthwise-3x3 -> GELU -> pointwise order, or a single dense 3x3
+    convolution without an activation; each group can also have an
+    independent local dilation rate. Optionally, the fourth group
     can retain the paper GHPA's local pointwise -> GELU -> depthwise-3x3
     branch while EMA is applied only to the first three groups. The paper
     GHPA's pre-split LayerNorm, post-concat LayerNorm, and output fusion are
@@ -848,6 +849,7 @@ class FourGroupEMAGHPA(nn.Module):
                  original_x4_local_branch=False,
                  centered_residual_gates=False,
                  local_depthwise_first=False,
+                 local_dense_conv3x3=False,
                  local_dilation_rates=None):
         super().__init__()
         if dim_in <= 0 or dim_in % 4 != 0:
@@ -864,6 +866,12 @@ class FourGroupEMAGHPA(nn.Module):
         self.centered_residual_gates = centered_residual_gates
         self.original_x4_local_branch = original_x4_local_branch
         self.local_depthwise_first = local_depthwise_first
+        self.local_dense_conv3x3 = local_dense_conv3x3
+        if local_dense_conv3x3 and local_depthwise_first:
+            raise ValueError(
+                'local_dense_conv3x3 and local_depthwise_first are '
+                'mutually exclusive'
+            )
         self.num_ema_groups = 3 if original_x4_local_branch else 4
         if local_dilation_rates is None:
             local_dilation_rates = (1,) * self.num_ema_groups
@@ -880,6 +888,13 @@ class FourGroupEMAGHPA(nn.Module):
             for _ in range(self.num_ema_groups)
         ])
         def make_local_branch(dilation):
+            if self.local_dense_conv3x3:
+                # Deliberately no following activation: this is the direct
+                # dense-Conv3x3 ablation of the PW -> GELU -> DW projector.
+                return nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3,
+                    padding=dilation, dilation=dilation,
+                )
             if self.local_depthwise_first:
                 return nn.Sequential(
                     nn.Conv2d(
@@ -4347,6 +4362,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_residual_gates=False,
                  use_four_group_ema_ghpa_centered_residual_gates=False,
                  use_four_group_ema_ghpa_local_depthwise_first=False,
+                 use_four_group_ema_ghpa_local_dense_conv3x3=False,
                  use_four_group_ema_ghpa_stage_aware_dilation=False,
                  use_four_group_ema_ghpa_original_x4_local_branch=False,
                  use_mca_bridge=False,
@@ -4789,6 +4805,18 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_local_depthwise_first requires '
                 'use_four_group_ema_ghpa=True'
             )
+        if (use_four_group_ema_ghpa_local_dense_conv3x3
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_local_dense_conv3x3 requires '
+                'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_local_dense_conv3x3
+                and use_four_group_ema_ghpa_local_depthwise_first):
+            raise ValueError(
+                'use_four_group_ema_ghpa_local_dense_conv3x3 cannot be '
+                'combined with use_four_group_ema_ghpa_local_depthwise_first'
+            )
         if (use_four_group_ema_ghpa_stage_aware_dilation
                 and not use_four_group_ema_ghpa):
             raise ValueError(
@@ -4907,6 +4935,9 @@ class EGEUNet(nn.Module):
                         ),
                         local_depthwise_first=(
                             use_four_group_ema_ghpa_local_depthwise_first
+                        ),
+                        local_dense_conv3x3=(
+                            use_four_group_ema_ghpa_local_dense_conv3x3
                         ),
                         local_dilation_rates=local_dilation_rates,
                         original_x4_local_branch=(
