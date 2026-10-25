@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Train the three EMA grouping/dilation ablations sequentially on ISIC 2018.
+# Train the four EMA grouping/dilation ablations sequentially on ISIC 2018.
 # Completed runs are skipped; interrupted runs resume from latest.pth.
 set -euo pipefail
 
@@ -28,6 +28,8 @@ train_model() {
         --work-dir "$result_dir"
 }
 
+train_model ema-4-groups-dialated-1257 \
+    "results_18_ega/ema_4_groups_dialated_1257"
 train_model ema-4-groups-dialted-1257-1122 \
     "results_18_ega/ema_4_groups_dialted_1257_1122"
 train_model ema-8-groups \
