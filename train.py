@@ -112,6 +112,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep EMA's spatial mask Mi but use a group-specific projected value:
+    # Yi = Xi + alpha_i * Conv1x1_i(Xi) * Mi. Alpha starts at zero, so the
+    # residual EMA remains identity-initialized.
+    'ema-pw-residual-ega': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_residual_value_projection': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep the residual four-group EMA and EGA v4 channel-wise alpha, but
     # concatenate the raw decoder feature with the edge/boundary maps and
     # use the raw encoder skip as the alpha-residual value. Both EGA-side
@@ -141,6 +151,19 @@ ABLATION_OPTIONS = {
         'use_four_group_ema_ghpa_residual_gates': True,
         'use_four_group_ema_ghpa_post_fusion_dilated_1257': True,
         'use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Replace parallel post-fusion branches with a residual-free serial
+    # coarse-to-fine mixer. It grows C/4 -> C/2 -> 3C/4 -> C, fuses each
+    # accumulated feature with the next EMA group through a PWConv, applies
+    # a stage-aware dilated DWConv and GELU at every step, then projects to
+    # the block's output width. Rates are 7/5/2/1 at H/8, 5/3/2/1 at H/16,
+    # and 2/2/1/1 at H/32.
+    'ema-serial-post-fusion': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_serial_post_fusion_stage_aware': True,
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
