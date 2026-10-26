@@ -843,8 +843,11 @@ class FourGroupEMAGHPA(nn.Module):
     its learned XY prior through a separately zero-initialized residual gate.
     A shared XY prior can also be applied to the final two groups while EMA
     is applied to the first two. This hybrid can alternatively fuse paired
-    EMA/Pxy groups before its final projection. The paper GHPA's pre-split
-    LayerNorm, post-concat LayerNorm, and output fusion are kept otherwise.
+    EMA/Pxy groups before its final projection. The ordinary four-group EMA
+    fusion can also replace its final DWConv -> GELU -> PWConv with per-group
+    dilated DWConvs, post-concat LayerNorm, and a PW output projection.
+    That post-fusion projection can optionally retain the input width and be
+    followed by a DWConv -> GELU -> PW output-refinement sequence.
     """
 
     def __init__(self, dim_in, dim_out, residual_gates=False,
@@ -858,6 +861,8 @@ class FourGroupEMAGHPA(nn.Module):
                  num_groups=4,
                  pre_ema_dilated_1257=False,
                  pre_ema_dilation_rates=None,
+                 post_fusion_dilation_rates=None,
+                 post_fusion_dw_gelu_pw=False,
                  local_dilation_rates=None):
         super().__init__()
         if num_groups <= 0 or dim_in <= 0 or dim_in % num_groups != 0:
@@ -901,6 +906,27 @@ class FourGroupEMAGHPA(nn.Module):
                 'paired_ema_pxy_fusion requires '
                 'residual_shared_pxy_last_two_groups=True'
             )
+        if post_fusion_dilation_rates is not None:
+            if num_groups != 4:
+                raise ValueError(
+                    'post_fusion_dilation_rates requires num_groups=4'
+                )
+            if (len(post_fusion_dilation_rates) != 4
+                    or any(rate < 1 for rate in post_fusion_dilation_rates)):
+                raise ValueError(
+                    'post_fusion_dilation_rates must contain four positive '
+                    'rates'
+                )
+            if paired_ema_pxy_fusion:
+                raise ValueError(
+                    'post_fusion_dilation_rates and paired_ema_pxy_fusion '
+                    'are mutually exclusive'
+                )
+        if post_fusion_dw_gelu_pw and post_fusion_dilation_rates is None:
+            raise ValueError(
+                'post_fusion_dw_gelu_pw requires '
+                'post_fusion_dilation_rates'
+            )
         if ((pre_ema_dilated_1257 or pre_ema_dilation_rates is not None)
                 and num_groups != 4):
             raise ValueError(
@@ -921,6 +947,11 @@ class FourGroupEMAGHPA(nn.Module):
         self.local_depthwise_first = local_depthwise_first
         self.local_dense_conv3x3 = local_dense_conv3x3
         self.pre_ema_dilated_1257 = pre_ema_dilated_1257
+        self.post_fusion_dilation_rates = (
+            None if post_fusion_dilation_rates is None
+            else tuple(post_fusion_dilation_rates)
+        )
+        self.post_fusion_dw_gelu_pw = post_fusion_dw_gelu_pw
         if local_dense_conv3x3 and local_depthwise_first:
             raise ValueError(
                 'local_dense_conv3x3 and local_depthwise_first are '
@@ -1086,13 +1117,48 @@ class FourGroupEMAGHPA(nn.Module):
             self.norm2 = LayerNorm(
                 dim_in, eps=1e-6, data_format='channels_first'
             )
-            self.ldw = nn.Sequential(
-                nn.Conv2d(
-                    dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in
-                ),
-                nn.GELU(),
-                nn.Conv2d(dim_in, dim_out, kernel_size=1),
-            )
+            if self.post_fusion_dilation_rates is not None:
+                # After the usual concat/LN, retain the four semantic EMA
+                # groups while assigning them separate spatial receptive
+                # fields. No GELU is inserted between these DWConvs and the
+                # final pointwise fusion.
+                self.post_fusion_dilated_convs = nn.ModuleList([
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=3,
+                        padding=dilation, dilation=dilation,
+                        groups=group_channels,
+                    )
+                    for dilation in self.post_fusion_dilation_rates
+                ])
+                self.post_fusion_norm = LayerNorm(
+                    dim_in, eps=1e-6, data_format='channels_first'
+                )
+                self.post_fusion_projection = nn.Conv2d(
+                    dim_in,
+                    dim_in if self.post_fusion_dw_gelu_pw else dim_out,
+                    kernel_size=1,
+                )
+                if self.post_fusion_dw_gelu_pw:
+                    # The first pointwise Conv only mixes the four dilation
+                    # scales. The final pointwise Conv alone changes C_in to
+                    # C_out after local refinement.
+                    self.post_fusion_refinement = nn.Sequential(
+                        nn.Conv2d(
+                            dim_in, dim_in, kernel_size=3, padding=1,
+                            groups=dim_in,
+                        ),
+                        nn.GELU(),
+                        nn.Conv2d(dim_in, dim_out, kernel_size=1),
+                    )
+            else:
+                self.ldw = nn.Sequential(
+                    nn.Conv2d(
+                        dim_in, dim_in, kernel_size=3, padding=1,
+                        groups=dim_in,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(dim_in, dim_out, kernel_size=1),
+                )
 
     @staticmethod
     def _ema_group(x, coordinate_conv, local_conv, ema_norm):
@@ -1197,6 +1263,20 @@ class FourGroupEMAGHPA(nn.Module):
                 paired_features.append(projection(norm(pair)))
             return self.paired_fusion(torch.cat(paired_features, dim=1))
         fused = self.norm2(torch.cat(reweighted_groups, dim=1))
+        if self.post_fusion_dilation_rates is not None:
+            fusion_groups = torch.chunk(fused, 4, dim=1)
+            dilated_groups = [
+                conv(group)
+                for group, conv in zip(
+                    fusion_groups, self.post_fusion_dilated_convs
+                )
+            ]
+            post_fused = self.post_fusion_projection(
+                self.post_fusion_norm(torch.cat(dilated_groups, dim=1))
+            )
+            if self.post_fusion_dw_gelu_pw:
+                return self.post_fusion_refinement(post_fused)
+            return post_fused
         return self.ldw(fused)
 
 
@@ -4563,6 +4643,8 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_residual_pxy_last_group=False,
                  use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups=False,
                  use_four_group_ema_ghpa_paired_ema_pxy_fusion=False,
+                 use_four_group_ema_ghpa_post_fusion_dilated_1257=False,
+                 use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -5008,6 +5090,8 @@ class EGEUNet(nn.Module):
                 use_four_group_ema_ghpa_residual_pxy_last_group,
                 use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
                 use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+                use_four_group_ema_ghpa_post_fusion_dilated_1257,
+                use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw,
                 use_four_group_ema_ghpa_pre_dilated_1257,
                 use_four_group_ema_ghpa_pre_dilated_stage_aware,
                 use_four_group_ema_ghpa_stage_aware_dilation,
@@ -5021,6 +5105,8 @@ class EGEUNet(nn.Module):
                 use_four_group_ema_ghpa_residual_pxy_last_group,
                 use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
                 use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+                use_four_group_ema_ghpa_post_fusion_dilated_1257,
+                use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw,
                 use_four_group_ema_ghpa_pre_dilated_1257,
                 use_four_group_ema_ghpa_pre_dilated_stage_aware,
                 use_four_group_ema_ghpa_stage_aware_dilation,
@@ -5077,6 +5163,24 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_paired_ema_pxy_fusion requires '
                 'use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups=True'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_dilated_1257
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_dilated_1257 requires '
+                'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_dilated_1257
+                and use_four_group_ema_ghpa_paired_ema_pxy_fusion):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_dilated_1257 cannot '
+                'be combined with use_four_group_ema_ghpa_paired_ema_pxy_fusion'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw
+                and not use_four_group_ema_ghpa_post_fusion_dilated_1257):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw '
+                'requires use_four_group_ema_ghpa_post_fusion_dilated_1257=True'
             )
         if (use_four_group_ema_ghpa_centered_residual_gates
                 and not use_four_group_ema_ghpa_residual_gates):
@@ -5280,6 +5384,14 @@ class EGEUNet(nn.Module):
                             use_four_group_ema_ghpa_pre_dilated_1257
                         ),
                         pre_ema_dilation_rates=pre_ema_dilation_rates,
+                        post_fusion_dilation_rates=(
+                            (1, 2, 5, 7)
+                            if use_four_group_ema_ghpa_post_fusion_dilated_1257
+                            else None
+                        ),
+                        post_fusion_dw_gelu_pw=(
+                            use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw
+                        ),
                         local_dilation_rates=local_dilation_rates,
                         original_x4_local_branch=(
                             use_four_group_ema_ghpa_original_x4_local_branch

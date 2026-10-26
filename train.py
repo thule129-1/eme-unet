@@ -112,6 +112,26 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep the four residual EMA groups unchanged, but replace the final
+    # fusion with LN -> split -> per-group DWConv3x3 dilations (1,2,5,7) ->
+    # concat -> LN -> 1x1 output projection. No GELU follows these DWConvs.
+    'ema-4-groups-post-fusion-dilated-1257': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_post_fusion_dilated_1257': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Add local refinement after the 1257 post-fusion mixer. The first 1x1
+    # Conv remains C -> C; DWConv3x3 -> GELU -> final 1x1 performs C -> Cout.
+    'ema-4-groups-post-fusion-dilated-1257-dw-gelu-pw': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_post_fusion_dilated_1257': True,
+        'use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Hybrid residual attention: x1/x2/x3 retain independent EMA residual
     # gates, while x4 receives GHPA's learned Pxy prior through a separate
     # channel-wise beta initialized at zero. Fusion and EGA v4 are unchanged.
