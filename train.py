@@ -132,6 +132,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Pair each EMA group with one shared-Pxy group: (x1, x3), (x2, x4).
+    # Each pair is concat -> LN -> 1x1 Conv; their concatenation then uses
+    # 1x1 Conv -> GELU -> DWConv3x3. EGA v4 remains unchanged.
+    'ema-4-groups-2-ema-2-shared-residual-pxy-paired-fusion': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups': True,
+        'use_four_group_ema_ghpa_paired_ema_pxy_fusion': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Finer-grained residual EMA: split each GHPA replacement into eight
     # independently parameterized EMA groups. The local PW -> GELU ->
     # DWConv3x3 projector, residual alpha, fusion, and EGA v4 are unchanged.

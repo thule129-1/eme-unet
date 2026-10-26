@@ -842,14 +842,16 @@ class FourGroupEMAGHPA(nn.Module):
     the paper GHPA's local pointwise -> GELU -> depthwise-3x3 branch, or use
     its learned XY prior through a separately zero-initialized residual gate.
     A shared XY prior can also be applied to the final two groups while EMA
-    is applied to the first two. The paper GHPA's pre-split LayerNorm,
-    post-concat LayerNorm, and output fusion are kept in every case.
+    is applied to the first two. This hybrid can alternatively fuse paired
+    EMA/Pxy groups before its final projection. The paper GHPA's pre-split
+    LayerNorm, post-concat LayerNorm, and output fusion are kept otherwise.
     """
 
     def __init__(self, dim_in, dim_out, residual_gates=False,
                  original_x4_local_branch=False,
                  residual_pxy_last_group=False,
                  residual_shared_pxy_last_two_groups=False,
+                 paired_ema_pxy_fusion=False,
                  centered_residual_gates=False,
                  local_depthwise_first=False,
                  local_dense_conv3x3=False,
@@ -893,6 +895,12 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'residual Pxy hybrid branches require residual_gates=True'
             )
+        if (paired_ema_pxy_fusion
+                and not residual_shared_pxy_last_two_groups):
+            raise ValueError(
+                'paired_ema_pxy_fusion requires '
+                'residual_shared_pxy_last_two_groups=True'
+            )
         if ((pre_ema_dilated_1257 or pre_ema_dilation_rates is not None)
                 and num_groups != 4):
             raise ValueError(
@@ -909,6 +917,7 @@ class FourGroupEMAGHPA(nn.Module):
         self.residual_shared_pxy_last_two_groups = (
             residual_shared_pxy_last_two_groups
         )
+        self.paired_ema_pxy_fusion = paired_ema_pxy_fusion
         self.local_depthwise_first = local_depthwise_first
         self.local_dense_conv3x3 = local_dense_conv3x3
         self.pre_ema_dilated_1257 = pre_ema_dilated_1257
@@ -1055,12 +1064,35 @@ class FourGroupEMAGHPA(nn.Module):
             self.residual_alpha = nn.Parameter(
                 torch.zeros(self.num_ema_groups, group_channels, 1, 1)
             )
-        self.norm2 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
-        self.ldw = nn.Sequential(
-            nn.Conv2d(dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in),
-            nn.GELU(),
-            nn.Conv2d(dim_in, dim_out, kernel_size=1),
-        )
+        if self.paired_ema_pxy_fusion:
+            pair_channels = dim_in // 2
+            self.pair_norms = nn.ModuleList([
+                LayerNorm(pair_channels, eps=1e-6, data_format='channels_first')
+                for _ in range(2)
+            ])
+            self.pair_projections = nn.ModuleList([
+                nn.Conv2d(pair_channels, pair_channels, kernel_size=1)
+                for _ in range(2)
+            ])
+            self.paired_fusion = nn.Sequential(
+                nn.Conv2d(dim_in, dim_out, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(
+                    dim_out, dim_out, kernel_size=3, padding=1,
+                    groups=dim_out,
+                ),
+            )
+        else:
+            self.norm2 = LayerNorm(
+                dim_in, eps=1e-6, data_format='channels_first'
+            )
+            self.ldw = nn.Sequential(
+                nn.Conv2d(
+                    dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in
+                ),
+                nn.GELU(),
+                nn.Conv2d(dim_in, dim_out, kernel_size=1),
+            )
 
     @staticmethod
     def _ema_group(x, coordinate_conv, local_conv, ema_norm):
@@ -1152,6 +1184,18 @@ class FourGroupEMAGHPA(nn.Module):
                     reweighted_groups.append(group + alpha * masked_group)
             else:
                 reweighted_groups.append(masked_group)
+        if self.paired_ema_pxy_fusion:
+            # Pair every EMA group with one shared-Pxy group: (x1, x3) and
+            # (x2, x4). Each pair is locally mixed before global fusion.
+            paired_features = []
+            for ema_index, (norm, projection) in enumerate(
+                    zip(self.pair_norms, self.pair_projections)):
+                pair = torch.cat((
+                    reweighted_groups[ema_index],
+                    reweighted_groups[self.num_ema_groups + ema_index],
+                ), dim=1)
+                paired_features.append(projection(norm(pair)))
+            return self.paired_fusion(torch.cat(paired_features, dim=1))
         fused = self.norm2(torch.cat(reweighted_groups, dim=1))
         return self.ldw(fused)
 
@@ -4518,6 +4562,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_original_x4_local_branch=False,
                  use_four_group_ema_ghpa_residual_pxy_last_group=False,
                  use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups=False,
+                 use_four_group_ema_ghpa_paired_ema_pxy_fusion=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -4962,6 +5007,7 @@ class EGEUNet(nn.Module):
                 use_four_group_ema_ghpa_original_x4_local_branch,
                 use_four_group_ema_ghpa_residual_pxy_last_group,
                 use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_paired_ema_pxy_fusion,
                 use_four_group_ema_ghpa_pre_dilated_1257,
                 use_four_group_ema_ghpa_pre_dilated_stage_aware,
                 use_four_group_ema_ghpa_stage_aware_dilation,
@@ -4974,6 +5020,7 @@ class EGEUNet(nn.Module):
                 use_four_group_ema_ghpa_original_x4_local_branch,
                 use_four_group_ema_ghpa_residual_pxy_last_group,
                 use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_paired_ema_pxy_fusion,
                 use_four_group_ema_ghpa_pre_dilated_1257,
                 use_four_group_ema_ghpa_pre_dilated_stage_aware,
                 use_four_group_ema_ghpa_stage_aware_dilation,
@@ -5024,6 +5071,12 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups '
                 'cannot be combined with another x4/Pxy hybrid branch'
+            )
+        if (use_four_group_ema_ghpa_paired_ema_pxy_fusion
+                and not use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups):
+            raise ValueError(
+                'use_four_group_ema_ghpa_paired_ema_pxy_fusion requires '
+                'use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups=True'
             )
         if (use_four_group_ema_ghpa_centered_residual_gates
                 and not use_four_group_ema_ghpa_residual_gates):
@@ -5236,6 +5289,9 @@ class EGEUNet(nn.Module):
                         ),
                         residual_shared_pxy_last_two_groups=(
                             use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups
+                        ),
+                        paired_ema_pxy_fusion=(
+                            use_four_group_ema_ghpa_paired_ema_pxy_fusion
                         ),
                     )
                 ema_rng_shadows[id(replacement)] = reference_shadow
