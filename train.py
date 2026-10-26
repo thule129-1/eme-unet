@@ -112,6 +112,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Retain four residual EMA groups at C=48/C=64, but use two wider groups
+    # at the low-width EMA stages: encoder4 (C=24), encoder5 (C=32), and
+    # decoder3 (C=32). GHPA fusion and EGA v4 channel-wise alpha are intact.
+    'ema-4-groups-2-groups-at-low-channel-stages': {
+        'use_four_group_ema_ghpa': True,
+        'use_two_group_ema_ghpa_low_channel_stages': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Pair the normalized EMA groups as (x1,x2), (x2,x3), (x3,x4), and
     # (x1,x4). Each independent pair is LN -> Conv1x1(2g -> g), then enters
     # the unchanged residual EMA and output fusion. New Conv1x1 modules use
@@ -130,6 +140,17 @@ ABLATION_OPTIONS = {
         'use_four_group_ema_ghpa_residual_gates': True,
         'use_four_group_ema_ghpa_pairwise_group_projection': True,
         'use_four_group_ema_ghpa_pairwise_group_projection_without_norm': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Keep every paired feature at 2g channels: no pair-specific LayerNorm,
+    # no 2g -> g compression, and EMA/fusion run at 2g/2C respectively.
+    'ema-pairwise-groups-wide-no-pair-ln-residual-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pairwise_group_projection': True,
+        'use_four_group_ema_ghpa_pairwise_group_projection_without_norm': True,
+        'use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels': True,
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },

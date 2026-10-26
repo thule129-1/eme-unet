@@ -879,6 +879,7 @@ class FourGroupEMAGHPA(nn.Module):
                  pre_ema_group_projection=False,
                  pairwise_group_projection=False,
                  pairwise_group_projection_without_norm=False,
+                 pairwise_group_projection_preserve_channels=False,
                  original_x4_local_branch=False,
                  residual_pxy_last_group=False,
                  residual_shared_pxy_last_two_groups=False,
@@ -939,6 +940,20 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'pairwise_group_projection_without_norm requires '
                 'pairwise_group_projection=True'
+            )
+        if (pairwise_group_projection_preserve_channels
+                and not pairwise_group_projection):
+            raise ValueError(
+                'pairwise_group_projection_preserve_channels requires '
+                'pairwise_group_projection=True'
+            )
+        if (pairwise_group_projection_preserve_channels and any((
+                post_fusion_dilation_rates is not None,
+                serial_post_fusion_dilation_rates is not None,
+        ))):
+            raise ValueError(
+                'pairwise_group_projection_preserve_channels cannot be '
+                'combined with a post-fusion EMA replacement'
             )
         if pairwise_group_projection and any((
                 residual_value_projection,
@@ -1034,8 +1049,15 @@ class FourGroupEMAGHPA(nn.Module):
                 'the pre-EMA dilated adapter requires num_groups=4'
             )
 
-        group_channels = dim_in // num_groups
-        self.group_channels = group_channels
+        base_group_channels = dim_in // num_groups
+        ema_group_channels = (
+            2 * base_group_channels
+            if pairwise_group_projection_preserve_channels
+            else base_group_channels
+        )
+        self.base_group_channels = base_group_channels
+        self.group_channels = ema_group_channels
+        group_channels = ema_group_channels
         self.num_groups = num_groups
         self.residual_gates = residual_gates
         self.residual_value_projection = residual_value_projection
@@ -1043,6 +1065,9 @@ class FourGroupEMAGHPA(nn.Module):
         self.pairwise_group_projection = pairwise_group_projection
         self.pairwise_group_projection_without_norm = (
             pairwise_group_projection_without_norm
+        )
+        self.pairwise_group_projection_preserve_channels = (
+            pairwise_group_projection_preserve_channels
         )
         self.centered_residual_gates = centered_residual_gates
         self.original_x4_local_branch = original_x4_local_branch
@@ -1112,9 +1137,9 @@ class FourGroupEMAGHPA(nn.Module):
             )
             self.pre_ema_dilated_convs = nn.ModuleList([
                 nn.Conv2d(
-                    group_channels, group_channels, kernel_size=3,
+                    base_group_channels, base_group_channels, kernel_size=3,
                     padding=dilation, dilation=dilation,
-                    groups=group_channels,
+                    groups=base_group_channels,
                 )
                 for dilation in self.pre_ema_dilation_rates
             ])
@@ -1126,7 +1151,7 @@ class FourGroupEMAGHPA(nn.Module):
             )
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
         self.coordinate_convs = nn.ModuleList([
-            nn.Conv2d(group_channels, group_channels, kernel_size=1)
+            nn.Conv2d(ema_group_channels, ema_group_channels, kernel_size=1)
             for _ in range(self.num_ema_groups)
         ])
         def make_local_branch(dilation):
@@ -1134,26 +1159,26 @@ class FourGroupEMAGHPA(nn.Module):
                 # Deliberately no following activation: this is the direct
                 # dense-Conv3x3 ablation of the PW -> GELU -> DW projector.
                 return nn.Conv2d(
-                    group_channels, group_channels, kernel_size=3,
+                    ema_group_channels, ema_group_channels, kernel_size=3,
                     padding=dilation, dilation=dilation,
                 )
             if self.local_depthwise_first:
                 return nn.Sequential(
                     nn.Conv2d(
-                        group_channels, group_channels, kernel_size=3,
+                        ema_group_channels, ema_group_channels, kernel_size=3,
                         padding=dilation, dilation=dilation,
-                        groups=group_channels,
+                        groups=ema_group_channels,
                     ),
                     nn.GELU(),
-                    nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                    nn.Conv2d(ema_group_channels, ema_group_channels, kernel_size=1),
                 )
             return nn.Sequential(
-                nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                nn.Conv2d(ema_group_channels, ema_group_channels, kernel_size=1),
                 nn.GELU(),
                 nn.Conv2d(
-                    group_channels, group_channels, kernel_size=3,
+                    ema_group_channels, ema_group_channels, kernel_size=3,
                     padding=dilation, dilation=dilation,
-                    groups=group_channels,
+                    groups=ema_group_channels,
                 ),
             )
 
@@ -1163,7 +1188,7 @@ class FourGroupEMAGHPA(nn.Module):
         ])
         # GroupNorm(d, d) is the normalization used by official EMA code.
         self.ema_norms = nn.ModuleList([
-            nn.GroupNorm(group_channels, group_channels)
+            nn.GroupNorm(ema_group_channels, ema_group_channels)
             for _ in range(self.num_ema_groups)
         ])
         if self.original_x4_local_branch:
@@ -1204,7 +1229,7 @@ class FourGroupEMAGHPA(nn.Module):
             # tanh(gamma), keeping the resulting modulation scale in (0, 2).
             # In the x4-local hybrid, only x1/x2/x3 are EMA groups.
             self.residual_alpha = nn.Parameter(
-                torch.zeros(self.num_ema_groups, group_channels, 1, 1)
+                torch.zeros(self.num_ema_groups, ema_group_channels, 1, 1)
             )
         if self.paired_ema_pxy_fusion:
             pair_channels = dim_in // 2
@@ -1225,8 +1250,13 @@ class FourGroupEMAGHPA(nn.Module):
                 ),
             )
         else:
+            fusion_channels = (
+                2 * dim_in
+                if self.pairwise_group_projection_preserve_channels
+                else dim_in
+            )
             self.norm2 = LayerNorm(
-                dim_in, eps=1e-6, data_format='channels_first'
+                fusion_channels, eps=1e-6, data_format='channels_first'
             )
             if self.serial_post_fusion_dilation_rates is not None:
                 # Grow the fused feature from one to four EMA groups. At
@@ -1296,11 +1326,11 @@ class FourGroupEMAGHPA(nn.Module):
             else:
                 self.ldw = nn.Sequential(
                     nn.Conv2d(
-                        dim_in, dim_in, kernel_size=3, padding=1,
-                        groups=dim_in,
+                        fusion_channels, fusion_channels, kernel_size=3, padding=1,
+                        groups=fusion_channels,
                     ),
                     nn.GELU(),
-                    nn.Conv2d(dim_in, dim_out, kernel_size=1),
+                    nn.Conv2d(fusion_channels, dim_out, kernel_size=1),
                 )
 
         if self.residual_value_projection:
@@ -1323,22 +1353,24 @@ class FourGroupEMAGHPA(nn.Module):
             ])
         if self.pairwise_group_projection:
             # Form overlapping pair groups (x1,x2), (x2,x3), (x3,x4), and
-            # (x1,x4). Each pair is optionally normalized and compressed
-            # from 2g to g before entering the ordinary residual EMA path.
+            # (x1,x4). Each pair is optionally normalized and then projected
+            # from 2g to g (or kept at 2g) before residual EMA.
             #
-            # These modules are registered last so the EMA RNG-shadow
-            # initializer preserves the seeded target-EMA weights. Their
-            # Conv2d weights use the project's He-normal fan-out initializer.
+            # These modules are registered last so the width-preserving
+            # variant retains the seeded target-EMA weights. Their Conv2d
+            # weights use the project's He-normal fan-out initializer.
             if not self.pairwise_group_projection_without_norm:
                 self.pair_norms = nn.ModuleList([
                     LayerNorm(
-                        2 * group_channels, eps=1e-6,
+                    2 * base_group_channels, eps=1e-6,
                         data_format='channels_first',
                     )
                     for _ in range(4)
                 ])
             self.pair_projections = nn.ModuleList([
-                nn.Conv2d(2 * group_channels, group_channels, kernel_size=1)
+                nn.Conv2d(
+                    2 * base_group_channels, ema_group_channels, kernel_size=1
+                )
                 for _ in range(4)
             ])
             # ``EGEUNet._init_weights`` applies the same initialization when
@@ -4877,11 +4909,13 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa=False,
                  use_eight_group_ema_ghpa=False,
                  use_eight_group_ema_ghpa_highest_channel_stage=False,
+                 use_two_group_ema_ghpa_low_channel_stages=False,
                  use_four_group_ema_ghpa_residual_gates=False,
                  use_four_group_ema_ghpa_residual_value_projection=False,
                  use_four_group_ema_ghpa_pre_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_without_norm=False,
+                 use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels=False,
                  use_four_group_ema_ghpa_centered_residual_gates=False,
                  use_four_group_ema_ghpa_local_depthwise_first=False,
                  use_four_group_ema_ghpa_local_dense_conv3x3=False,
@@ -5382,6 +5416,21 @@ class EGEUNet(nn.Module):
                 'requires '
                 'use_four_group_ema_ghpa_pairwise_group_projection=True'
             )
+        if (use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels
+                and not use_four_group_ema_ghpa_pairwise_group_projection):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels '
+                'requires use_four_group_ema_ghpa_pairwise_group_projection=True'
+            )
+        if (use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels
+                and any((
+                    use_four_group_ema_ghpa_post_fusion_dilated_1257,
+                    use_four_group_ema_ghpa_serial_post_fusion_stage_aware,
+                ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels '
+                'cannot be combined with a post-fusion EMA replacement'
+            )
         if (use_four_group_ema_ghpa_pairwise_group_projection and any((
                 use_eight_group_ema_ghpa,
                 use_eight_group_ema_ghpa_highest_channel_stage,
@@ -5408,12 +5457,38 @@ class EGEUNet(nn.Module):
                 'use_eight_group_ema_ghpa_highest_channel_stage requires '
                 'use_four_group_ema_ghpa=True'
             )
+        if (use_two_group_ema_ghpa_low_channel_stages
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_two_group_ema_ghpa_low_channel_stages requires '
+                'use_four_group_ema_ghpa=True'
+            )
         if (use_eight_group_ema_ghpa
                 and use_eight_group_ema_ghpa_highest_channel_stage):
             raise ValueError(
                 'use_eight_group_ema_ghpa and '
                 'use_eight_group_ema_ghpa_highest_channel_stage are '
                 'mutually exclusive'
+            )
+        if (use_two_group_ema_ghpa_low_channel_stages and any((
+                use_eight_group_ema_ghpa,
+                use_eight_group_ema_ghpa_highest_channel_stage,
+                use_four_group_ema_ghpa_pairwise_group_projection,
+                use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_residual_pxy_last_group,
+                use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+                use_four_group_ema_ghpa_post_fusion_dilated_1257,
+                use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw,
+                use_four_group_ema_ghpa_pre_dilated_1257,
+                use_four_group_ema_ghpa_pre_dilated_stage_aware,
+                use_four_group_ema_ghpa_stage_aware_dilation,
+                use_four_group_ema_ghpa_serial_post_fusion_stage_aware,
+        ))):
+            raise ValueError(
+                'use_two_group_ema_ghpa_low_channel_stages cannot be '
+                'combined with an EMA variant that requires four groups at '
+                'every GHPA stage'
             )
         if (use_eight_group_ema_ghpa and any((
                 use_four_group_ema_ghpa_original_x4_local_branch,
@@ -5729,13 +5804,21 @@ class EGEUNet(nn.Module):
                     serial_post_fusion_dilation_rates = None
                 with torch.random.fork_rng(devices=[]):
                     # decoder1 is the sole GHPA stage with 64 input channels;
-                    # all other EMA stages retain the original four groups.
+                    # it alone can use the eight-group ablation.
                     use_eight_groups_here = (
                         use_eight_group_ema_ghpa
                         or (
                             use_eight_group_ema_ghpa_highest_channel_stage
                             and stage_name == 'decoder1'
                         )
+                    )
+                    # The low-width ablation widens each EMA group where the
+                    # GHPA input has only 24 or 32 channels: encoder4 (24),
+                    # encoder5 (32), and decoder3 (32). The C=48/C=64
+                    # blocks keep the baseline four groups.
+                    use_two_groups_here = (
+                        use_two_group_ema_ghpa_low_channel_stages
+                        and stage_name in ('encoder4', 'encoder5', 'decoder3')
                     )
                     replacement = FourGroupEMAGHPA(
                         dim_in, dim_out,
@@ -5752,6 +5835,9 @@ class EGEUNet(nn.Module):
                         pairwise_group_projection_without_norm=(
                             use_four_group_ema_ghpa_pairwise_group_projection_without_norm
                         ),
+                        pairwise_group_projection_preserve_channels=(
+                            use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels
+                        ),
                         centered_residual_gates=(
                             use_four_group_ema_ghpa_centered_residual_gates
                         ),
@@ -5762,7 +5848,8 @@ class EGEUNet(nn.Module):
                             use_four_group_ema_ghpa_local_dense_conv3x3
                         ),
                         num_groups=(
-                            8 if use_eight_groups_here else 4
+                            8 if use_eight_groups_here
+                            else 2 if use_two_groups_here else 4
                         ),
                         pre_ema_dilated_1257=(
                             use_four_group_ema_ghpa_pre_dilated_1257
