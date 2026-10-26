@@ -122,6 +122,15 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Project each EMA group before all EMA computations: with Zi=PW_i(Xi),
+    # both the spatial mask and residual use Zi, so Yi=Zi+alpha_i*Zi*M(Zi).
+    'ema-pre-pw-residual-ega': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pre_group_projection': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep the residual four-group EMA and EGA v4 channel-wise alpha, but
     # concatenate the raw decoder feature with the edge/boundary maps and
     # use the raw encoder skip as the alpha-residual value. Both EGA-side

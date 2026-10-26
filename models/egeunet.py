@@ -869,10 +869,14 @@ class FourGroupEMAGHPA(nn.Module):
     GELU after every spatial filter without residual shortcuts.
     A residual EMA group can also project its value through an independent
     1x1 convolution before applying its EMA mask.
+    Alternatively, an independent 1x1 projection can replace the group
+    feature throughout residual EMA: its projected feature supplies both the
+    EMA mask and the residual base.
     """
 
     def __init__(self, dim_in, dim_out, residual_gates=False,
                  residual_value_projection=False,
+                 pre_ema_group_projection=False,
                  original_x4_local_branch=False,
                  residual_pxy_last_group=False,
                  residual_shared_pxy_last_two_groups=False,
@@ -905,6 +909,20 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'residual_value_projection cannot be combined with '
                 'centered_residual_gates'
+            )
+        if pre_ema_group_projection and not residual_gates:
+            raise ValueError(
+                'pre_ema_group_projection requires residual_gates=True'
+            )
+        if pre_ema_group_projection and centered_residual_gates:
+            raise ValueError(
+                'pre_ema_group_projection cannot be combined with '
+                'centered_residual_gates'
+            )
+        if pre_ema_group_projection and residual_value_projection:
+            raise ValueError(
+                'pre_ema_group_projection and residual_value_projection '
+                'are mutually exclusive'
             )
 
         if original_x4_local_branch and num_groups != 4:
@@ -992,6 +1010,7 @@ class FourGroupEMAGHPA(nn.Module):
         self.num_groups = num_groups
         self.residual_gates = residual_gates
         self.residual_value_projection = residual_value_projection
+        self.pre_ema_group_projection = pre_ema_group_projection
         self.centered_residual_gates = centered_residual_gates
         self.original_x4_local_branch = original_x4_local_branch
         self.residual_pxy_last_group = residual_pxy_last_group
@@ -1260,6 +1279,15 @@ class FourGroupEMAGHPA(nn.Module):
                 nn.Conv2d(group_channels, group_channels, kernel_size=1)
                 for _ in range(self.num_ema_groups)
             ])
+        if self.pre_ema_group_projection:
+            # This PWConv defines the EMA group's feature itself: it is used
+            # both to form the mask and as the residual base. Register it
+            # last so all pre-existing EMA/fusion tensors retain their
+            # seeded initialization for a fair ablation.
+            self.pre_ema_group_projections = nn.ModuleList([
+                nn.Conv2d(group_channels, group_channels, kernel_size=1)
+                for _ in range(self.num_ema_groups)
+            ])
 
     @staticmethod
     def _ema_mask(x, coordinate_conv, local_conv, ema_norm):
@@ -1333,12 +1361,17 @@ class FourGroupEMAGHPA(nn.Module):
             coordinate_conv = self.coordinate_convs[group_index]
             local_conv = self.local_convs[group_index]
             ema_norm = self.ema_norms[group_index]
-            mask = self._ema_mask(
-                group, coordinate_conv, local_conv, ema_norm
+            ema_group = (
+                self.pre_ema_group_projections[group_index](group)
+                if self.pre_ema_group_projection else group
             )
-            # As in official EMA, the mask reweights the raw group feature,
-            # not either intermediate feature path.
-            masked_group = group * mask
+            mask = self._ema_mask(
+                ema_group, coordinate_conv, local_conv, ema_norm
+            )
+            # As in official EMA, the mask reweights the EMA input feature,
+            # not either intermediate feature path. Here that input is the
+            # pre-projected group when pre_ema_group_projection is enabled.
+            masked_group = ema_group * mask
             if self.residual_gates:
                 alpha = self.residual_alpha[group_index]
                 if self.centered_residual_gates:
@@ -1356,7 +1389,12 @@ class FourGroupEMAGHPA(nn.Module):
                     )
                     if self.residual_value_projection:
                         residual_value = residual_value * mask
-                    reweighted_groups.append(group + alpha * residual_value)
+                    residual_base = (
+                        ema_group if self.pre_ema_group_projection else group
+                    )
+                    reweighted_groups.append(
+                        residual_base + alpha * residual_value
+                    )
             else:
                 reweighted_groups.append(masked_group)
         if self.paired_ema_pxy_fusion:
@@ -4759,6 +4797,7 @@ class EGEUNet(nn.Module):
                  use_eight_group_ema_ghpa_highest_channel_stage=False,
                  use_four_group_ema_ghpa_residual_gates=False,
                  use_four_group_ema_ghpa_residual_value_projection=False,
+                 use_four_group_ema_ghpa_pre_group_projection=False,
                  use_four_group_ema_ghpa_centered_residual_gates=False,
                  use_four_group_ema_ghpa_local_depthwise_first=False,
                  use_four_group_ema_ghpa_local_dense_conv3x3=False,
@@ -5222,6 +5261,24 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_residual_value_projection cannot be '
                 'combined with use_four_group_ema_ghpa_centered_residual_gates'
             )
+        if (use_four_group_ema_ghpa_pre_group_projection
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pre_group_projection requires '
+                'use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_pre_group_projection
+                and use_four_group_ema_ghpa_centered_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pre_group_projection cannot be '
+                'combined with use_four_group_ema_ghpa_centered_residual_gates'
+            )
+        if (use_four_group_ema_ghpa_pre_group_projection
+                and use_four_group_ema_ghpa_residual_value_projection):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pre_group_projection cannot be '
+                'combined with use_four_group_ema_ghpa_residual_value_projection'
+            )
         if (use_eight_group_ema_ghpa and not use_four_group_ema_ghpa):
             raise ValueError(
                 'use_eight_group_ema_ghpa requires '
@@ -5567,6 +5624,9 @@ class EGEUNet(nn.Module):
                         residual_gates=use_four_group_ema_ghpa_residual_gates,
                         residual_value_projection=(
                             use_four_group_ema_ghpa_residual_value_projection
+                        ),
+                        pre_ema_group_projection=(
+                            use_four_group_ema_ghpa_pre_group_projection
                         ),
                         centered_residual_gates=(
                             use_four_group_ema_ghpa_centered_residual_gates
