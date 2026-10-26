@@ -112,6 +112,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Pair the normalized EMA groups as (x1,x2), (x2,x3), (x3,x4), and
+    # (x1,x4). Each independent pair is LN -> Conv1x1(2g -> g), then enters
+    # the unchanged residual EMA and output fusion. New Conv1x1 modules use
+    # the project's He-normal fan-out Conv2d initializer.
+    'ema-pairwise-groups-residual-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pairwise_group_projection': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep EMA's spatial mask Mi but use a group-specific projected value:
     # Yi = Xi + alpha_i * Conv1x1_i(Xi) * Mi. Alpha starts at zero, so the
     # residual EMA remains identity-initialized.
