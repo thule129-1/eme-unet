@@ -112,6 +112,26 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Hybrid residual attention: x1/x2/x3 retain independent EMA residual
+    # gates, while x4 receives GHPA's learned Pxy prior through a separate
+    # channel-wise beta initialized at zero. Fusion and EGA v4 are unchanged.
+    'ema-4-groups-3-ema-1-residual-pxy': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_residual_pxy_last_group': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Hybrid residual attention: x1/x2 use independent EMA residual gates;
+    # x3/x4 use one shared GHPA Pxy prior, with a distinct channel-wise beta
+    # per group. Fusion and EGA v4 are unchanged.
+    'ema-4-groups-2-ema-2-shared-residual-pxy': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Finer-grained residual EMA: split each GHPA replacement into eight
     # independently parameterized EMA groups. The local PW -> GELU ->
     # DWConv3x3 projector, residual alpha, fusion, and EGA v4 are unchanged.
