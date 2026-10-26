@@ -160,7 +160,7 @@ ABLATION_OPTIONS = {
     # a stage-aware dilated DWConv and GELU at every step, then projects to
     # the block's output width. Rates are 7/5/2/1 at H/8, 5/3/2/1 at H/16,
     # and 2/2/1/1 at H/32.
-    'ema-serial-post-fusion': {
+    'ema-pyramid-post-fusion': {
         'use_four_group_ema_ghpa': True,
         'use_four_group_ema_ghpa_residual_gates': True,
         'use_four_group_ema_ghpa_serial_post_fusion_stage_aware': True,
