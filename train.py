@@ -123,6 +123,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Same four overlapping EMA pairs, but each 2g -> g projection receives
+    # the raw concatenated pair rather than a pair-specific LayerNorm.
+    'ema-pairwise-groups-no-pair-ln-residual-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pairwise_group_projection': True,
+        'use_four_group_ema_ghpa_pairwise_group_projection_without_norm': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep EMA's spatial mask Mi but use a group-specific projected value:
     # Yi = Xi + alpha_i * Conv1x1_i(Xi) * Mi. Alpha starts at zero, so the
     # residual EMA remains identity-initialized.

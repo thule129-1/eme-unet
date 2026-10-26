@@ -878,6 +878,7 @@ class FourGroupEMAGHPA(nn.Module):
                  residual_value_projection=False,
                  pre_ema_group_projection=False,
                  pairwise_group_projection=False,
+                 pairwise_group_projection_without_norm=False,
                  original_x4_local_branch=False,
                  residual_pxy_last_group=False,
                  residual_shared_pxy_last_two_groups=False,
@@ -932,6 +933,12 @@ class FourGroupEMAGHPA(nn.Module):
         if pairwise_group_projection and not residual_gates:
             raise ValueError(
                 'pairwise_group_projection requires residual_gates=True'
+            )
+        if (pairwise_group_projection_without_norm
+                and not pairwise_group_projection):
+            raise ValueError(
+                'pairwise_group_projection_without_norm requires '
+                'pairwise_group_projection=True'
             )
         if pairwise_group_projection and any((
                 residual_value_projection,
@@ -1034,6 +1041,9 @@ class FourGroupEMAGHPA(nn.Module):
         self.residual_value_projection = residual_value_projection
         self.pre_ema_group_projection = pre_ema_group_projection
         self.pairwise_group_projection = pairwise_group_projection
+        self.pairwise_group_projection_without_norm = (
+            pairwise_group_projection_without_norm
+        )
         self.centered_residual_gates = centered_residual_gates
         self.original_x4_local_branch = original_x4_local_branch
         self.residual_pxy_last_group = residual_pxy_last_group
@@ -1313,19 +1323,20 @@ class FourGroupEMAGHPA(nn.Module):
             ])
         if self.pairwise_group_projection:
             # Form overlapping pair groups (x1,x2), (x2,x3), (x3,x4), and
-            # (x1,x4). Each pair is normalized and compressed from 2g to g
-            # before entering the ordinary residual EMA path.
+            # (x1,x4). Each pair is optionally normalized and compressed
+            # from 2g to g before entering the ordinary residual EMA path.
             #
             # These modules are registered last so the EMA RNG-shadow
             # initializer preserves the seeded target-EMA weights. Their
             # Conv2d weights use the project's He-normal fan-out initializer.
-            self.pair_norms = nn.ModuleList([
-                LayerNorm(
-                    2 * group_channels, eps=1e-6,
-                    data_format='channels_first',
-                )
-                for _ in range(4)
-            ])
+            if not self.pairwise_group_projection_without_norm:
+                self.pair_norms = nn.ModuleList([
+                    LayerNorm(
+                        2 * group_channels, eps=1e-6,
+                        data_format='channels_first',
+                    )
+                    for _ in range(4)
+                ])
             self.pair_projections = nn.ModuleList([
                 nn.Conv2d(2 * group_channels, group_channels, kernel_size=1)
                 for _ in range(4)
@@ -1380,12 +1391,24 @@ class FourGroupEMAGHPA(nn.Module):
         groups = torch.chunk(normalized, self.num_groups, dim=1)
         if self.pairwise_group_projection:
             pair_indices = ((0, 1), (1, 2), (2, 3), (0, 3))
-            groups = tuple(
-                projection(norm(torch.cat((groups[left], groups[right]), dim=1)))
-                for (left, right), norm, projection in zip(
-                    pair_indices, self.pair_norms, self.pair_projections,
-                )
+            pair_groups = tuple(
+                torch.cat((groups[left], groups[right]), dim=1)
+                for left, right in pair_indices
             )
+            if self.pairwise_group_projection_without_norm:
+                groups = tuple(
+                    projection(pair_group)
+                    for pair_group, projection in zip(
+                        pair_groups, self.pair_projections,
+                    )
+                )
+            else:
+                groups = tuple(
+                    projection(norm(pair_group))
+                    for pair_group, norm, projection in zip(
+                        pair_groups, self.pair_norms, self.pair_projections,
+                    )
+                )
         shared_pxy = None
         if self.residual_shared_pxy_last_two_groups:
             # Both Pxy groups have the same shape, so compute their shared
@@ -4858,6 +4881,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_residual_value_projection=False,
                  use_four_group_ema_ghpa_pre_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection=False,
+                 use_four_group_ema_ghpa_pairwise_group_projection_without_norm=False,
                  use_four_group_ema_ghpa_centered_residual_gates=False,
                  use_four_group_ema_ghpa_local_depthwise_first=False,
                  use_four_group_ema_ghpa_local_dense_conv3x3=False,
@@ -5351,6 +5375,13 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_pairwise_group_projection requires '
                 'use_four_group_ema_ghpa_residual_gates=True'
             )
+        if (use_four_group_ema_ghpa_pairwise_group_projection_without_norm
+                and not use_four_group_ema_ghpa_pairwise_group_projection):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pairwise_group_projection_without_norm '
+                'requires '
+                'use_four_group_ema_ghpa_pairwise_group_projection=True'
+            )
         if (use_four_group_ema_ghpa_pairwise_group_projection and any((
                 use_eight_group_ema_ghpa,
                 use_eight_group_ema_ghpa_highest_channel_stage,
@@ -5717,6 +5748,9 @@ class EGEUNet(nn.Module):
                         ),
                         pairwise_group_projection=(
                             use_four_group_ema_ghpa_pairwise_group_projection
+                        ),
+                        pairwise_group_projection_without_norm=(
+                            use_four_group_ema_ghpa_pairwise_group_projection_without_norm
                         ),
                         centered_residual_gates=(
                             use_four_group_ema_ghpa_centered_residual_gates
