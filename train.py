@@ -112,6 +112,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep the residual four-group EMA and EGA v4 channel-wise alpha, but
+    # concatenate the raw decoder feature with the edge/boundary maps and
+    # use the raw encoder skip as the alpha-residual value. Both EGA-side
+    # 1x1 projections are absent in this variant.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-direct-decoder-raw-skip': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_direct_decoder_context': True,
+        'use_ega_v4_direct_skip_value': True,
+    },
     # Keep the four residual EMA groups unchanged, but replace the final
     # fusion with LN -> split -> per-group DWConv3x3 dilations (1,2,5,7) ->
     # concat -> LN -> 1x1 output projection. No GELU follows these DWConvs.

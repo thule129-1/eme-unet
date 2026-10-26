@@ -378,7 +378,8 @@ class EGAAgreement(nn.Module):
 
     def __init__(
             self, channels, hidden_channels=None, eps=1e-6,
-            channelwise_alpha=False):
+            channelwise_alpha=False, direct_decoder_context=False,
+            direct_skip_value=False):
         super().__init__()
         if channels <= 0:
             raise ValueError('EGAAgreement channels must be positive')
@@ -390,12 +391,23 @@ class EGAAgreement(nn.Module):
             raise ValueError('EGAAgreement hidden_channels must be positive')
 
         self.eps = eps
-        self.decoder_project = nn.Conv2d(channels, hidden_channels, kernel_size=1)
+        self.direct_decoder_context = direct_decoder_context
+        self.direct_skip_value = direct_skip_value
+        decoder_context_channels = (
+            channels if direct_decoder_context else hidden_channels
+        )
+        if not direct_decoder_context:
+            self.decoder_project = nn.Conv2d(
+                channels, hidden_channels, kernel_size=1
+            )
         self.mask_fusion = nn.Conv2d(
-            hidden_channels + 2, hidden_channels, kernel_size=1
+            decoder_context_channels + 2, hidden_channels, kernel_size=1
         )
         self.mask_refine = nn.Conv2d(hidden_channels, 1, kernel_size=3, padding=1)
-        self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
+        if not direct_skip_value:
+            self.value_project = nn.Conv2d(
+                channels, channels, kernel_size=1
+            )
         # The EGA residual begins as an exact identity on the encoder skip.
         # The default scalar preserves the original EGA v4.  The ablation
         # learns an independent residual scale for every encoder channel.
@@ -440,7 +452,10 @@ class EGAAgreement(nn.Module):
         boundary_map = make_laplace(pred_prob, 1)
         edge_attention = self._normalize_spatial(torch.abs(edge_map))
         boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
-        decoder_context = self.decoder_project(decoder_feature)
+        decoder_context = (
+            decoder_feature if self.direct_decoder_context
+            else self.decoder_project(decoder_feature)
+        )
 
         mask_input = torch.cat(
             [edge_attention, boundary_attention, decoder_context], dim=1
@@ -448,7 +463,7 @@ class EGAAgreement(nn.Module):
         agreement_mask = torch.sigmoid(
             self.mask_refine(F.gelu(self.mask_fusion(mask_input)))
         )
-        residual_value = self.value_project(x)
+        residual_value = x if self.direct_skip_value else self.value_project(x)
         return x + self.alpha * agreement_mask * residual_value
 
 
@@ -4656,6 +4671,8 @@ class EGEUNet(nn.Module):
                  use_ega_v4=False,
                  use_ega_v4_e2_only=False,
                  use_ega_v4_channelwise_alpha=False,
+                 use_ega_v4_direct_decoder_context=False,
+                 use_ega_v4_direct_skip_value=False,
                  use_ega_decoder_multidilation_fusion=False,
                  use_ega_split_sequential_context=False,
                  use_ega_split_post_cbam_dilation=False,
@@ -4671,6 +4688,10 @@ class EGEUNet(nn.Module):
         self.use_ega_v4 = use_ega_v4
         self.use_ega_v4_e2_only = use_ega_v4_e2_only
         self.use_ega_v4_channelwise_alpha = use_ega_v4_channelwise_alpha
+        self.use_ega_v4_direct_decoder_context = (
+            use_ega_v4_direct_decoder_context
+        )
+        self.use_ega_v4_direct_skip_value = use_ega_v4_direct_skip_value
         self.use_ega_decoder_multidilation_fusion = (
             use_ega_decoder_multidilation_fusion
         )
@@ -4732,6 +4753,16 @@ class EGEUNet(nn.Module):
         if self.use_ega_v4_channelwise_alpha and not self.use_ega_v4:
             raise ValueError(
                 'use_ega_v4_channelwise_alpha=True requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_direct_decoder_context
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_direct_decoder_context=True requires '
+                'use_ega_v4=True'
+            )
+        if self.use_ega_v4_direct_skip_value and not self.use_ega_v4:
+            raise ValueError(
+                'use_ega_v4_direct_skip_value=True requires use_ega_v4=True'
             )
         if (self.use_ega_decoder_multidilation_fusion
                 and self.use_ega_v4):
@@ -5924,15 +5955,27 @@ class EGEUNet(nn.Module):
                     EGAAgreement(
                         c_list[0],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                        direct_decoder_context=(
+                            self.use_ega_v4_direct_decoder_context
+                        ),
+                        direct_skip_value=self.use_ega_v4_direct_skip_value,
                     )
                 else:
                     self.ega_lite1 = EGAAgreement(
                         c_list[0],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                        direct_decoder_context=(
+                            self.use_ega_v4_direct_decoder_context
+                        ),
+                        direct_skip_value=self.use_ega_v4_direct_skip_value,
                     )
                 self.ega_lite2 = EGAAgreement(
                     c_list[1],
                     channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    direct_decoder_context=(
+                        self.use_ega_v4_direct_decoder_context
+                    ),
+                    direct_skip_value=self.use_ega_v4_direct_skip_value,
                 )
             # Keep the original EGA v4 pyramid construction: E1/E2 consume
             # levels 1/2 and level 3 is retained as the unused next scale.
