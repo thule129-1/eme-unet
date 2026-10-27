@@ -112,6 +112,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Isolate EGA's value-path projection: retain the original image-edge,
+    # prediction-boundary, and projected decoder-context mask path, but use
+    # the raw encoder skip as the residual value, Yi = Xi + alpha_i * Mi * Xi.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-raw-skip-value': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_direct_skip_value': True,
+    },
     # Keep the four residual EMA groups unchanged, but replace the usual
     # post-concat DWConv -> GELU -> PWConv fusion with a channel-mixing
     # PWConv -> GELU -> DWConv -> GELU -> PWConv mixer.  The first pointwise

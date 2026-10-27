@@ -408,6 +408,12 @@ class EGAAgreement(nn.Module):
             self.value_project = nn.Conv2d(
                 channels, channels, kernel_size=1
             )
+        else:
+            # Keep later EGA blocks seed-aligned with the projected-value
+            # baseline.  This temporary layer is deliberately not registered
+            # or used: the raw-skip ablation must remove the value projection
+            # without changing the initialization of E2's shared mask path.
+            nn.Conv2d(channels, channels, kernel_size=1)
         # The EGA residual begins as an exact identity on the encoder skip.
         # The default scalar preserves the original EGA v4.  The ablation
         # learns an independent residual scale for every encoder channel.
