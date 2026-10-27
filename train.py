@@ -112,6 +112,28 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Spatially calibrated residual EMA. Each group/channel learns a
+    # zero-initialized 4x4 residual-alpha grid that is bilinearly resized to
+    # the native resolution of its EMA stage. EMA masks remain input-adaptive;
+    # the grid only calibrates their channel-wise residual strength.
+    'four-group-ema-pw-gelu-dw-residual-spatial-alpha4-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_spatial_residual_alpha': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # One Cg x 8 x 8 prior per EMA stage is transformed by a shared
+    # DWConv3x3 -> GELU -> PWConv1x1 generator, resized to the feature map,
+    # and used as residual alpha for all four EMA groups. Their EMA masks
+    # remain group-specific and input-adaptive.
+    'four-group-ema-pw-gelu-dw-residual-shared-spatial-alpha8-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_shared_spatial_residual_alpha': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Retain four residual EMA groups at C=48/C=64, but use two wider groups
     # at the low-width EMA stages: encoder4 (C=24), encoder5 (C=32), and
     # decoder3 (C=32). GHPA fusion and EGA v4 channel-wise alpha are intact.

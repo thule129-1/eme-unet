@@ -876,6 +876,8 @@ class FourGroupEMAGHPA(nn.Module):
 
     def __init__(self, dim_in, dim_out, residual_gates=False,
                  residual_value_projection=False,
+                 spatial_residual_alpha=False,
+                 shared_spatial_residual_alpha=False,
                  pre_ema_group_projection=False,
                  pairwise_group_projection=False,
                  pairwise_group_projection_without_norm=False,
@@ -907,6 +909,19 @@ class FourGroupEMAGHPA(nn.Module):
         if residual_value_projection and not residual_gates:
             raise ValueError(
                 'residual_value_projection requires residual_gates=True'
+            )
+        if spatial_residual_alpha and not residual_gates:
+            raise ValueError(
+                'spatial_residual_alpha requires residual_gates=True'
+            )
+        if shared_spatial_residual_alpha and not residual_gates:
+            raise ValueError(
+                'shared_spatial_residual_alpha requires residual_gates=True'
+            )
+        if spatial_residual_alpha and shared_spatial_residual_alpha:
+            raise ValueError(
+                'spatial_residual_alpha and shared_spatial_residual_alpha '
+                'are mutually exclusive'
             )
         if residual_value_projection and centered_residual_gates:
             raise ValueError(
@@ -1061,6 +1076,8 @@ class FourGroupEMAGHPA(nn.Module):
         self.num_groups = num_groups
         self.residual_gates = residual_gates
         self.residual_value_projection = residual_value_projection
+        self.spatial_residual_alpha = spatial_residual_alpha
+        self.shared_spatial_residual_alpha = shared_spatial_residual_alpha
         self.pre_ema_group_projection = pre_ema_group_projection
         self.pairwise_group_projection = pairwise_group_projection
         self.pairwise_group_projection_without_norm = (
@@ -1228,9 +1245,28 @@ class FourGroupEMAGHPA(nn.Module):
             # identity. In centered mode it is the unconstrained gamma in
             # tanh(gamma), keeping the resulting modulation scale in (0, 2).
             # In the x4-local hybrid, only x1/x2/x3 are EMA groups.
-            self.residual_alpha = nn.Parameter(
-                torch.zeros(self.num_ema_groups, ema_group_channels, 1, 1)
-            )
+            #
+            # The spatial ablation learns a smooth 4x4 calibration grid for
+            # every group/channel. It is bilinearly resized at runtime, so
+            # the same formulation is valid at the H/8, H/16, and H/32 EMA
+            # stages without tying a parameter to the input image size.
+            if self.shared_spatial_residual_alpha:
+                # One stage-level prior is shared by all EMA groups. Its
+                # DWConv -> GELU -> PWConv generator is registered after the
+                # pre-existing EMA/fusion modules below, preserving their
+                # seeded initialization in an ablation comparison.
+                self.shared_residual_alpha_prior = nn.Parameter(
+                    torch.zeros(1, ema_group_channels, 8, 8)
+                )
+            else:
+                alpha_shape = (
+                    (self.num_ema_groups, ema_group_channels, 4, 4)
+                    if self.spatial_residual_alpha
+                    else (self.num_ema_groups, ema_group_channels, 1, 1)
+                )
+                self.residual_alpha = nn.Parameter(
+                    torch.zeros(alpha_shape)
+                )
         if self.paired_ema_pxy_fusion:
             pair_channels = dim_in // 2
             self.pair_norms = nn.ModuleList([
@@ -1383,6 +1419,25 @@ class FourGroupEMAGHPA(nn.Module):
                 if projection.bias is not None:
                     nn.init.zeros_(projection.bias)
 
+        if self.shared_spatial_residual_alpha:
+            # Generate one Cg x 8 x 8 alpha prior for the whole stage, then
+            # share its resized version across all four content-adaptive EMA
+            # masks. Zero biases plus the zero prior retain exact residual
+            # identity even when this block is instantiated standalone.
+            self.shared_residual_alpha_generator = nn.Sequential(
+                nn.Conv2d(
+                    ema_group_channels, ema_group_channels, kernel_size=3,
+                    padding=1, groups=ema_group_channels,
+                ),
+                nn.GELU(),
+                nn.Conv2d(
+                    ema_group_channels, ema_group_channels, kernel_size=1,
+                ),
+            )
+            for module in self.shared_residual_alpha_generator.modules():
+                if isinstance(module, nn.Conv2d) and module.bias is not None:
+                    nn.init.zeros_(module.bias)
+
     @staticmethod
     def _ema_mask(x, coordinate_conv, local_conv, ema_norm):
         """Return the EMA spatial mask for one GHPA channel group."""
@@ -1449,6 +1504,15 @@ class FourGroupEMAGHPA(nn.Module):
                 self.params_xy, size=groups[0].shape[2:], mode='bilinear',
                 align_corners=True,
             ))
+        shared_residual_alpha = None
+        if self.residual_gates and self.shared_spatial_residual_alpha:
+            shared_residual_alpha = F.interpolate(
+                self.shared_residual_alpha_generator(
+                    self.shared_residual_alpha_prior
+                ),
+                size=groups[0].shape[-2:], mode='bilinear',
+                align_corners=False,
+            )
         reweighted_groups = []
         for group_index, group in enumerate(groups):
             if (self.original_x4_local_branch
@@ -1487,7 +1551,15 @@ class FourGroupEMAGHPA(nn.Module):
             # pre-projected group when pre_ema_group_projection is enabled.
             masked_group = ema_group * mask
             if self.residual_gates:
-                alpha = self.residual_alpha[group_index]
+                if self.shared_spatial_residual_alpha:
+                    alpha = shared_residual_alpha
+                else:
+                    alpha = self.residual_alpha[group_index]
+                if self.spatial_residual_alpha:
+                    alpha = F.interpolate(
+                        alpha.unsqueeze(0), size=group.shape[-2:],
+                        mode='bilinear', align_corners=False,
+                    )
                 if self.centered_residual_gates:
                     # masked_group = group * M. Therefore this is exactly
                     # group + tanh(alpha) * group * (2 * M - 1): high-mask
@@ -4911,6 +4983,8 @@ class EGEUNet(nn.Module):
                  use_eight_group_ema_ghpa_highest_channel_stage=False,
                  use_two_group_ema_ghpa_low_channel_stages=False,
                  use_four_group_ema_ghpa_residual_gates=False,
+                 use_four_group_ema_ghpa_spatial_residual_alpha=False,
+                 use_four_group_ema_ghpa_shared_spatial_residual_alpha=False,
                  use_four_group_ema_ghpa_residual_value_projection=False,
                  use_four_group_ema_ghpa_pre_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection=False,
@@ -5366,6 +5440,23 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_residual_gates requires '
                 'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_spatial_residual_alpha
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_spatial_residual_alpha requires '
+                'use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_shared_spatial_residual_alpha
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_shared_spatial_residual_alpha '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_spatial_residual_alpha
+                and use_four_group_ema_ghpa_shared_spatial_residual_alpha):
+            raise ValueError(
+                'Select only one spatial residual-alpha EMA variant'
             )
         if (use_four_group_ema_ghpa_residual_value_projection
                 and not use_four_group_ema_ghpa_residual_gates):
@@ -5823,6 +5914,12 @@ class EGEUNet(nn.Module):
                     replacement = FourGroupEMAGHPA(
                         dim_in, dim_out,
                         residual_gates=use_four_group_ema_ghpa_residual_gates,
+                        spatial_residual_alpha=(
+                            use_four_group_ema_ghpa_spatial_residual_alpha
+                        ),
+                        shared_spatial_residual_alpha=(
+                            use_four_group_ema_ghpa_shared_spatial_residual_alpha
+                        ),
                         residual_value_projection=(
                             use_four_group_ema_ghpa_residual_value_projection
                         ),
