@@ -473,6 +473,124 @@ class EGAAgreement(nn.Module):
         return x + self.alpha * agreement_mask * residual_value
 
 
+class EGATwoGroupMask(nn.Module):
+    """Two-group decoder-conditioned EGA mask with a projected-value residual.
+
+    The normalized decoder feature is split into two channel groups. Each
+    group combines its projected decoder context with the image-edge and
+    prediction-boundary cues. The group features are fused into one spatial
+    mask, which gates a pointwise-projected encoder value.
+    """
+
+    def __init__(
+            self, channels, hidden_channels=None, eps=1e-6,
+            channelwise_alpha=False):
+        super().__init__()
+        if channels <= 0 or channels % 2 != 0:
+            raise ValueError(
+                'EGATwoGroupMask channels must be positive and divisible by 2'
+            )
+        if eps <= 0:
+            raise ValueError('EGATwoGroupMask eps must be positive')
+
+        if hidden_channels is None:
+            if channels % 4 != 0:
+                raise ValueError(
+                    'The default EGATwoGroupMask width requires channels '
+                    'divisible by 4'
+                )
+            hidden_channels = channels // 4
+        if hidden_channels <= 0 or hidden_channels > channels // 2:
+            raise ValueError(
+                'EGATwoGroupMask hidden_channels must be in [1, channels / 2]'
+            )
+
+        self.eps = eps
+        self.group_channels = channels // 2
+        self.hidden_channels = hidden_channels
+        self.decoder_norm = LayerNorm(
+            channels, eps=eps, data_format='channels_first'
+        )
+        self.decoder_projects = nn.ModuleList([
+            nn.Conv2d(self.group_channels, self.hidden_channels, kernel_size=1)
+            for _ in range(2)
+        ])
+        self.group_fusions = nn.ModuleList([
+            nn.Conv2d(self.hidden_channels + 2, self.hidden_channels, kernel_size=1)
+            for _ in range(2)
+        ])
+        self.group_refines = nn.ModuleList([
+            nn.Conv2d(
+                self.hidden_channels, self.hidden_channels,
+                kernel_size=3, padding=1
+            )
+            for _ in range(2)
+        ])
+        self.fusion_norm = LayerNorm(
+            2 * self.hidden_channels, eps=eps, data_format='channels_first'
+        )
+        self.mask_project = nn.Conv2d(
+            2 * self.hidden_channels, 1, kernel_size=1
+        )
+        self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
+        alpha_shape = (1, channels, 1, 1) if channelwise_alpha else ()
+        self.alpha = nn.Parameter(torch.zeros(alpha_shape))
+
+    def _normalize_spatial(self, x):
+        x_min = x.amin(dim=(2, 3), keepdim=True)
+        x_max = x.amax(dim=(2, 3), keepdim=True)
+        return (x - x_min) / (x_max - x_min + self.eps)
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        tensors = {
+            'x': x,
+            'edge_feature': edge_feature,
+            'pred': pred,
+            'decoder_feature': decoder_feature,
+        }
+        if any(tensor.ndim != 4 for tensor in tensors.values()):
+            raise ValueError('EGATwoGroupMask expects four-dimensional tensors')
+        if edge_feature.shape[0] != x.shape[0] or pred.shape[0] != x.shape[0]:
+            raise ValueError('EGATwoGroupMask inputs must have the same batch size')
+        if edge_feature.shape[1] != 1 or pred.shape[1] != 1:
+            raise ValueError(
+                'EGATwoGroupMask expects one-channel edge_feature and prediction'
+            )
+        if decoder_feature.shape != x.shape:
+            raise ValueError(
+                'EGATwoGroupMask decoder_feature must match encoder feature shape'
+            )
+        if pred.shape[2:] != x.shape[2:]:
+            raise ValueError(
+                'EGATwoGroupMask prediction must match encoder feature size'
+            )
+        if any(tensor.device != x.device for tensor in tensors.values()):
+            raise ValueError('EGATwoGroupMask inputs must be on the same device')
+        if any(tensor.dtype != x.dtype for tensor in tensors.values()):
+            raise ValueError('EGATwoGroupMask inputs must have the same dtype')
+
+        edge_map = F.interpolate(
+            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=False
+        )
+        edge_attention = self._normalize_spatial(torch.abs(edge_map))
+        boundary_attention = self._normalize_spatial(torch.abs(make_laplace(
+            torch.sigmoid(pred.detach()), 1
+        )))
+        decoder_groups = torch.chunk(self.decoder_norm(decoder_feature), 2, dim=1)
+        group_features = []
+        for decoder_group, project, fusion, refine in zip(
+                decoder_groups, self.decoder_projects, self.group_fusions,
+                self.group_refines):
+            group_input = torch.cat(
+                [project(decoder_group), edge_attention, boundary_attention], dim=1
+            )
+            group_features.append(refine(F.gelu(fusion(group_input))))
+        agreement_mask = torch.sigmoid(self.mask_project(self.fusion_norm(
+            torch.cat(group_features, dim=1)
+        )))
+        return x + self.alpha * agreement_mask * self.value_project(x)
+
+
 class EGADecoderFusion(nn.Module):
     """Direct EGA map followed by decoder/encoder fusion without GAB."""
 
@@ -5064,9 +5182,12 @@ class EGEUNet(nn.Module):
                  use_ega_v2=False,
                  use_ega_v4=False,
                  use_ega_v4_e2_only=False,
+                 use_ega_v4_e3=False,
                  use_ega_v4_channelwise_alpha=False,
                  use_ega_v4_direct_decoder_context=False,
                  use_ega_v4_direct_skip_value=False,
+                 use_ega_v4_two_group_mask_q4=False,
+                 use_ega_v4_two_group_mask_c2=False,
                  use_ega_decoder_multidilation_fusion=False,
                  use_ega_split_sequential_context=False,
                  use_ega_split_post_cbam_dilation=False,
@@ -5081,11 +5202,18 @@ class EGEUNet(nn.Module):
         self.use_ega_v2 = use_ega_v2
         self.use_ega_v4 = use_ega_v4
         self.use_ega_v4_e2_only = use_ega_v4_e2_only
+        self.use_ega_v4_e3 = use_ega_v4_e3
         self.use_ega_v4_channelwise_alpha = use_ega_v4_channelwise_alpha
         self.use_ega_v4_direct_decoder_context = (
             use_ega_v4_direct_decoder_context
         )
         self.use_ega_v4_direct_skip_value = use_ega_v4_direct_skip_value
+        self.use_ega_v4_two_group_mask_q4 = (
+            use_ega_v4_two_group_mask_q4
+        )
+        self.use_ega_v4_two_group_mask_c2 = (
+            use_ega_v4_two_group_mask_c2
+        )
         self.use_ega_decoder_multidilation_fusion = (
             use_ega_decoder_multidilation_fusion
         )
@@ -5144,6 +5272,13 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_ega_v4_e2_only=True requires use_ega_v4=True'
             )
+        if self.use_ega_v4_e3 and not self.use_ega_v4:
+            raise ValueError('use_ega_v4_e3=True requires use_ega_v4=True')
+        if self.use_ega_v4_e3 and self.use_ega_v4_e2_only:
+            raise ValueError(
+                'use_ega_v4_e3=True cannot be combined with '
+                'use_ega_v4_e2_only=True'
+            )
         if self.use_ega_v4_channelwise_alpha and not self.use_ega_v4:
             raise ValueError(
                 'use_ega_v4_channelwise_alpha=True requires use_ega_v4=True'
@@ -5157,6 +5292,42 @@ class EGEUNet(nn.Module):
         if self.use_ega_v4_direct_skip_value and not self.use_ega_v4:
             raise ValueError(
                 'use_ega_v4_direct_skip_value=True requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_two_group_mask_q4
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_two_group_mask_q4=True requires '
+                'use_ega_v4=True'
+            )
+        if (self.use_ega_v4_two_group_mask_c2
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_two_group_mask_c2=True requires '
+                'use_ega_v4=True'
+            )
+        if (self.use_ega_v4_two_group_mask_q4
+                and self.use_ega_v4_two_group_mask_c2):
+            raise ValueError('Select only one two-group EGA mask width')
+        if (self.use_ega_v4_e3
+                and (self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2)):
+            raise ValueError(
+                'use_ega_v4_e3 is currently supported only by the standard '
+                'EGA v4 mask'
+            )
+        if (self.use_ega_v4_two_group_mask_q4
+                and (self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value)):
+            raise ValueError(
+                'use_ega_v4_two_group_mask_q4 cannot be combined with '
+                'the direct EGA v4 context/value flags'
+            )
+        if (self.use_ega_v4_two_group_mask_c2
+                and (self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value)):
+            raise ValueError(
+                'use_ega_v4_two_group_mask_c2 cannot be combined '
+                'with the direct EGA v4 context/value flags'
             )
         if (self.use_ega_decoder_multidilation_fusion
                 and self.use_ega_v4):
@@ -5172,6 +5343,18 @@ class EGEUNet(nn.Module):
             )
         if self.use_ega_v4 and input_channels not in (1, 3):
             raise ValueError('use_ega_v4=True requires input_channels to be 1 or 3')
+        if (self.use_ega_v4_two_group_mask_q4
+                and any(channel % 4 for channel in c_list[:2])):
+            raise ValueError(
+                'use_ega_v4_two_group_mask_q4=True requires E1/E2 '
+                'channel counts divisible by 4'
+            )
+        if (self.use_ega_v4_two_group_mask_c2
+                and any(channel % 2 for channel in c_list[:2])):
+            raise ValueError(
+                'use_ega_v4_two_group_mask_c2=True requires E1/E2 '
+                'channel counts divisible by 2'
+            )
         if self.use_ega_v2 and not bridge:
             raise ValueError('use_ega_v2=True requires bridge=True')
         if self.use_ega_v2 and not gt_ds:
@@ -6575,37 +6758,85 @@ class EGEUNet(nn.Module):
             print('EGA v2 was used')
         elif self.use_ega_v4:
             with torch.random.fork_rng(devices=[]):
-                if self.use_ega_v4_e2_only:
-                    # Consume E1's initialization so E2 begins from exactly
-                    # the same random state as E2 in the E1+E2 variant.
-                    # E1 is deliberately not registered or used.
-                    EGAAgreement(
-                        c_list[0],
-                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
-                        direct_decoder_context=(
-                            self.use_ega_v4_direct_decoder_context
+                if (self.use_ega_v4_two_group_mask_q4
+                        or self.use_ega_v4_two_group_mask_c2):
+                    if self.use_ega_v4_e2_only:
+                        # Consume E1's initialization so E2 begins from the
+                        # same random state as the E1+E2 two-group variant.
+                        EGATwoGroupMask(
+                            c_list[0],
+                            hidden_channels=(
+                                c_list[0] // 2
+                                if self.use_ega_v4_two_group_mask_c2
+                                else None
+                            ),
+                            channelwise_alpha=(
+                                self.use_ega_v4_channelwise_alpha
+                            ),
+                        )
+                    else:
+                        self.ega_lite1 = EGATwoGroupMask(
+                            c_list[0],
+                            hidden_channels=(
+                                c_list[0] // 2
+                                if self.use_ega_v4_two_group_mask_c2
+                                else None
+                            ),
+                            channelwise_alpha=(
+                                self.use_ega_v4_channelwise_alpha
+                            ),
+                        )
+                    self.ega_lite2 = EGATwoGroupMask(
+                        c_list[1],
+                        hidden_channels=(
+                            c_list[1] // 2
+                            if self.use_ega_v4_two_group_mask_c2
+                            else None
                         ),
-                        direct_skip_value=self.use_ega_v4_direct_skip_value,
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
                     )
                 else:
-                    self.ega_lite1 = EGAAgreement(
-                        c_list[0],
+                    if self.use_ega_v4_e2_only:
+                        # Consume E1's initialization so E2 begins from exactly
+                        # the same random state as E2 in the E1+E2 variant.
+                        # E1 is deliberately not registered or used.
+                        EGAAgreement(
+                            c_list[0],
+                            channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                            direct_decoder_context=(
+                                self.use_ega_v4_direct_decoder_context
+                            ),
+                            direct_skip_value=self.use_ega_v4_direct_skip_value,
+                        )
+                    else:
+                        self.ega_lite1 = EGAAgreement(
+                            c_list[0],
+                            channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                            direct_decoder_context=(
+                                self.use_ega_v4_direct_decoder_context
+                            ),
+                            direct_skip_value=self.use_ega_v4_direct_skip_value,
+                        )
+                    self.ega_lite2 = EGAAgreement(
+                        c_list[1],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
                         direct_decoder_context=(
                             self.use_ega_v4_direct_decoder_context
                         ),
                         direct_skip_value=self.use_ega_v4_direct_skip_value,
                     )
-                self.ega_lite2 = EGAAgreement(
-                    c_list[1],
-                    channelwise_alpha=self.use_ega_v4_channelwise_alpha,
-                    direct_decoder_context=(
-                        self.use_ega_v4_direct_decoder_context
-                    ),
-                    direct_skip_value=self.use_ega_v4_direct_skip_value,
-                )
-            # Keep the original EGA v4 pyramid construction: E1/E2 consume
-            # levels 1/2 and level 3 is retained as the unused next scale.
+                    if self.use_ega_v4_e3:
+                        self.ega_lite3 = EGAAgreement(
+                            c_list[2],
+                            channelwise_alpha=(
+                                self.use_ega_v4_channelwise_alpha
+                            ),
+                            direct_decoder_context=(
+                                self.use_ega_v4_direct_decoder_context
+                            ),
+                            direct_skip_value=self.use_ega_v4_direct_skip_value,
+                        )
+            # E1/E2 consume levels 1/2; E3 consumes level 3 when enabled.
             self.ega_pyramid_level = 3
         elif self.use_ega_decoder_multidilation_fusion:
             # Preserve the random state of the base model and DataLoader,
@@ -6906,6 +7137,8 @@ class EGEUNet(nn.Module):
             gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode='bilinear', align_corners=True)
         elif self.gt_ds:
             gt_pre3 = self.gt_conv3(out3)
+            if self.use_ega_v4 and self.use_ega_v4_e3:
+                t3 = self.ega_lite3(t3, edge_pyramid[3], gt_pre3, out3)
             t3 = self.GAB3(t4, t3, gt_pre3)
             gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode ='bilinear', align_corners=True)
         else: t3 = self.GAB3(t4, t3)

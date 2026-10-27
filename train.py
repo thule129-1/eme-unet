@@ -112,6 +112,15 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Extend standard EGA v4 from E1/E2 to E3. E3 uses the H/8 encoder
+    # skip, the H/8 decoder feature/logit, and the matching input-edge band.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-e3': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_e3': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Isolate EGA's value-path projection: retain the original image-edge,
     # prediction-boundary, and projected decoder-context mask path, but use
     # the raw encoder skip as the residual value, Yi = Xi + alpha_i * Mi * Xi.
@@ -121,6 +130,26 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_direct_skip_value': True,
+    },
+    # Normalize and split the decoder feature into two groups. Each group
+    # combines a C/4 bottleneck projection with the image-edge and
+    # prediction-boundary cues; their features are normalized and fused into
+    # one mask. The encoder residual value is pointwise-projected.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-two-group-mask-q4': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_two_group_mask_q4': True,
+    },
+    # Same two-group EGA mask as the q=C/4 variant, but retain C/2 channels
+    # in each decoder-group branch before final mask fusion.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-two-group-mask-c2': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_two_group_mask_c2': True,
     },
     # Keep the four residual EMA groups unchanged, but replace the usual
     # post-concat DWConv -> GELU -> PWConv fusion with a channel-mixing
