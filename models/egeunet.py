@@ -895,6 +895,7 @@ class FourGroupEMAGHPA(nn.Module):
                  post_fusion_dilation_rates=None,
                  post_fusion_dw_gelu_pw=False,
                  serial_post_fusion_dilation_rates=None,
+                 pw_gelu_dw_gelu_pw_fusion=False,
                  local_dilation_rates=None):
         super().__init__()
         if num_groups <= 0 or dim_in <= 0 or dim_in % num_groups != 0:
@@ -1036,6 +1037,15 @@ class FourGroupEMAGHPA(nn.Module):
                 'post_fusion_dw_gelu_pw requires '
                 'post_fusion_dilation_rates'
             )
+        if (pw_gelu_dw_gelu_pw_fusion and any((
+                post_fusion_dilation_rates is not None,
+                serial_post_fusion_dilation_rates is not None,
+                paired_ema_pxy_fusion,
+        ))):
+            raise ValueError(
+                'pw_gelu_dw_gelu_pw_fusion cannot be combined with another '
+                'post-fusion EMA replacement'
+            )
         if serial_post_fusion_dilation_rates is not None:
             if num_groups != 4:
                 raise ValueError(
@@ -1105,6 +1115,7 @@ class FourGroupEMAGHPA(nn.Module):
             None if serial_post_fusion_dilation_rates is None
             else tuple(serial_post_fusion_dilation_rates)
         )
+        self.pw_gelu_dw_gelu_pw_fusion = pw_gelu_dw_gelu_pw_fusion
         if local_dense_conv3x3 and local_depthwise_first:
             raise ValueError(
                 'local_dense_conv3x3 and local_depthwise_first are '
@@ -1359,6 +1370,19 @@ class FourGroupEMAGHPA(nn.Module):
                         nn.GELU(),
                         nn.Conv2d(dim_in, dim_out, kernel_size=1),
                     )
+            elif self.pw_gelu_dw_gelu_pw_fusion:
+                # Mix the four EMA groups before spatial refinement.  PW1
+                # preserves width; PW2 alone maps C_in to C_out.
+                self.ldw = nn.Sequential(
+                    nn.Conv2d(fusion_channels, fusion_channels, kernel_size=1),
+                    nn.GELU(),
+                    nn.Conv2d(
+                        fusion_channels, fusion_channels, kernel_size=3,
+                        padding=1, groups=fusion_channels,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(fusion_channels, dim_out, kernel_size=1),
+                )
             else:
                 self.ldw = nn.Sequential(
                     nn.Conv2d(
@@ -5003,6 +5027,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_post_fusion_dilated_1257=False,
                  use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw=False,
                  use_four_group_ema_ghpa_serial_post_fusion_stage_aware=False,
+                 use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -5517,6 +5542,7 @@ class EGEUNet(nn.Module):
                 and any((
                     use_four_group_ema_ghpa_post_fusion_dilated_1257,
                     use_four_group_ema_ghpa_serial_post_fusion_stage_aware,
+                    use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion,
                 ))):
             raise ValueError(
                 'use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels '
@@ -5677,6 +5703,21 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw '
                 'requires use_four_group_ema_ghpa_post_fusion_dilated_1257=True'
+            )
+        if (use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion requires '
+                'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion and any((
+                use_four_group_ema_ghpa_post_fusion_dilated_1257,
+                use_four_group_ema_ghpa_serial_post_fusion_stage_aware,
+                use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion cannot '
+                'be combined with another post-fusion EMA replacement'
             )
         if (use_four_group_ema_ghpa_serial_post_fusion_stage_aware
                 and not use_four_group_ema_ghpa):
@@ -5962,6 +6003,9 @@ class EGEUNet(nn.Module):
                         ),
                         serial_post_fusion_dilation_rates=(
                             serial_post_fusion_dilation_rates
+                        ),
+                        pw_gelu_dw_gelu_pw_fusion=(
+                            use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion
                         ),
                         local_dilation_rates=local_dilation_rates,
                         original_x4_local_branch=(

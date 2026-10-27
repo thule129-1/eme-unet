@@ -112,6 +112,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep the four residual EMA groups unchanged, but replace the usual
+    # post-concat DWConv -> GELU -> PWConv fusion with a channel-mixing
+    # PWConv -> GELU -> DWConv -> GELU -> PWConv mixer.  The first pointwise
+    # convolution preserves width; only the final pointwise convolution maps
+    # the stage from C_in to C_out.
+    'four-group-ema-pw-gelu-dw-residual-pw-gelu-dw-gelu-pw-fusion-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Spatially calibrated residual EMA. Each group/channel learns a
     # zero-initialized 4x4 residual-alpha grid that is bilinearly resized to
     # the native resolution of its EMA stage. EMA masks remain input-adaptive;
