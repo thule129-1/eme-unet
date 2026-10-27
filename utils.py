@@ -282,6 +282,48 @@ class DiceLoss(nn.Module):
         return dice_loss
 
 
+class FocalTverskyLoss(nn.Module):
+    """Probability-space Focal-Tversky loss for binary segmentation.
+
+    ``pred`` must already be a probability in [0, 1].  The model returns
+    sigmoid probabilities, so applying sigmoid here again would be incorrect.
+    ``alpha`` weights false positives and ``beta`` weights false negatives.
+    """
+    def __init__(self, alpha=0.3, beta=0.7, gamma=4 / 3, smooth=1.0):
+        super().__init__()
+        if alpha < 0 or beta < 0 or alpha + beta <= 0:
+            raise ValueError('alpha and beta must be non-negative with positive sum')
+        if gamma <= 0:
+            raise ValueError('gamma must be positive')
+        if smooth <= 0:
+            raise ValueError('smooth must be positive')
+        self.alpha = alpha
+        self.beta = beta
+        self.gamma = gamma
+        self.smooth = smooth
+
+    def forward(self, pred, target):
+        if pred.shape != target.shape:
+            raise ValueError(
+                'FocalTverskyLoss requires pred and target with identical shapes'
+            )
+        if pred.ndim < 2:
+            raise ValueError('FocalTverskyLoss requires batched predictions')
+
+        pred_ = pred.flatten(start_dim=1)
+        target_ = target.flatten(start_dim=1)
+        true_positive = (pred_ * target_).sum(dim=1)
+        false_positive = (pred_ * (1 - target_)).sum(dim=1)
+        false_negative = ((1 - pred_) * target_).sum(dim=1)
+        tversky = (true_positive + self.smooth) / (
+            true_positive
+            + self.alpha * false_positive
+            + self.beta * false_negative
+            + self.smooth
+        )
+        return (1 - tversky).pow(self.gamma).mean()
+
+
 class BceDiceLoss(nn.Module):
     def __init__(self, wb=1, wd=1):
         super(BceDiceLoss, self).__init__()
@@ -296,7 +338,21 @@ class BceDiceLoss(nn.Module):
 
         loss = self.wd * diceloss + self.wb * bceloss
         return loss
-    
+
+class BceFocalTverskyLoss(nn.Module):
+    """BCE plus Focal-Tversky, both evaluated on sigmoid probabilities."""
+    def __init__(self, wb=1, wf=1, alpha=0.3, beta=0.7, gamma=4 / 3):
+        super().__init__()
+        self.bce = BCELoss()
+        self.focal_tversky = FocalTverskyLoss(alpha, beta, gamma)
+        self.wb = wb
+        self.wf = wf
+
+    def forward(self, pred, target):
+        return (
+            self.wb * self.bce(pred, target)
+            + self.wf * self.focal_tversky(pred, target)
+        )
 
 class GT_BceDiceLoss(nn.Module):
     def __init__(self, wb=1, wd=1):
@@ -308,6 +364,26 @@ class GT_BceDiceLoss(nn.Module):
         gt_pre5, gt_pre4, gt_pre3, gt_pre2, gt_pre1 = gt_pre
         gt_loss = self.bcedice(gt_pre5, target) * 0.1 + self.bcedice(gt_pre4, target) * 0.2 + self.bcedice(gt_pre3, target) * 0.3 + self.bcedice(gt_pre2, target) * 0.4 + self.bcedice(gt_pre1, target) * 0.5
         return bcediceloss + gt_loss
+
+
+class GT_BceFocalTverskyLoss(nn.Module):
+    """Apply BCE + Focal-Tversky to the main and all deep-supervision heads."""
+    def __init__(self, wb=1, wf=1, alpha=0.3, beta=0.7, gamma=4 / 3):
+        super().__init__()
+        self.bce_focal_tversky = BceFocalTverskyLoss(
+            wb=wb, wf=wf, alpha=alpha, beta=beta, gamma=gamma,
+        )
+        self.deep_supervision_weights = (0.1, 0.2, 0.3, 0.4, 0.5)
+
+    def forward(self, gt_pre, out, target):
+        if len(gt_pre) != len(self.deep_supervision_weights):
+            raise ValueError(
+                'GT_BceFocalTverskyLoss expects five deep-supervision heads'
+            )
+        loss = self.bce_focal_tversky(out, target)
+        for weight, prediction in zip(self.deep_supervision_weights, gt_pre):
+            loss = loss + weight * self.bce_focal_tversky(prediction, target)
+        return loss
 
 
 

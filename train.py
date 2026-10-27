@@ -124,6 +124,15 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Minimal pointwise-first counterpart: mix and change width first, apply
+    # GELU, then refine spatially with a depth-wise convolution at C_out.
+    'four-group-ema-pw-gelu-dw-residual-pw-gelu-dw-fusion-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pw_gelu_dw_fusion': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Spatially calibrated residual EMA. Each group/channel learns a
     # zero-initialized 4x4 residual-alpha grid that is bilinearly resized to
     # the native resolution of its EMA stage. EMA masks remain input-adaptive;
@@ -1368,6 +1377,14 @@ def configure_run(config, args):
         config.model_config['use_ega_split_sequential_context'] = True
     if args.ega_split_post_cbam_dilation:
         config.model_config['use_ega_split_post_cbam_dilation'] = True
+    if getattr(args, 'bce_focal_tversky_loss', False):
+        config.criterion = GT_BceFocalTverskyLoss(
+            wb=1,
+            wf=1,
+            alpha=0.3,
+            beta=0.7,
+            gamma=4 / 3,
+        )
     if args.ghpa_ablation in GHPA_ONLY_ABLATIONS:
         baseline_mismatches = {
             key: config.model_config.get(key, expected)
@@ -1687,6 +1704,14 @@ if __name__ == '__main__':
         help=(
             'Ablate EGA v4 with one identity-initialized residual alpha per '
             'encoder channel at E1 and E2. This implies --ega-v4.'
+        ),
+    )
+    parser.add_argument(
+        '--bce-focal-tversky-loss', action='store_true',
+        help=(
+            'Replace Dice in the default BCE + Dice criterion with '
+            'Focal-Tversky (alpha_FP=0.3, beta_FN=0.7, gamma=4/3), applied '
+            'to the output and all five deep-supervision heads.'
         ),
     )
     parser.add_argument(
