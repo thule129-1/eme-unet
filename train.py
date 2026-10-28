@@ -214,6 +214,19 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Star's four residual EMA groups are concatenated and normalized, then
+    # channel-shuffled from (1, 2, 3, 4) to (2, 4, 1, 3). The first pair
+    # (2, 4) is the local PW -> GELU -> DW branch; the second pair (1, 3)
+    # is the pooled-context mask branch. No PWConv is used before this split.
+    # The latter uses R = Z2 + alpha * Z2 * sigmoid(G), with a separate
+    # zero-initialized channel-wise alpha for its C/2 channels.
+    'four-group-ema-pw-gelu-dw-residual-two-group-shuffle-2413-pooled-mask-residual-post-fusion-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Spatially calibrated residual EMA. Each group/channel learns a
     # zero-initialized 4x4 residual-alpha grid that is bilinearly resized to
     # the native resolution of its EMA stage. EMA masks remain input-adaptive;
