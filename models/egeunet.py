@@ -1169,6 +1169,8 @@ class FourGroupEMAGHPA(nn.Module):
                  two_group_pooled_residual_post_fusion=False,
                  post_fusion_pooled_residual_gate=False,
                  post_fusion_pooled_residual_dw_only=False,
+                 shuffle_2413=False,
+                 shuffle_1234_interleaved_halves=False,
                  local_dilation_rates=None):
         super().__init__()
         if num_groups <= 0 or dim_in <= 0 or dim_in % num_groups != 0:
@@ -1405,6 +1407,35 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'two_group_pooled_residual_post_fusion requires num_groups=4'
             )
+        if shuffle_2413 and num_groups != 4:
+            raise ValueError('shuffle_2413 requires num_groups=4')
+        if shuffle_2413 and paired_ema_pxy_fusion:
+            raise ValueError(
+                'shuffle_2413 cannot be combined with paired_ema_pxy_fusion'
+            )
+        if shuffle_2413 and two_group_pooled_residual_post_fusion:
+            raise ValueError(
+                'shuffle_2413 cannot be combined with '
+                'two_group_pooled_residual_post_fusion'
+            )
+        if shuffle_1234_interleaved_halves and num_groups != 4:
+            raise ValueError(
+                'shuffle_1234_interleaved_halves requires num_groups=4'
+            )
+        if shuffle_1234_interleaved_halves and dim_in % 8 != 0:
+            raise ValueError(
+                'shuffle_1234_interleaved_halves requires dim_in divisible '
+                'by 8'
+            )
+        if shuffle_1234_interleaved_halves and any((
+                shuffle_2413,
+                paired_ema_pxy_fusion,
+                two_group_pooled_residual_post_fusion,
+        )):
+            raise ValueError(
+                'shuffle_1234_interleaved_halves cannot be combined with '
+                'another group-shuffle fusion variant'
+            )
         if (two_group_pooled_residual_post_fusion
                 and not residual_gates):
             raise ValueError(
@@ -1556,6 +1587,10 @@ class FourGroupEMAGHPA(nn.Module):
         self.pw_gelu_dw_fusion = pw_gelu_dw_fusion
         self.two_group_pooled_residual_post_fusion = (
             two_group_pooled_residual_post_fusion
+        )
+        self.shuffle_2413 = shuffle_2413
+        self.shuffle_1234_interleaved_halves = (
+            shuffle_1234_interleaved_halves
         )
         self.post_fusion_pooled_residual_gate = (
             post_fusion_pooled_residual_gate
@@ -2250,7 +2285,23 @@ class FourGroupEMAGHPA(nn.Module):
                 ), dim=1)
                 paired_features.append(projection(norm(pair)))
             return self.paired_fusion(torch.cat(paired_features, dim=1))
-        fused = self.norm2(torch.cat(reweighted_groups, dim=1))
+        # This preserves the original group order (1, 2, 3, 4), then
+        # interleaves its two channel halves as (1a, 2a, 3a, 4a,
+        # 1b, 2b, 3b, 4b) before Star's ordinary post-concat fusion.
+        if self.shuffle_1234_interleaved_halves:
+            split_groups = [torch.chunk(group, 2, dim=1)
+                            for group in reweighted_groups]
+            fusion_groups = tuple(group[0] for group in split_groups) + tuple(
+                group[1] for group in split_groups
+            )
+        elif self.shuffle_2413:
+            fusion_groups = (
+                reweighted_groups[1], reweighted_groups[3],
+                reweighted_groups[0], reweighted_groups[2],
+            )
+        else:
+            fusion_groups = reweighted_groups
+        fused = self.norm2(torch.cat(fusion_groups, dim=1))
         if self.two_group_pooled_residual_post_fusion:
             # Form the channel shuffle (2, 4, 1, 3) without an extra
             # pointwise mix: Z1 = [Y2, Y4] and Z2 = [Y1, Y3].  Because every
@@ -5702,6 +5753,8 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion=False,
                  use_four_group_ema_ghpa_post_fusion_pooled_residual_gate=False,
                  use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only=False,
+                 use_four_group_ema_ghpa_shuffle_2413=False,
+                 use_four_group_ema_ghpa_shuffle_1234_interleaved_halves=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -6557,6 +6610,41 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw '
                 'requires use_four_group_ema_ghpa_post_fusion_dilated_1257=True'
             )
+        if (use_four_group_ema_ghpa_shuffle_2413
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_shuffle_2413 requires '
+                'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_shuffle_2413 and any((
+                use_eight_group_ema_ghpa,
+                use_eight_group_ema_ghpa_highest_channel_stage,
+                use_two_group_ema_ghpa_low_channel_stages,
+                use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+                use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_shuffle_2413 requires exactly four '
+                'independent EMA groups'
+            )
+        if (use_four_group_ema_ghpa_shuffle_1234_interleaved_halves
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_shuffle_1234_interleaved_halves '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_shuffle_1234_interleaved_halves and any((
+                use_four_group_ema_ghpa_shuffle_2413,
+                use_eight_group_ema_ghpa,
+                use_eight_group_ema_ghpa_highest_channel_stage,
+                use_two_group_ema_ghpa_low_channel_stages,
+                use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+                use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_shuffle_1234_interleaved_halves '
+                'requires exactly four independent EMA groups'
+            )
         if (use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion
                 and not use_four_group_ema_ghpa):
             raise ValueError(
@@ -7001,6 +7089,12 @@ class EGEUNet(nn.Module):
                         ),
                         post_fusion_pooled_residual_dw_only=(
                             use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only
+                        ),
+                        shuffle_2413=(
+                            use_four_group_ema_ghpa_shuffle_2413
+                        ),
+                        shuffle_1234_interleaved_halves=(
+                            use_four_group_ema_ghpa_shuffle_1234_interleaved_halves
                         ),
                         local_dilation_rates=local_dilation_rates,
                         original_x4_local_branch=(

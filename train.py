@@ -245,6 +245,27 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep Star's four residual EMA groups and its normal
+    # LN -> DWConv3x3 -> GELU -> PWConv1x1 fusion. The only difference is
+    # the fixed LB-UNet GSA channel order (2, 4, 1, 3) before LayerNorm.
+    'star-four-ema-shuffle-2413': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_shuffle_2413': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Keep Star's EMA group order (1, 2, 3, 4), split every group into two
+    # equal channel halves, then concatenate (1a, 2a, 3a, 4a,
+    # 1b, 2b, 3b, 4b) before the unchanged LN -> DWConv -> GELU -> PWConv
+    # fusion. This is only a channel permutation and adds no parameters.
+    'star-four-ema-shuffle-1234-interleaved-halves': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_shuffle_1234_interleaved_halves': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Star's four residual EMA groups are concatenated and normalized, then
     # channel-shuffled from (1, 2, 3, 4) to (2, 4, 1, 3). The first pair
     # (2, 4) is the local PW -> GELU -> DW branch; the second pair (1, 3)
