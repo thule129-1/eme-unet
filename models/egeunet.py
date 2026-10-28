@@ -1164,6 +1164,8 @@ class FourGroupEMAGHPA(nn.Module):
                  pw_gelu_dw_gelu_pw_fusion=False,
                  pw_gelu_dw_fusion=False,
                  two_group_pooled_residual_post_fusion=False,
+                 post_fusion_pooled_residual_gate=False,
+                 post_fusion_pooled_residual_dw_only=False,
                  local_dilation_rates=None):
         super().__init__()
         if num_groups <= 0 or dim_in <= 0 or dim_in % num_groups != 0:
@@ -1375,6 +1377,54 @@ class FourGroupEMAGHPA(nn.Module):
                 'two_group_pooled_residual_post_fusion cannot be combined '
                 'with another post-fusion EMA replacement'
             )
+        if post_fusion_pooled_residual_gate and num_groups != 4:
+            raise ValueError(
+                'post_fusion_pooled_residual_gate requires num_groups=4'
+            )
+        if post_fusion_pooled_residual_gate and not residual_gates:
+            raise ValueError(
+                'post_fusion_pooled_residual_gate requires residual_gates=True'
+            )
+        if (post_fusion_pooled_residual_gate
+                and post_fusion_pooled_residual_dw_only):
+            raise ValueError(
+                'select only one post-fusion pooled residual mask variant'
+            )
+        if post_fusion_pooled_residual_gate and any((
+                post_fusion_dilation_rates is not None,
+                serial_post_fusion_dilation_rates is not None,
+                pw_gelu_dw_gelu_pw_fusion,
+                pw_gelu_dw_fusion,
+                two_group_pooled_residual_post_fusion,
+                paired_ema_pxy_fusion,
+                pairwise_group_projection_preserve_channels,
+        )):
+            raise ValueError(
+                'post_fusion_pooled_residual_gate cannot be combined with '
+                'another post-fusion EMA replacement'
+            )
+        if post_fusion_pooled_residual_dw_only and num_groups != 4:
+            raise ValueError(
+                'post_fusion_pooled_residual_dw_only requires num_groups=4'
+            )
+        if post_fusion_pooled_residual_dw_only and not residual_gates:
+            raise ValueError(
+                'post_fusion_pooled_residual_dw_only requires '
+                'residual_gates=True'
+            )
+        if post_fusion_pooled_residual_dw_only and any((
+                post_fusion_dilation_rates is not None,
+                serial_post_fusion_dilation_rates is not None,
+                pw_gelu_dw_gelu_pw_fusion,
+                pw_gelu_dw_fusion,
+                two_group_pooled_residual_post_fusion,
+                paired_ema_pxy_fusion,
+                pairwise_group_projection_preserve_channels,
+        )):
+            raise ValueError(
+                'post_fusion_pooled_residual_dw_only cannot be combined '
+                'with another post-fusion EMA replacement'
+            )
         if serial_post_fusion_dilation_rates is not None:
             if num_groups != 4:
                 raise ValueError(
@@ -1453,6 +1503,12 @@ class FourGroupEMAGHPA(nn.Module):
         self.pw_gelu_dw_fusion = pw_gelu_dw_fusion
         self.two_group_pooled_residual_post_fusion = (
             two_group_pooled_residual_post_fusion
+        )
+        self.post_fusion_pooled_residual_gate = (
+            post_fusion_pooled_residual_gate
+        )
+        self.post_fusion_pooled_residual_dw_only = (
+            post_fusion_pooled_residual_dw_only
         )
         if local_dense_conv3x3 and local_depthwise_first:
             raise ValueError(
@@ -1779,6 +1835,32 @@ class FourGroupEMAGHPA(nn.Module):
                     nn.GELU(),
                     nn.Conv2d(fusion_channels, dim_out, kernel_size=1),
                 )
+
+        if (self.post_fusion_pooled_residual_gate
+                or self.post_fusion_pooled_residual_dw_only):
+            # Keep star's ordinary concat/LN/DW/GELU/PW fusion as Z, then
+            # derive a half-resolution, channel-wise spatial mask from Z.
+            # Registering this after the baseline fusion preserves the
+            # initialization sequence of all pre-existing star parameters.
+            if self.post_fusion_pooled_residual_dw_only:
+                # DW-only control: every output channel creates its own
+                # half-resolution spatial-mask logit with no channel mixing.
+                self.post_fusion_pooled_mask_branch = nn.Conv2d(
+                    dim_out, dim_out, kernel_size=3, padding=1,
+                    groups=dim_out,
+                )
+            else:
+                self.post_fusion_pooled_mask_branch = nn.Sequential(
+                    nn.Conv2d(
+                        dim_out, dim_out, kernel_size=3, padding=1,
+                        groups=dim_out,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(dim_out, dim_out, kernel_size=1),
+                )
+            self.post_fusion_pooled_residual_alpha = nn.Parameter(
+                torch.zeros(1, dim_out, 1, 1)
+            )
 
         if self.residual_value_projection:
             # Register this new branch after every pre-existing EMA module.
@@ -2109,6 +2191,15 @@ class FourGroupEMAGHPA(nn.Module):
             if self.post_fusion_dw_gelu_pw:
                 return self.post_fusion_refinement(post_fused)
             return post_fused
+        if (self.post_fusion_pooled_residual_gate
+                or self.post_fusion_pooled_residual_dw_only):
+            z = self.ldw(fused)
+            pooled_z = F.avg_pool2d(z, kernel_size=2, stride=2)
+            mask = torch.sigmoid(F.interpolate(
+                self.post_fusion_pooled_mask_branch(pooled_z),
+                size=z.shape[-2:], mode='bilinear', align_corners=False,
+            ))
+            return z + self.post_fusion_pooled_residual_alpha * z * mask
         return self.ldw(fused)
 
 
@@ -5492,6 +5583,8 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion=False,
                  use_four_group_ema_ghpa_pw_gelu_dw_fusion=False,
                  use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion=False,
+                 use_four_group_ema_ghpa_post_fusion_pooled_residual_gate=False,
+                 use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -6346,6 +6439,63 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion '
                 'cannot be combined with another post-fusion EMA replacement'
             )
+        if (use_four_group_ema_ghpa_post_fusion_pooled_residual_gate
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_pooled_residual_gate '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_pooled_residual_gate
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_pooled_residual_gate '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_pooled_residual_gate
+                and use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only):
+            raise ValueError(
+                'select only one post-fusion pooled residual mask variant'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_pooled_residual_gate
+                and any((
+                    use_four_group_ema_ghpa_post_fusion_dilated_1257,
+                    use_four_group_ema_ghpa_serial_post_fusion_stage_aware,
+                    use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion,
+                    use_four_group_ema_ghpa_pw_gelu_dw_fusion,
+                    use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion,
+                    use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+                    use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels,
+                ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_pooled_residual_gate '
+                'cannot be combined with another post-fusion EMA replacement'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only
+                and any((
+                    use_four_group_ema_ghpa_post_fusion_dilated_1257,
+                    use_four_group_ema_ghpa_serial_post_fusion_stage_aware,
+                    use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion,
+                    use_four_group_ema_ghpa_pw_gelu_dw_fusion,
+                    use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion,
+                    use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+                    use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels,
+                ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only '
+                'cannot be combined with another post-fusion EMA replacement'
+            )
         if (use_four_group_ema_ghpa_serial_post_fusion_stage_aware
                 and not use_four_group_ema_ghpa):
             raise ValueError(
@@ -6667,6 +6817,12 @@ class EGEUNet(nn.Module):
                         ),
                         two_group_pooled_residual_post_fusion=(
                             use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion
+                        ),
+                        post_fusion_pooled_residual_gate=(
+                            use_four_group_ema_ghpa_post_fusion_pooled_residual_gate
+                        ),
+                        post_fusion_pooled_residual_dw_only=(
+                            use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only
                         ),
                         local_dilation_rates=local_dilation_rates,
                         original_x4_local_branch=(

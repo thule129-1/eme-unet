@@ -227,6 +227,27 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Preserve star's ordinary concat/LN/DW/GELU/PW fusion as Z. A pooled
+    # DW -> GELU -> PW branch generates a half-resolution mask, which is
+    # bilinearly upsampled and added through R = Z + beta * Z * sigmoid(G).
+    # beta is a separate zero-initialized post-fusion channel-wise alpha.
+    'star-postfusion-pooled-residual': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_post_fusion_pooled_residual_gate': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # DW-only control for the pooled post-fusion residual mask: the mask
+    # branch is AvgPool -> DWConv -> Upsample -> Sigmoid, without GELU or a
+    # pointwise channel-mixing convolution.
+    'star-postfusion-pooled-dw-residual': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Spatially calibrated residual EMA. Each group/channel learns a
     # zero-initialized 4x4 residual-alpha grid that is bilinearly resized to
     # the native resolution of its EMA stage. EMA masks remain input-adaptive;
