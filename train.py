@@ -220,7 +220,7 @@ ABLATION_OPTIONS = {
     # is the pooled-context mask branch. No PWConv is used before this split.
     # The latter uses R = Z2 + alpha * Z2 * sigmoid(G), with a separate
     # zero-initialized channel-wise alpha for its C/2 channels.
-    'four-group-ema-pw-gelu-dw-residual-two-group-shuffle-2413-pooled-mask-residual-post-fusion-ega-v4-channelwise-alpha': {
+    'star-shuffle-2413-pooled-residual': {
         'use_four_group_ema_ghpa': True,
         'use_four_group_ema_ghpa_residual_gates': True,
         'use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion': True,
