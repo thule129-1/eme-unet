@@ -142,6 +142,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_two_group_mask_q4': True,
     },
+    # Split EGA encoder skips and decoder features into two groups. Each
+    # branch keeps C/2 decoder channels and learns one spatial mask from its
+    # decoder/edge/boundary triplet. Both complete encoder and decoder maps
+    # are normalized before splitting; groups are then concatenated, globally
+    # normalized, and pointwise mixed.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-two-group-encoder-decoder-postmix': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_two_group_encoder_decoder_postmix': True,
+    },
     # Same two-group EGA mask as the q=C/4 variant, but retain C/2 channels
     # in each decoder-group branch before final mask fusion.
     'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-two-group-mask-c2': {
