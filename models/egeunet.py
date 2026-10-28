@@ -1127,10 +1127,14 @@ class FourGroupEMAGHPA(nn.Module):
     Alternatively, an independent 1x1 projection can replace the group
     feature throughout residual EMA: its projected feature supplies both the
     EMA mask and the residual base.
+    A residual EMA group can additionally use a content-adaptive channel
+    amplitude from global average pooling. Its zero-initialized pointwise
+    generator begins at one, leaving the ordinary residual EMA unchanged.
     """
 
     def __init__(self, dim_in, dim_out, residual_gates=False,
                  residual_value_projection=False,
+                 dynamic_channel_residual_amplitude=False,
                  spatial_residual_alpha=False,
                  shared_spatial_residual_alpha=False,
                  pre_ema_group_projection=False,
@@ -1166,6 +1170,15 @@ class FourGroupEMAGHPA(nn.Module):
         if residual_value_projection and not residual_gates:
             raise ValueError(
                 'residual_value_projection requires residual_gates=True'
+            )
+        if dynamic_channel_residual_amplitude and not residual_gates:
+            raise ValueError(
+                'dynamic_channel_residual_amplitude requires residual_gates=True'
+            )
+        if dynamic_channel_residual_amplitude and centered_residual_gates:
+            raise ValueError(
+                'dynamic_channel_residual_amplitude cannot be combined with '
+                'centered_residual_gates'
             )
         if spatial_residual_alpha and not residual_gates:
             raise ValueError(
@@ -1347,6 +1360,9 @@ class FourGroupEMAGHPA(nn.Module):
         self.num_groups = num_groups
         self.residual_gates = residual_gates
         self.residual_value_projection = residual_value_projection
+        self.dynamic_channel_residual_amplitude = (
+            dynamic_channel_residual_amplitude
+        )
         self.spatial_residual_alpha = spatial_residual_alpha
         self.shared_spatial_residual_alpha = shared_spatial_residual_alpha
         self.pre_ema_group_projection = pre_ema_group_projection
@@ -1676,6 +1692,16 @@ class FourGroupEMAGHPA(nn.Module):
                 nn.Conv2d(group_channels, group_channels, kernel_size=1)
                 for _ in range(self.num_ema_groups)
             ])
+        if self.dynamic_channel_residual_amplitude:
+            # c_g(X_g) = 2 * sigmoid(PW(GAP(X_g))). The generator is reset
+            # to zero after model-wide initialization so c_g starts at one.
+            # It is registered after baseline EMA modules to keep their
+            # seeded initialization aligned with the residual-EMA reference.
+            self.dynamic_channel_amplitude_convs = nn.ModuleList([
+                nn.Conv2d(group_channels, group_channels, kernel_size=1)
+                for _ in range(self.num_ema_groups)
+            ])
+            self.reset_dynamic_channel_residual_amplitudes()
         if self.pre_ema_group_projection:
             # This PWConv defines the EMA group's feature itself: it is used
             # both to form the mask and as the residual base. Register it
@@ -1761,6 +1787,15 @@ class FourGroupEMAGHPA(nn.Module):
         weights = weights.reshape(batch, 1, height, width)
 
         return weights.sigmoid()
+
+    def reset_dynamic_channel_residual_amplitudes(self):
+        """Make every adaptive EMA channel amplitude exactly one."""
+        if not self.dynamic_channel_residual_amplitude:
+            return
+        for conv in self.dynamic_channel_amplitude_convs:
+            nn.init.zeros_(conv.weight)
+            if conv.bias is not None:
+                nn.init.zeros_(conv.bias)
 
     def forward(self, x):
         if self.pre_ema_dilation_rates is not None:
@@ -1873,6 +1908,13 @@ class FourGroupEMAGHPA(nn.Module):
                     )
                     if self.residual_value_projection:
                         residual_value = residual_value * mask
+                    if self.dynamic_channel_residual_amplitude:
+                        channel_amplitude = 2 * torch.sigmoid(
+                            self.dynamic_channel_amplitude_convs[group_index](
+                                F.adaptive_avg_pool2d(ema_group, output_size=1)
+                            )
+                        )
+                        residual_value = residual_value * channel_amplitude
                     residual_base = (
                         ema_group if self.pre_ema_group_projection else group
                     )
@@ -5284,6 +5326,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_spatial_residual_alpha=False,
                  use_four_group_ema_ghpa_shared_spatial_residual_alpha=False,
                  use_four_group_ema_ghpa_residual_value_projection=False,
+                 use_four_group_ema_ghpa_dynamic_channel_residual_amplitude=False,
                  use_four_group_ema_ghpa_pre_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_without_norm=False,
@@ -6125,6 +6168,25 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_centered_residual_gates requires '
                 'use_four_group_ema_ghpa_residual_gates=True'
             )
+        if (use_four_group_ema_ghpa_dynamic_channel_residual_amplitude
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_dynamic_channel_residual_amplitude '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_dynamic_channel_residual_amplitude
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_dynamic_channel_residual_amplitude '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_dynamic_channel_residual_amplitude
+                and use_four_group_ema_ghpa_centered_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_dynamic_channel_residual_amplitude '
+                'cannot be combined with '
+                'use_four_group_ema_ghpa_centered_residual_gates'
+            )
         if (use_four_group_ema_ghpa_local_depthwise_first
                 and not use_four_group_ema_ghpa):
             raise ValueError(
@@ -6344,6 +6406,9 @@ class EGEUNet(nn.Module):
                         ),
                         residual_value_projection=(
                             use_four_group_ema_ghpa_residual_value_projection
+                        ),
+                        dynamic_channel_residual_amplitude=(
+                            use_four_group_ema_ghpa_dynamic_channel_residual_amplitude
                         ),
                         pre_ema_group_projection=(
                             use_four_group_ema_ghpa_pre_group_projection
@@ -7161,6 +7226,7 @@ class EGEUNet(nn.Module):
                     shadow.apply(self._init_weights)
                     with torch.random.fork_rng(devices=[]):
                         child.apply(self._init_weights)
+                    child.reset_dynamic_channel_residual_amplitudes()
                     if child.original_x4_local_branch:
                         # The hybrid retains these paper-GHPA computations.
                         # Copy the matching initialized state so the only

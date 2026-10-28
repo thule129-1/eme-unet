@@ -112,6 +112,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep the residual EMA/EGA v4 baseline, but multiply each EMA residual
+    # by an input-adaptive channel amplitude: 2*sigmoid(PW(GAP(Xg))). Its
+    # PW generator is zero-initialized, therefore every amplitude starts at
+    # one and the initial model is exactly the residual-EMA baseline.
+    'four-group-ema-pw-gelu-dw-residual-dynamic-channel-amplitude-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_dynamic_channel_residual_amplitude': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Extend standard EGA v4 from E1/E2 to E3. E3 uses the H/8 encoder
     # skip, the H/8 decoder feature/logit, and the matching input-edge band.
     'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-e3': {
