@@ -112,6 +112,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep residual EMA, but share one zero-initialized residual alpha across
+    # all channels in each EMA group. This isolates the benefit of the
+    # channel-wise EMA alpha while retaining an identity initialization.
+    'four-group-ema-pw-gelu-dw-residual-group-scalar-alpha-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_group_scalar_residual_alpha': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep the residual EMA/EGA v4 baseline, but multiply each EMA residual
     # by an input-adaptive channel amplitude: 2*sigmoid(PW(GAP(Xg))). Its
     # PW generator is zero-initialized, therefore every amplitude starts at

@@ -1130,9 +1130,12 @@ class FourGroupEMAGHPA(nn.Module):
     A residual EMA group can additionally use a content-adaptive channel
     amplitude from global average pooling. Its zero-initialized pointwise
     generator begins at one, leaving the ordinary residual EMA unchanged.
+    Its residual alpha can also be reduced from one value per channel to one
+    zero-initialized scalar per EMA group.
     """
 
     def __init__(self, dim_in, dim_out, residual_gates=False,
+                 group_scalar_residual_alpha=False,
                  residual_value_projection=False,
                  dynamic_channel_residual_amplitude=False,
                  spatial_residual_alpha=False,
@@ -1167,6 +1170,10 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'centered_residual_gates requires residual_gates=True'
             )
+        if group_scalar_residual_alpha and not residual_gates:
+            raise ValueError(
+                'group_scalar_residual_alpha requires residual_gates=True'
+            )
         if residual_value_projection and not residual_gates:
             raise ValueError(
                 'residual_value_projection requires residual_gates=True'
@@ -1192,6 +1199,13 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'spatial_residual_alpha and shared_spatial_residual_alpha '
                 'are mutually exclusive'
+            )
+        if (group_scalar_residual_alpha
+                and (spatial_residual_alpha
+                     or shared_spatial_residual_alpha)):
+            raise ValueError(
+                'group_scalar_residual_alpha cannot be combined with a '
+                'spatial residual alpha'
             )
         if residual_value_projection and centered_residual_gates:
             raise ValueError(
@@ -1359,6 +1373,7 @@ class FourGroupEMAGHPA(nn.Module):
         group_channels = ema_group_channels
         self.num_groups = num_groups
         self.residual_gates = residual_gates
+        self.group_scalar_residual_alpha = group_scalar_residual_alpha
         self.residual_value_projection = residual_value_projection
         self.dynamic_channel_residual_amplitude = (
             dynamic_channel_residual_amplitude
@@ -1531,8 +1546,10 @@ class FourGroupEMAGHPA(nn.Module):
             self.pxy_residual_beta = nn.Parameter(torch.zeros(beta_shape))
         if self.residual_gates:
             # alpha[i] is dedicated to EMA group i and begins at the exact
-            # identity. In centered mode it is the unconstrained gamma in
-            # tanh(gamma), keeping the resulting modulation scale in (0, 2).
+            # identity. It is normally channel-wise, but the scalar ablation
+            # shares one alpha across every channel of a group. In centered
+            # mode it is the unconstrained gamma in tanh(gamma), keeping the
+            # resulting modulation scale in (0, 2).
             # In the x4-local hybrid, only x1/x2/x3 are EMA groups.
             #
             # The spatial ablation learns a smooth 4x4 calibration grid for
@@ -1548,11 +1565,16 @@ class FourGroupEMAGHPA(nn.Module):
                     torch.zeros(1, ema_group_channels, 8, 8)
                 )
             else:
-                alpha_shape = (
-                    (self.num_ema_groups, ema_group_channels, 4, 4)
-                    if self.spatial_residual_alpha
-                    else (self.num_ema_groups, ema_group_channels, 1, 1)
-                )
+                if self.group_scalar_residual_alpha:
+                    alpha_shape = (self.num_ema_groups, 1, 1, 1)
+                elif self.spatial_residual_alpha:
+                    alpha_shape = (
+                        self.num_ema_groups, ema_group_channels, 4, 4
+                    )
+                else:
+                    alpha_shape = (
+                        self.num_ema_groups, ema_group_channels, 1, 1
+                    )
                 self.residual_alpha = nn.Parameter(
                     torch.zeros(alpha_shape)
                 )
@@ -5323,6 +5345,7 @@ class EGEUNet(nn.Module):
                  use_eight_group_ema_ghpa_highest_channel_stage=False,
                  use_two_group_ema_ghpa_low_channel_stages=False,
                  use_four_group_ema_ghpa_residual_gates=False,
+                 use_four_group_ema_ghpa_group_scalar_residual_alpha=False,
                  use_four_group_ema_ghpa_spatial_residual_alpha=False,
                  use_four_group_ema_ghpa_shared_spatial_residual_alpha=False,
                  use_four_group_ema_ghpa_residual_value_projection=False,
@@ -5876,6 +5899,19 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_residual_gates requires '
                 'use_four_group_ema_ghpa=True'
             )
+        if (use_four_group_ema_ghpa_group_scalar_residual_alpha
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_group_scalar_residual_alpha '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_group_scalar_residual_alpha
+                and (use_four_group_ema_ghpa_spatial_residual_alpha
+                     or use_four_group_ema_ghpa_shared_spatial_residual_alpha)):
+            raise ValueError(
+                'use_four_group_ema_ghpa_group_scalar_residual_alpha '
+                'cannot be combined with a spatial residual alpha'
+            )
         if (use_four_group_ema_ghpa_spatial_residual_alpha
                 and not use_four_group_ema_ghpa_residual_gates):
             raise ValueError(
@@ -6398,6 +6434,9 @@ class EGEUNet(nn.Module):
                     replacement = FourGroupEMAGHPA(
                         dim_in, dim_out,
                         residual_gates=use_four_group_ema_ghpa_residual_gates,
+                        group_scalar_residual_alpha=(
+                            use_four_group_ema_ghpa_group_scalar_residual_alpha
+                        ),
                         spatial_residual_alpha=(
                             use_four_group_ema_ghpa_spatial_residual_alpha
                         ),
