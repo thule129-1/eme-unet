@@ -1151,6 +1151,8 @@ class FourGroupEMAGHPA(nn.Module):
                  original_x4_local_branch=False,
                  residual_pxy_last_group=False,
                  residual_shared_pxy_last_two_groups=False,
+                 pooled_residual_last_group=False,
+                 pooled_residual_last_group_sigmoid=False,
                  paired_ema_pxy_fusion=False,
                  centered_residual_gates=False,
                  local_depthwise_first=False,
@@ -1301,13 +1303,28 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'residual_shared_pxy_last_two_groups requires num_groups=4'
             )
+        if pooled_residual_last_group and num_groups != 4:
+            raise ValueError(
+                'pooled_residual_last_group requires num_groups=4'
+            )
+        if pooled_residual_last_group and not residual_gates:
+            raise ValueError(
+                'pooled_residual_last_group requires residual_gates=True'
+            )
+        if (pooled_residual_last_group_sigmoid
+                and not pooled_residual_last_group):
+            raise ValueError(
+                'pooled_residual_last_group_sigmoid requires '
+                'pooled_residual_last_group=True'
+            )
         if sum((
                 original_x4_local_branch,
                 residual_pxy_last_group,
                 residual_shared_pxy_last_two_groups,
+                pooled_residual_last_group,
         )) > 1:
             raise ValueError(
-                'only one x4/Pxy hybrid branch can be enabled at once'
+                'only one x4/Pxy/pooled hybrid branch can be enabled at once'
             )
         if ((residual_pxy_last_group
              or residual_shared_pxy_last_two_groups) and not residual_gates):
@@ -1486,6 +1503,10 @@ class FourGroupEMAGHPA(nn.Module):
         self.residual_shared_pxy_last_two_groups = (
             residual_shared_pxy_last_two_groups
         )
+        self.pooled_residual_last_group = pooled_residual_last_group
+        self.pooled_residual_last_group_sigmoid = (
+            pooled_residual_last_group_sigmoid
+        )
         self.paired_ema_pxy_fusion = paired_ema_pxy_fusion
         self.local_depthwise_first = local_depthwise_first
         self.local_dense_conv3x3 = local_dense_conv3x3
@@ -1522,6 +1543,7 @@ class FourGroupEMAGHPA(nn.Module):
         self.num_ema_groups = (
             num_groups - 1 if original_x4_local_branch
             else num_groups - self.num_pxy_groups
+            - int(pooled_residual_last_group)
         )
         if local_dilation_rates is None:
             local_dilation_rates = (1,) * self.num_ema_groups
@@ -1645,6 +1667,21 @@ class FourGroupEMAGHPA(nn.Module):
                 else (group_channels, 1, 1)
             )
             self.pxy_residual_beta = nn.Parameter(torch.zeros(beta_shape))
+        if self.pooled_residual_last_group:
+            # The final group keeps its high-resolution value, but obtains a
+            # low-frequency spatial modulation from AvgPool -> PW -> GELU ->
+            # DW. beta starts at zero, matching Star's identity initialization.
+            self.pooled_last_group_projector = nn.Sequential(
+                nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3, padding=1,
+                    groups=group_channels,
+                ),
+            )
+            self.pooled_last_group_beta = nn.Parameter(
+                torch.zeros(group_channels, 1, 1)
+            )
         if self.residual_gates:
             # alpha[i] is dedicated to EMA group i and begins at the exact
             # identity. It is normally channel-wise, but the scalar ablation
@@ -2063,6 +2100,19 @@ class FourGroupEMAGHPA(nn.Module):
                     group_index - self.num_ema_groups
                 ]
                 reweighted_groups.append(group + beta * group * shared_pxy)
+                continue
+            if (self.pooled_residual_last_group
+                    and group_index == self.num_groups - 1):
+                pooled_group = F.avg_pool2d(group, kernel_size=2, stride=2)
+                pooled_modulation = F.interpolate(
+                    self.pooled_last_group_projector(pooled_group),
+                    size=group.shape[-2:], mode='bilinear', align_corners=False,
+                )
+                if self.pooled_residual_last_group_sigmoid:
+                    pooled_modulation = torch.sigmoid(pooled_modulation)
+                reweighted_groups.append(
+                    group + self.pooled_last_group_beta * group * pooled_modulation
+                )
                 continue
             coordinate_conv = self.coordinate_convs[group_index]
             local_conv = self.local_convs[group_index]
@@ -5576,6 +5626,8 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_original_x4_local_branch=False,
                  use_four_group_ema_ghpa_residual_pxy_last_group=False,
                  use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups=False,
+                 use_four_group_ema_ghpa_pooled_residual_last_group=False,
+                 use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid=False,
                  use_four_group_ema_ghpa_paired_ema_pxy_fusion=False,
                  use_four_group_ema_ghpa_post_fusion_dilated_1257=False,
                  use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw=False,
@@ -6362,6 +6414,33 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups '
                 'cannot be combined with another x4/Pxy hybrid branch'
             )
+        if (use_four_group_ema_ghpa_pooled_residual_last_group
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_residual_last_group requires '
+                'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_pooled_residual_last_group
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_residual_last_group requires '
+                'use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid
+                and not use_four_group_ema_ghpa_pooled_residual_last_group):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid '
+                'requires use_four_group_ema_ghpa_pooled_residual_last_group=True'
+            )
+        if (use_four_group_ema_ghpa_pooled_residual_last_group and any((
+                use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_residual_pxy_last_group,
+                use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_residual_last_group cannot '
+                'be combined with another x4/Pxy hybrid branch'
+            )
         if (use_four_group_ema_ghpa_paired_ema_pxy_fusion
                 and not use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups):
             raise ValueError(
@@ -6833,6 +6912,12 @@ class EGEUNet(nn.Module):
                         ),
                         residual_shared_pxy_last_two_groups=(
                             use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups
+                        ),
+                        pooled_residual_last_group=(
+                            use_four_group_ema_ghpa_pooled_residual_last_group
+                        ),
+                        pooled_residual_last_group_sigmoid=(
+                            use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid
                         ),
                         paired_ema_pxy_fusion=(
                             use_four_group_ema_ghpa_paired_ema_pxy_fusion

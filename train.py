@@ -112,6 +112,26 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Star keeps residual EMA in groups 1--3. Group 4 obtains a
+    # low-frequency residual modulation from AvgPool2d -> PWConv -> GELU ->
+    # DWConv and bilinear upsampling. Its channel-wise beta begins at zero.
+    'star-three-ema-one-avgpool-pw-gelu-dw-residual': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pooled_residual_last_group': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Same 3+1 Star variant, but sigmoid constrains the pooled modulation
+    # before its identity-initialized residual path.
+    'star-three-ema-one-avgpool-pw-gelu-dw-sigmoid-residual': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pooled_residual_last_group': True,
+        'use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep residual EMA, but share one zero-initialized residual alpha across
     # all channels in each EMA group. This isolates the benefit of the
     # channel-wise EMA alpha while retaining an identity initialization.
