@@ -132,6 +132,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Preserve all four residual EMA groups from Star. A fourth-group pooled
+    # context branch is added in parallel: AvgPool2d -> PWConv -> GELU ->
+    # DWConv -> upsample -> sigmoid. Its channel-wise beta starts at zero,
+    # making the added residual an exact no-op at initialization.
+    'star-four-ema-plus-avgpool-pw-gelu-dw-sigmoid-residual': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pooled_residual_parallel_last_group': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep residual EMA, but share one zero-initialized residual alpha across
     # all channels in each EMA group. This isolates the benefit of the
     # channel-wise EMA alpha while retaining an identity initialization.

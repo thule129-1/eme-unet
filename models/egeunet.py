@@ -1153,6 +1153,7 @@ class FourGroupEMAGHPA(nn.Module):
                  residual_shared_pxy_last_two_groups=False,
                  pooled_residual_last_group=False,
                  pooled_residual_last_group_sigmoid=False,
+                 pooled_residual_parallel_last_group=False,
                  paired_ema_pxy_fusion=False,
                  centered_residual_gates=False,
                  local_depthwise_first=False,
@@ -1317,6 +1318,25 @@ class FourGroupEMAGHPA(nn.Module):
                 'pooled_residual_last_group_sigmoid requires '
                 'pooled_residual_last_group=True'
             )
+        if pooled_residual_parallel_last_group and num_groups != 4:
+            raise ValueError(
+                'pooled_residual_parallel_last_group requires num_groups=4'
+            )
+        if pooled_residual_parallel_last_group and not residual_gates:
+            raise ValueError(
+                'pooled_residual_parallel_last_group requires '
+                'residual_gates=True'
+            )
+        if pooled_residual_parallel_last_group and centered_residual_gates:
+            raise ValueError(
+                'pooled_residual_parallel_last_group cannot be combined with '
+                'centered_residual_gates'
+            )
+        if pooled_residual_last_group and pooled_residual_parallel_last_group:
+            raise ValueError(
+                'select either the replacement or parallel pooled residual '
+                'last-group variant'
+            )
         if sum((
                 original_x4_local_branch,
                 residual_pxy_last_group,
@@ -1330,6 +1350,15 @@ class FourGroupEMAGHPA(nn.Module):
              or residual_shared_pxy_last_two_groups) and not residual_gates):
             raise ValueError(
                 'residual Pxy hybrid branches require residual_gates=True'
+            )
+        if (pooled_residual_parallel_last_group and any((
+                original_x4_local_branch,
+                residual_pxy_last_group,
+                residual_shared_pxy_last_two_groups,
+        ))):
+            raise ValueError(
+                'pooled_residual_parallel_last_group requires all four '
+                'groups to retain residual EMA'
             )
         if (paired_ema_pxy_fusion
                 and not residual_shared_pxy_last_two_groups):
@@ -1506,6 +1535,9 @@ class FourGroupEMAGHPA(nn.Module):
         self.pooled_residual_last_group = pooled_residual_last_group
         self.pooled_residual_last_group_sigmoid = (
             pooled_residual_last_group_sigmoid
+        )
+        self.pooled_residual_parallel_last_group = (
+            pooled_residual_parallel_last_group
         )
         self.paired_ema_pxy_fusion = paired_ema_pxy_fusion
         self.local_depthwise_first = local_depthwise_first
@@ -1994,6 +2026,22 @@ class FourGroupEMAGHPA(nn.Module):
                 if isinstance(module, nn.Conv2d) and module.bias is not None:
                     nn.init.zeros_(module.bias)
 
+        if self.pooled_residual_parallel_last_group:
+            # Register the additive context branch after the complete Star
+            # block. This keeps Star's seeded EMA and fusion initialization
+            # unchanged; beta=0 then makes the new path an exact no-op.
+            self.pooled_parallel_last_group_projector = nn.Sequential(
+                nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3, padding=1,
+                    groups=group_channels,
+                ),
+            )
+            self.pooled_parallel_last_group_beta = nn.Parameter(
+                torch.zeros(group_channels, 1, 1)
+            )
+
     @staticmethod
     def _ema_mask(x, coordinate_conv, local_conv, ema_norm):
         """Return the EMA spatial mask for one GHPA channel group."""
@@ -2169,9 +2217,25 @@ class FourGroupEMAGHPA(nn.Module):
                     residual_base = (
                         ema_group if self.pre_ema_group_projection else group
                     )
-                    reweighted_groups.append(
-                        residual_base + alpha * residual_value
-                    )
+                    reweighted_group = residual_base + alpha * residual_value
+                    if (self.pooled_residual_parallel_last_group
+                            and group_index == self.num_groups - 1):
+                        pooled_group = F.avg_pool2d(
+                            group, kernel_size=2, stride=2
+                        )
+                        pooled_modulation = F.interpolate(
+                            self.pooled_parallel_last_group_projector(
+                                pooled_group
+                            ),
+                            size=group.shape[-2:], mode='bilinear',
+                            align_corners=False,
+                        )
+                        pooled_modulation = torch.sigmoid(pooled_modulation)
+                        reweighted_group = reweighted_group + (
+                            self.pooled_parallel_last_group_beta
+                            * group * pooled_modulation
+                        )
+                    reweighted_groups.append(reweighted_group)
             else:
                 reweighted_groups.append(masked_group)
         if self.paired_ema_pxy_fusion:
@@ -5628,6 +5692,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups=False,
                  use_four_group_ema_ghpa_pooled_residual_last_group=False,
                  use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid=False,
+                 use_four_group_ema_ghpa_pooled_residual_parallel_last_group=False,
                  use_four_group_ema_ghpa_paired_ema_pxy_fusion=False,
                  use_four_group_ema_ghpa_post_fusion_dilated_1257=False,
                  use_four_group_ema_ghpa_post_fusion_dilated_1257_dw_gelu_pw=False,
@@ -6441,6 +6506,33 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_pooled_residual_last_group cannot '
                 'be combined with another x4/Pxy hybrid branch'
             )
+        if (use_four_group_ema_ghpa_pooled_residual_parallel_last_group
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_residual_parallel_last_group '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_pooled_residual_parallel_last_group
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_residual_parallel_last_group '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_pooled_residual_parallel_last_group
+                and use_four_group_ema_ghpa_pooled_residual_last_group):
+            raise ValueError(
+                'select only one pooled last-group EMA variant'
+            )
+        if (use_four_group_ema_ghpa_pooled_residual_parallel_last_group
+                and any((
+                    use_four_group_ema_ghpa_original_x4_local_branch,
+                    use_four_group_ema_ghpa_residual_pxy_last_group,
+                    use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+            ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_residual_parallel_last_group '
+                'requires all four groups to retain residual EMA'
+            )
         if (use_four_group_ema_ghpa_paired_ema_pxy_fusion
                 and not use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups):
             raise ValueError(
@@ -6599,6 +6691,13 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_centered_residual_gates requires '
                 'use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_pooled_residual_parallel_last_group
+                and use_four_group_ema_ghpa_centered_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_residual_parallel_last_group '
+                'cannot be combined with '
+                'use_four_group_ema_ghpa_centered_residual_gates'
             )
         if (use_four_group_ema_ghpa_dynamic_channel_residual_amplitude
                 and not use_four_group_ema_ghpa):
@@ -6918,6 +7017,9 @@ class EGEUNet(nn.Module):
                         ),
                         pooled_residual_last_group_sigmoid=(
                             use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid
+                        ),
+                        pooled_residual_parallel_last_group=(
+                            use_four_group_ema_ghpa_pooled_residual_parallel_last_group
                         ),
                         paired_ema_pxy_fusion=(
                             use_four_group_ema_ghpa_paired_ema_pxy_fusion
