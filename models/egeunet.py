@@ -1093,6 +1093,22 @@ class Grouped_multi_axis_Hadamard_Product_Attention(nn.Module):
         return x
 
 
+def channel_shuffle(x, groups):
+    """Deterministically exchange channels between pointwise-convolution groups."""
+    if x.ndim != 4:
+        raise ValueError('channel_shuffle expects a four-dimensional tensor')
+    if groups <= 0 or x.shape[1] % groups != 0:
+        raise ValueError(
+            'channel_shuffle requires a positive group count that divides '
+            f'the channel count, got groups={groups}, channels={x.shape[1]}'
+        )
+    batch, channels, height, width = x.shape
+    channels_per_group = channels // groups
+    return x.reshape(
+        batch, groups, channels_per_group, height, width
+    ).transpose(1, 2).contiguous().reshape(batch, channels, height, width)
+
+
 class FourGroupEMAGHPA(nn.Module):
     """Grouped EMA replacement that preserves GHPA's output fusion.
 
@@ -1171,6 +1187,11 @@ class FourGroupEMAGHPA(nn.Module):
                  post_fusion_pooled_residual_dw_only=False,
                  shuffle_2413=False,
                  shuffle_1234_interleaved_halves=False,
+                 ema_local_shuffle_dense_fusion=False,
+                 ema_local_shuffle_group_output_fusion=False,
+                 ema_local_pw_gelu_dw_pw_dense_fusion=False,
+                 ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion=False,
+                 ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion=False,
                  local_dilation_rates=None):
         super().__init__()
         if num_groups <= 0 or dim_in <= 0 or dim_in % num_groups != 0:
@@ -1436,6 +1457,56 @@ class FourGroupEMAGHPA(nn.Module):
                 'shuffle_1234_interleaved_halves cannot be combined with '
                 'another group-shuffle fusion variant'
             )
+        if sum((
+                ema_local_shuffle_dense_fusion,
+                ema_local_shuffle_group_output_fusion,
+                ema_local_pw_gelu_dw_pw_dense_fusion,
+                ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion,
+                ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion,
+        )) > 1:
+            raise ValueError(
+                'select only one EMA-local grouped-fusion output path'
+            )
+        if (ema_local_shuffle_dense_fusion
+                or ema_local_shuffle_group_output_fusion
+                or ema_local_pw_gelu_dw_pw_dense_fusion
+                or ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion
+                or ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion):
+            if not residual_gates:
+                raise ValueError(
+                    'EMA-local shuffle fusion requires residual_gates=True'
+                )
+            if num_groups != 4:
+                raise ValueError(
+                    'EMA-local shuffle fusion requires four EMA groups'
+                )
+            if dim_in % 4 != 0 or dim_out % 4 != 0:
+                raise ValueError(
+                    'EMA-local shuffle fusion requires dim_in and '
+                    'dim_out to be divisible by four'
+                )
+            if any((
+                    original_x4_local_branch,
+                    residual_pxy_last_group,
+                    residual_shared_pxy_last_two_groups,
+                    pooled_residual_last_group,
+                    pooled_residual_parallel_last_group,
+                    paired_ema_pxy_fusion,
+                    pairwise_group_projection,
+                    post_fusion_dilation_rates is not None,
+                    serial_post_fusion_dilation_rates is not None,
+                    pw_gelu_dw_gelu_pw_fusion,
+                    pw_gelu_dw_fusion,
+                    two_group_pooled_residual_post_fusion,
+                    post_fusion_pooled_residual_gate,
+                    post_fusion_pooled_residual_dw_only,
+                    shuffle_2413,
+                    shuffle_1234_interleaved_halves,
+            )):
+                raise ValueError(
+                    'EMA-local shuffle fusion cannot be combined with '
+                    'another EMA-group or post-fusion replacement'
+                )
         if (two_group_pooled_residual_post_fusion
                 and not residual_gates):
             raise ValueError(
@@ -1591,6 +1662,19 @@ class FourGroupEMAGHPA(nn.Module):
         self.shuffle_2413 = shuffle_2413
         self.shuffle_1234_interleaved_halves = (
             shuffle_1234_interleaved_halves
+        )
+        self.ema_local_shuffle_dense_fusion = ema_local_shuffle_dense_fusion
+        self.ema_local_shuffle_group_output_fusion = (
+            ema_local_shuffle_group_output_fusion
+        )
+        self.ema_local_pw_gelu_dw_pw_dense_fusion = (
+            ema_local_pw_gelu_dw_pw_dense_fusion
+        )
+        self.ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion = (
+            ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion
+        )
+        self.ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion = (
+            ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion
         )
         self.post_fusion_pooled_residual_gate = (
             post_fusion_pooled_residual_gate
@@ -1801,6 +1885,82 @@ class FourGroupEMAGHPA(nn.Module):
                     groups=dim_out,
                 ),
             )
+        elif (self.ema_local_pw_gelu_dw_pw_dense_fusion
+              or self.ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion
+              or self.ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion):
+            # No-shuffle controls: retain independent local group processing
+            # through a final group-wise PWConv. The dilated control assigns
+            # rates (1, 2, 5, 7) to the groups in their EMA order.
+            dilation_rates = (
+                (1, 2, 5, 7)
+                if self.ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion
+                else (1, 1, 1, 1)
+            )
+            self.ema_local_shuffle_refiners = nn.ModuleList([
+                nn.Sequential(
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=1,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=3,
+                        padding=dilation, dilation=dilation,
+                        groups=group_channels,
+                    ),
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=1,
+                    ),
+                )
+                for dilation in dilation_rates
+            ])
+            self.ema_local_shuffle_norm = LayerNorm(
+                dim_in, eps=1e-6, data_format='channels_first'
+            )
+            if self.ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion:
+                self.ema_local_shuffle_output_projection = nn.Sequential(
+                    nn.Conv2d(dim_in, dim_out, kernel_size=1),
+                    nn.GELU(),
+                    nn.Conv2d(
+                        dim_out, dim_out, kernel_size=3, padding=1,
+                        groups=dim_out,
+                    ),
+                )
+            else:
+                self.ema_local_shuffle_output_projection = nn.Conv2d(
+                    dim_in, dim_out, kernel_size=1,
+                )
+        elif (self.ema_local_shuffle_dense_fusion
+              or self.ema_local_shuffle_group_output_fusion):
+            # Refine each residual-EMA group while preserving its semantic
+            # channel partition.  The groups are shuffled only after this
+            # local PW -> GELU -> DW refinement, then a grouped pointwise
+            # mixer exchanges information across the original EMA groups.
+            self.ema_local_shuffle_refiners = nn.ModuleList([
+                nn.Sequential(
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=1,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=3,
+                        padding=1, groups=group_channels,
+                    ),
+                )
+                for _ in range(4)
+            ])
+            output_channels = (
+                dim_in if self.ema_local_shuffle_dense_fusion else dim_out
+            )
+            self.ema_local_shuffle_group_mixer = nn.Conv2d(
+                dim_in, output_channels, kernel_size=1, groups=4,
+            )
+            self.ema_local_shuffle_norm = LayerNorm(
+                output_channels, eps=1e-6, data_format='channels_first'
+            )
+            if self.ema_local_shuffle_dense_fusion:
+                self.ema_local_shuffle_output_projection = nn.Conv2d(
+                    dim_in, dim_out, kernel_size=1,
+                )
         else:
             fusion_channels = (
                 2 * dim_in
@@ -2285,6 +2445,29 @@ class FourGroupEMAGHPA(nn.Module):
                 ), dim=1)
                 paired_features.append(projection(norm(pair)))
             return self.paired_fusion(torch.cat(paired_features, dim=1))
+        if (self.ema_local_shuffle_dense_fusion
+                or self.ema_local_shuffle_group_output_fusion
+                or self.ema_local_pw_gelu_dw_pw_dense_fusion
+                or self.ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion
+                or self.ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion):
+            local_groups = [
+                refiner(group)
+                for group, refiner in zip(
+                    reweighted_groups, self.ema_local_shuffle_refiners,
+                )
+            ]
+            local_feature = torch.cat(local_groups, dim=1)
+            if (self.ema_local_pw_gelu_dw_pw_dense_fusion
+                    or self.ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion
+                    or self.ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion):
+                normalized = self.ema_local_shuffle_norm(local_feature)
+                return self.ema_local_shuffle_output_projection(normalized)
+            shuffled = channel_shuffle(local_feature, groups=4)
+            mixed = self.ema_local_shuffle_group_mixer(shuffled)
+            normalized = self.ema_local_shuffle_norm(mixed)
+            if self.ema_local_shuffle_dense_fusion:
+                return self.ema_local_shuffle_output_projection(normalized)
+            return normalized
         # This preserves the original group order (1, 2, 3, 4), then
         # interleaves its two channel halves as (1a, 2a, 3a, 4a,
         # 1b, 2b, 3b, 4b) before Star's ordinary post-concat fusion.
@@ -5755,6 +5938,11 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only=False,
                  use_four_group_ema_ghpa_shuffle_2413=False,
                  use_four_group_ema_ghpa_shuffle_1234_interleaved_halves=False,
+                 use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion=False,
+                 use_four_group_ema_ghpa_ema_local_shuffle_group_output_fusion=False,
+                 use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_fusion=False,
+                 use_four_group_ema_ghpa_ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion=False,
+                 use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -6645,6 +6833,57 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_shuffle_1234_interleaved_halves '
                 'requires exactly four independent EMA groups'
             )
+        if (use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion '
+                'requires residual EMA gates'
+            )
+        if (use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion and any((
+                use_eight_group_ema_ghpa,
+                use_eight_group_ema_ghpa_highest_channel_stage,
+                use_two_group_ema_ghpa_low_channel_stages,
+                use_four_group_ema_ghpa_shuffle_2413,
+                use_four_group_ema_ghpa_shuffle_1234_interleaved_halves,
+                use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+                use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion '
+                'requires exactly four independent residual-EMA groups'
+            )
+        if (use_four_group_ema_ghpa_ema_local_shuffle_group_output_fusion
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_ema_local_shuffle_group_output_fusion '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_ema_local_shuffle_group_output_fusion
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_ema_local_shuffle_group_output_fusion '
+                'requires residual EMA gates'
+            )
+        if (use_four_group_ema_ghpa_ema_local_shuffle_group_output_fusion and any((
+                use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion,
+                use_eight_group_ema_ghpa,
+                use_eight_group_ema_ghpa_highest_channel_stage,
+                use_two_group_ema_ghpa_low_channel_stages,
+                use_four_group_ema_ghpa_shuffle_2413,
+                use_four_group_ema_ghpa_shuffle_1234_interleaved_halves,
+                use_four_group_ema_ghpa_paired_ema_pxy_fusion,
+                use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_ema_local_shuffle_group_output_fusion '
+                'requires exactly four independent residual-EMA groups'
+            )
         if (use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion
                 and not use_four_group_ema_ghpa):
             raise ValueError(
@@ -7095,6 +7334,21 @@ class EGEUNet(nn.Module):
                         ),
                         shuffle_1234_interleaved_halves=(
                             use_four_group_ema_ghpa_shuffle_1234_interleaved_halves
+                        ),
+                        ema_local_shuffle_dense_fusion=(
+                            use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion
+                        ),
+                        ema_local_shuffle_group_output_fusion=(
+                            use_four_group_ema_ghpa_ema_local_shuffle_group_output_fusion
+                        ),
+                        ema_local_pw_gelu_dw_pw_dense_fusion=(
+                            use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_fusion
+                        ),
+                        ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion=(
+                            use_four_group_ema_ghpa_ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion
+                        ),
+                        ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion=(
+                            use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion
                         ),
                         local_dilation_rates=local_dilation_rates,
                         original_x4_local_branch=(

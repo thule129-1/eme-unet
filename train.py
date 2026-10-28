@@ -266,6 +266,59 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Refine each of Star's four residual-EMA groups independently with
+    # PWConv -> GELU -> DWConv. Concatenate and channel-shuffle those four
+    # local features, retain C channels with a grouped 1x1 mixer, then use
+    # LayerNorm and a dense PWConv to map C_in to C_out. This preserves the
+    # existing Star residual EMA/EGA-v4 paths and changes only post-EMA
+    # fusion.
+    'star-four-ema-local-shuffle-gconv-dense-fusion': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # No-shuffle control: refine every residual-EMA group independently with
+    # PWConv -> GELU -> DWConv -> PWConv, concatenate the four results, then
+    # use LayerNorm and the dense C_in -> C_out output projection. Thus only
+    # the dense projection mixes information across the four EMA groups.
+    'star-four-ema-local-pw-gelu-dw-pw-dense-fusion': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_fusion': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Keep the same per-EMA-group PW -> GELU -> DW -> PW refiners, then add
+    # GELU -> DWConv3x3 after the dense C_in -> C_out projection.
+    'star-four-ema-local-pw-gelu-dw-pw-dense-gelu-dw-fusion': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # The same no-shuffle path, assigning dilated DWConv3x3 rates
+    # (1, 2, 5, 7) to the four EMA groups before their final per-group PWConv.
+    'star-four-ema-local-pw-gelu-dilated-dw-1257-pw-dense-fusion': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Match the EMA-local shuffle + grouped-mixer path above, but let its
+    # second grouped 1x1 Conv map C_in directly to C_out. LayerNorm over the
+    # concatenated C_out channels is therefore the fusion output; no dense
+    # final PWConv is used.
+    'star-four-ema-local-shuffle-gconv-output-fusion': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_ema_local_shuffle_group_output_fusion': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Star's four residual EMA groups are concatenated and normalized, then
     # channel-shuffled from (1, 2, 3, 4) to (2, 4, 1, 3). The first pair
     # (2, 4) is the local PW -> GELU -> DW branch; the second pair (1, 3)
