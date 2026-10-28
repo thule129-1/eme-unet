@@ -122,6 +122,15 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Refine the EMA-masked residual value with an independent PW -> GELU ->
+    # DWConv3x3 projector before its channel-wise residual alpha is applied.
+    'four-group-ema-pw-gelu-dw-residual-masked-value-pw-gelu-dw-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_masked_value_pw_gelu_dw': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep the residual EMA/EGA v4 baseline, but multiply each EMA residual
     # by an input-adaptive channel amplitude: 2*sigmoid(PW(GAP(Xg))). Its
     # PW generator is zero-initialized, therefore every amplitude starts at

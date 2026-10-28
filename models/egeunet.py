@@ -1124,6 +1124,9 @@ class FourGroupEMAGHPA(nn.Module):
     GELU after every spatial filter without residual shortcuts.
     A residual EMA group can also project its value through an independent
     1x1 convolution before applying its EMA mask.
+    Alternatively, the EMA-masked residual value can be refined with an
+    independent pointwise -> GELU -> depthwise-3x3 projector before its
+    residual alpha is applied.
     Alternatively, an independent 1x1 projection can replace the group
     feature throughout residual EMA: its projected feature supplies both the
     EMA mask and the residual base.
@@ -1137,6 +1140,7 @@ class FourGroupEMAGHPA(nn.Module):
     def __init__(self, dim_in, dim_out, residual_gates=False,
                  group_scalar_residual_alpha=False,
                  residual_value_projection=False,
+                 masked_value_pw_gelu_dw=False,
                  dynamic_channel_residual_amplitude=False,
                  spatial_residual_alpha=False,
                  shared_spatial_residual_alpha=False,
@@ -1177,6 +1181,20 @@ class FourGroupEMAGHPA(nn.Module):
         if residual_value_projection and not residual_gates:
             raise ValueError(
                 'residual_value_projection requires residual_gates=True'
+            )
+        if masked_value_pw_gelu_dw and not residual_gates:
+            raise ValueError(
+                'masked_value_pw_gelu_dw requires residual_gates=True'
+            )
+        if masked_value_pw_gelu_dw and residual_value_projection:
+            raise ValueError(
+                'masked_value_pw_gelu_dw and residual_value_projection are '
+                'mutually exclusive'
+            )
+        if masked_value_pw_gelu_dw and centered_residual_gates:
+            raise ValueError(
+                'masked_value_pw_gelu_dw cannot be combined with '
+                'centered_residual_gates'
             )
         if dynamic_channel_residual_amplitude and not residual_gates:
             raise ValueError(
@@ -1375,6 +1393,7 @@ class FourGroupEMAGHPA(nn.Module):
         self.residual_gates = residual_gates
         self.group_scalar_residual_alpha = group_scalar_residual_alpha
         self.residual_value_projection = residual_value_projection
+        self.masked_value_pw_gelu_dw = masked_value_pw_gelu_dw
         self.dynamic_channel_residual_amplitude = (
             dynamic_channel_residual_amplitude
         )
@@ -1714,6 +1733,22 @@ class FourGroupEMAGHPA(nn.Module):
                 nn.Conv2d(group_channels, group_channels, kernel_size=1)
                 for _ in range(self.num_ema_groups)
             ])
+        if self.masked_value_pw_gelu_dw:
+            # This value path runs after EMA masking: Rg =
+            # DWConv3x3(GELU(PWConv1x1(Xg * Mg))). Register it after the
+            # baseline EMA/fusion modules so their seeded initialization is
+            # unchanged for a fair ablation comparison.
+            self.masked_value_convs = nn.ModuleList([
+                nn.Sequential(
+                    nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                    nn.GELU(),
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=3,
+                        padding=1, groups=group_channels,
+                    ),
+                )
+                for _ in range(self.num_ema_groups)
+            ])
         if self.dynamic_channel_residual_amplitude:
             # c_g(X_g) = 2 * sigmoid(PW(GAP(X_g))). The generator is reset
             # to zero after model-wide initialization so c_g starts at one.
@@ -1924,10 +1959,16 @@ class FourGroupEMAGHPA(nn.Module):
                         group + alpha.tanh() * contrastive_group
                     )
                 else:
-                    residual_value = (
-                        self.residual_value_convs[group_index](group)
-                        if self.residual_value_projection else masked_group
-                    )
+                    if self.masked_value_pw_gelu_dw:
+                        residual_value = self.masked_value_convs[group_index](
+                            masked_group
+                        )
+                    elif self.residual_value_projection:
+                        residual_value = self.residual_value_convs[group_index](
+                            group
+                        )
+                    else:
+                        residual_value = masked_group
                     if self.residual_value_projection:
                         residual_value = residual_value * mask
                     if self.dynamic_channel_residual_amplitude:
@@ -5349,6 +5390,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_spatial_residual_alpha=False,
                  use_four_group_ema_ghpa_shared_spatial_residual_alpha=False,
                  use_four_group_ema_ghpa_residual_value_projection=False,
+                 use_four_group_ema_ghpa_masked_value_pw_gelu_dw=False,
                  use_four_group_ema_ghpa_dynamic_channel_residual_amplitude=False,
                  use_four_group_ema_ghpa_pre_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection=False,
@@ -5941,6 +5983,25 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_residual_value_projection cannot be '
                 'combined with use_four_group_ema_ghpa_centered_residual_gates'
             )
+        if (use_four_group_ema_ghpa_masked_value_pw_gelu_dw
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_masked_value_pw_gelu_dw requires '
+                'use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_masked_value_pw_gelu_dw
+                and use_four_group_ema_ghpa_residual_value_projection):
+            raise ValueError(
+                'use_four_group_ema_ghpa_masked_value_pw_gelu_dw and '
+                'use_four_group_ema_ghpa_residual_value_projection are '
+                'mutually exclusive'
+            )
+        if (use_four_group_ema_ghpa_masked_value_pw_gelu_dw
+                and use_four_group_ema_ghpa_centered_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_masked_value_pw_gelu_dw cannot be '
+                'combined with use_four_group_ema_ghpa_centered_residual_gates'
+            )
         if (use_four_group_ema_ghpa_pre_group_projection
                 and not use_four_group_ema_ghpa_residual_gates):
             raise ValueError(
@@ -6445,6 +6506,9 @@ class EGEUNet(nn.Module):
                         ),
                         residual_value_projection=(
                             use_four_group_ema_ghpa_residual_value_projection
+                        ),
+                        masked_value_pw_gelu_dw=(
+                            use_four_group_ema_ghpa_masked_value_pw_gelu_dw
                         ),
                         dynamic_channel_residual_amplitude=(
                             use_four_group_ema_ghpa_dynamic_channel_residual_amplitude
