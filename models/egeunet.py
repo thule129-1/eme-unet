@@ -5672,6 +5672,37 @@ class HaarWaveletDownsample(nn.Module):
         return F.conv2d(x, self.filters, stride=2, groups=self.channels)
 
 
+class HaarWaveletDownsampling(nn.Module):
+    """Official HWD replacement for a stride-two pooling operation.
+
+    This is the ``Down_wt`` logic released by Xu et al.: one Haar analysis
+    level produces LL/HL/LH/HH at half resolution, then a 1x1 Conv-BN-ReLU
+    learns which information from the four subbands to retain.  The fixed
+    transform above emits subbands channel-major for grouped convolution;
+    rearrange it to the official subband-major concatenation before the 1x1
+    projection.
+    """
+    def __init__(self, in_channels, out_channels):
+        super().__init__()
+        self.wt = HaarWaveletDownsample(in_channels)
+        self.conv_bn_relu = nn.Sequential(
+            nn.Conv2d(in_channels * 4, out_channels, kernel_size=1, stride=1),
+            nn.BatchNorm2d(out_channels),
+            nn.ReLU(inplace=True),
+        )
+
+    def forward(self, x):
+        subbands = self.wt(x)
+        batch, _, height, width = subbands.shape
+        # [B, C, (LL, LH, HL, HH), H/2, W/2] ->
+        # [B, (LL channels, LH channels, HL channels, HH channels), H/2, W/2].
+        subbands = subbands.reshape(batch, self.wt.channels, 4, height, width)
+        subbands = subbands.transpose(1, 2).reshape(
+            batch, self.wt.channels * 4, height, width
+        )
+        return self.conv_bn_relu(subbands)
+
+
 class SharedPXYThreeBranchGHPA(nn.Module):
     """GHPA with one shared 2D prior and three independent 2D projectors.
 
@@ -6054,7 +6085,8 @@ class EGEUNet(nn.Module):
                  use_ega_split_post_cbam_dilation=False,
                  ghpa_feature_kernel_sizes=None,
                  x1_spatial_fixed_pool_mode='max',
-                 encoder_dilated_mixer_rates=None):
+                 encoder_dilated_mixer_rates=None,
+                 use_hwd_first_two_maxpool=False):
         super().__init__()
 
         self.bridge = bridge
@@ -6091,6 +6123,7 @@ class EGEUNet(nn.Module):
             self.use_ega_split_sequential_context
             or self.use_ega_split_post_cbam_dilation
         )
+        self.use_hwd_first_two_maxpool = use_hwd_first_two_maxpool
         if encoder_dilated_mixer_rates is not None:
             try:
                 encoder_dilated_mixer_rates = tuple(
@@ -8151,6 +8184,22 @@ class EGEUNet(nn.Module):
             self.ega_pyramid_level = 4
             print(f'Channel-split EGA ({variant}) was used')
 
+        if self.use_hwd_first_two_maxpool:
+            # Create and initialize the two added HWD blocks in an RNG fork,
+            # after the original model is fully initialized.  This ensures
+            # every parameter shared with the Star baseline is seed-aligned;
+            # the experiment isolates only MaxPool -> HWD at E1 and E2.
+            with torch.random.fork_rng(devices=[]):
+                self.hwd_downsample1 = HaarWaveletDownsampling(
+                    c_list[0], c_list[0]
+                )
+                self.hwd_downsample2 = HaarWaveletDownsampling(
+                    c_list[1], c_list[1]
+                )
+                self.hwd_downsample1.apply(self._init_weights)
+                self.hwd_downsample2.apply(self._init_weights)
+            print('HWD replaced the first two encoder MaxPool2d operations')
+
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
             trunc_normal_(m.weight, std=.02)
@@ -8336,10 +8385,20 @@ class EGEUNet(nn.Module):
                 rgb_to_grayscale(x), level=self.ega_pyramid_level, channels=1
             )
         
-        out = F.gelu(F.max_pool2d(self.ebn1(self.encoder1(x)),2,2))
+        out = self.ebn1(self.encoder1(x))
+        if self.use_hwd_first_two_maxpool:
+            # HWD itself ends in ReLU, exactly as in the authors' module.
+            out = self.hwd_downsample1(out)
+        else:
+            out = F.gelu(F.max_pool2d(out, 2, 2))
         t1 = out # b, c0, H/2, W/2
 
-        out = F.gelu(F.max_pool2d(self.ebn2(self.encoder2(out)),2,2))
+        out = self.ebn2(self.encoder2(out))
+        if self.use_hwd_first_two_maxpool:
+            # Do not append EGE-UNet's GELU: HWD already applies ReLU.
+            out = self.hwd_downsample2(out)
+        else:
+            out = F.gelu(F.max_pool2d(out, 2, 2))
         t2 = out # b, c1, H/4, W/4 
 
         out = F.gelu(F.max_pool2d(self.ebn3(self.encoder3(out)),2,2))

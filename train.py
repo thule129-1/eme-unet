@@ -268,6 +268,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Star is the four-group residual EMA (PW -> GELU -> DW local branch)
+    # with EGA-v4 channel-wise alpha. HWD only replaces MaxPool2d after
+    # E1/E2; it does not enable any post-fusion Star variant.
+    # HWD is Haar DWT -> 1x1 Conv -> BN -> ReLU, as released by Xu et al.
+    'star-2-hwd': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_hwd_first_two_maxpool': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep Star's four residual EMA groups and its normal
     # LN -> DWConv3x3 -> GELU -> PWConv1x1 fusion. The only difference is
     # the fixed LB-UNet GSA channel order (2, 4, 1, 3) before LayerNorm.
