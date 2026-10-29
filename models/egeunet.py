@@ -6162,6 +6162,7 @@ class EGEUNet(nn.Module):
                  use_original_ghpa=False,
                  use_four_group_mca=False,
                  use_four_group_ema_ghpa=False,
+                 use_four_group_ema_ghpa_deepest_two_encoder_stages_only=False,
                  use_eight_group_ema_ghpa=False,
                  use_eight_group_ema_ghpa_highest_channel_stage=False,
                  use_two_group_ema_ghpa_low_channel_stages=False,
@@ -6741,6 +6742,18 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa cannot be combined with another '
                 'whole-GHPA replacement'
+            )
+        if (use_four_group_ema_ghpa_deepest_two_encoder_stages_only
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_deepest_two_encoder_stages_only '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_deepest_two_encoder_stages_only
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_deepest_two_encoder_stages_only '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
             )
         if (use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual
                 and not use_four_group_ema_ghpa):
@@ -7523,6 +7536,14 @@ class EGEUNet(nn.Module):
             if use_four_group_mca:
                 return FourGroupMCA(dim_in, dim_out, num_heads=2)
             if use_four_group_ema_ghpa:
+                if (use_four_group_ema_ghpa_deepest_two_encoder_stages_only
+                        and stage_name not in ('encoder5', 'encoder6')):
+                    # Retain paper GHPA everywhere except the two deepest
+                    # encoder stages. In particular encoder4, directly above
+                    # E5/E6, remains the original GHPA block.
+                    return Grouped_multi_axis_Hadamard_Product_Attention(
+                        dim_in, dim_out
+                    )
                 # Build the reference block on the main RNG stream, exactly
                 # as the original-GHPA baseline does.  Build the replacement
                 # in a fork so its additional Conv initializers cannot shift

@@ -112,6 +112,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Retain paper GHPA in every block except the two deepest encoder stages
+    # E5/E6, which use Star's four residual EMA groups. E4, immediately
+    # above them, deliberately remains original GHPA; so do all decoder
+    # GHPA blocks. EGA v4 is unchanged.
+    'star-ema-deepest-two-encoder-only-original-ghpa-elsewhere': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_deepest_two_encoder_stages_only': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Star keeps residual EMA in groups 1--3. Group 4 obtains a
     # low-frequency residual modulation from AvgPool2d -> PWConv -> GELU ->
     # DWConv and bilinear upsampling. Its channel-wise beta begins at zero.
