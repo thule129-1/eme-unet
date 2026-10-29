@@ -505,6 +505,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Replace each Star EMA group's feature with a local projection before
+    # every EMA computation: Zi = DWConv3x3(GELU(PWConv1x1(Xi))). EMA builds
+    # Mi from Zi, and the residual is Yi = Zi + alpha_i * Zi * Mi. GHPA
+    # fusion and EGA v4 channel-wise alpha are unchanged.
+    'star-four-ema-pre-pw-gelu-dw-residual-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep the residual four-group EMA and EGA v4 channel-wise alpha, but
     # concatenate the raw decoder feature with the edge/boundary maps and
     # use the raw encoder skip as the alpha-residual value. Both EGA-side

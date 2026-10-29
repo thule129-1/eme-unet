@@ -1224,6 +1224,7 @@ class FourGroupEMAGHPA(nn.Module):
                  spatial_residual_alpha=False,
                  shared_spatial_residual_alpha=False,
                  pre_ema_group_projection=False,
+                 pre_ema_group_pw_gelu_dw_projection=False,
                  pairwise_group_projection=False,
                  pairwise_group_projection_without_norm=False,
                  pairwise_group_projection_preserve_channels=False,
@@ -1338,6 +1339,24 @@ class FourGroupEMAGHPA(nn.Module):
                 'pre_ema_group_projection and residual_value_projection '
                 'are mutually exclusive'
             )
+        if pre_ema_group_pw_gelu_dw_projection and not residual_gates:
+            raise ValueError(
+                'pre_ema_group_pw_gelu_dw_projection requires '
+                'residual_gates=True'
+            )
+        if pre_ema_group_pw_gelu_dw_projection and centered_residual_gates:
+            raise ValueError(
+                'pre_ema_group_pw_gelu_dw_projection cannot be combined '
+                'with centered_residual_gates'
+            )
+        if pre_ema_group_pw_gelu_dw_projection and any((
+                pre_ema_group_projection,
+                residual_value_projection,
+        )):
+            raise ValueError(
+                'pre_ema_group_pw_gelu_dw_projection cannot be combined '
+                'with another pre/residual-value projection'
+            )
         if pairwise_group_projection and num_groups != 4:
             raise ValueError(
                 'pairwise_group_projection requires num_groups=4'
@@ -1375,6 +1394,7 @@ class FourGroupEMAGHPA(nn.Module):
         if pairwise_group_projection and any((
                 residual_value_projection,
                 pre_ema_group_projection,
+                pre_ema_group_pw_gelu_dw_projection,
                 centered_residual_gates,
                 original_x4_local_branch,
                 residual_pxy_last_group,
@@ -1724,6 +1744,9 @@ class FourGroupEMAGHPA(nn.Module):
         self.spatial_residual_alpha = spatial_residual_alpha
         self.shared_spatial_residual_alpha = shared_spatial_residual_alpha
         self.pre_ema_group_projection = pre_ema_group_projection
+        self.pre_ema_group_pw_gelu_dw_projection = (
+            pre_ema_group_pw_gelu_dw_projection
+        )
         self.pairwise_group_projection = pairwise_group_projection
         self.pairwise_group_projection_without_norm = (
             pairwise_group_projection_without_norm
@@ -2278,6 +2301,22 @@ class FourGroupEMAGHPA(nn.Module):
                 nn.Conv2d(group_channels, group_channels, kernel_size=1)
                 for _ in range(self.num_ema_groups)
             ])
+        if self.pre_ema_group_pw_gelu_dw_projection:
+            # This projector defines the feature seen by both EMA branches
+            # and by the residual base: Zi = DWConv(GELU(PWConv(Xi))).
+            # It is distinct from EMA's internal local branch, which only
+            # contributes to the mask computation.
+            self.pre_ema_group_pw_gelu_dw_projectors = nn.ModuleList([
+                nn.Sequential(
+                    nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                    nn.GELU(),
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=3,
+                        padding=1, groups=group_channels,
+                    ),
+                )
+                for _ in range(self.num_ema_groups)
+            ])
         if self.pairwise_group_projection:
             # Form overlapping pair groups (x1,x2), (x2,x3), (x3,x4), and
             # (x1,x4). Each pair is optionally normalized and then projected
@@ -2492,10 +2531,14 @@ class FourGroupEMAGHPA(nn.Module):
             coordinate_conv = self.coordinate_convs[group_index]
             local_conv = self.local_convs[group_index]
             ema_norm = self.ema_norms[group_index]
-            ema_group = (
-                self.pre_ema_group_projections[group_index](group)
-                if self.pre_ema_group_projection else group
-            )
+            if self.pre_ema_group_projection:
+                ema_group = self.pre_ema_group_projections[group_index](group)
+            elif self.pre_ema_group_pw_gelu_dw_projection:
+                ema_group = self.pre_ema_group_pw_gelu_dw_projectors[
+                    group_index
+                ](group)
+            else:
+                ema_group = group
             mask = self._ema_mask(
                 ema_group, coordinate_conv, local_conv, ema_norm
             )
@@ -2542,7 +2585,10 @@ class FourGroupEMAGHPA(nn.Module):
                         )
                         residual_value = residual_value * channel_amplitude
                     residual_base = (
-                        ema_group if self.pre_ema_group_projection else group
+                        ema_group if (
+                            self.pre_ema_group_projection
+                            or self.pre_ema_group_pw_gelu_dw_projection
+                        ) else group
                     )
                     reweighted_group = residual_base + alpha * residual_value
                     if (self.pooled_residual_parallel_last_group
@@ -6127,6 +6173,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_masked_value_pw_gelu_dw=False,
                  use_four_group_ema_ghpa_dynamic_channel_residual_amplitude=False,
                  use_four_group_ema_ghpa_pre_group_projection=False,
+                 use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages=False,
@@ -6810,6 +6857,22 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_pre_group_projection cannot be '
                 'combined with use_four_group_ema_ghpa_residual_value_projection'
             )
+        if (use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection
+                and any((
+                    use_four_group_ema_ghpa_pre_group_projection,
+                    use_four_group_ema_ghpa_residual_value_projection,
+                    use_four_group_ema_ghpa_centered_residual_gates,
+                ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection '
+                'cannot be combined with another pre/residual-value projection'
+            )
         if (use_four_group_ema_ghpa_pairwise_group_projection
                 and not use_four_group_ema_ghpa):
             raise ValueError(
@@ -6889,6 +6952,7 @@ class EGEUNet(nn.Module):
                 use_eight_group_ema_ghpa_highest_channel_stage,
                 use_four_group_ema_ghpa_residual_value_projection,
                 use_four_group_ema_ghpa_pre_group_projection,
+                use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection,
                 use_four_group_ema_ghpa_centered_residual_gates,
                 use_four_group_ema_ghpa_original_x4_local_branch,
                 use_four_group_ema_ghpa_residual_pxy_last_group,
@@ -7590,6 +7654,9 @@ class EGEUNet(nn.Module):
                         ),
                         pre_ema_group_projection=(
                             use_four_group_ema_ghpa_pre_group_projection
+                        ),
+                        pre_ema_group_pw_gelu_dw_projection=(
+                            use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection
                         ),
                         pairwise_group_projection=(
                             use_pairwise_projection_here
