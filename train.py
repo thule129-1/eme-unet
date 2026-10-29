@@ -143,6 +143,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep Star's four residual-EMA groups, then independently mix channels
+    # within every group with a post-residual PWConv before the ordinary
+    # concat/LN/DW/GELU/PW fusion. This is a direct projection, not an
+    # additional identity-initialized residual branch.
+    'star-four-ema-postresidual-pw-per-group-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_post_residual_group_pw': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep residual EMA, but share one zero-initialized residual alpha across
     # all channels in each EMA group. This isolates the benefit of the
     # channel-wise EMA alpha while retaining an identity initialization.
