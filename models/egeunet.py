@@ -1192,6 +1192,7 @@ class FourGroupEMAGHPA(nn.Module):
                  ema_local_pw_gelu_dw_pw_dense_fusion=False,
                  ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion=False,
                  ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion=False,
+                 post_residual_group_pw=False,
                  local_dilation_rates=None):
         super().__init__()
         if num_groups <= 0 or dim_in <= 0 or dim_in % num_groups != 0:
@@ -1507,6 +1508,38 @@ class FourGroupEMAGHPA(nn.Module):
                     'EMA-local shuffle fusion cannot be combined with '
                     'another EMA-group or post-fusion replacement'
                 )
+        if post_residual_group_pw and not residual_gates:
+            raise ValueError(
+                'post_residual_group_pw requires residual_gates=True'
+            )
+        if post_residual_group_pw and any((
+                num_groups != 4,
+                original_x4_local_branch,
+                residual_pxy_last_group,
+                residual_shared_pxy_last_two_groups,
+                pooled_residual_last_group,
+                pooled_residual_parallel_last_group,
+                paired_ema_pxy_fusion,
+                pairwise_group_projection,
+                post_fusion_dilation_rates is not None,
+                serial_post_fusion_dilation_rates is not None,
+                pw_gelu_dw_gelu_pw_fusion,
+                pw_gelu_dw_fusion,
+                two_group_pooled_residual_post_fusion,
+                post_fusion_pooled_residual_gate,
+                post_fusion_pooled_residual_dw_only,
+                shuffle_2413,
+                shuffle_1234_interleaved_halves,
+                ema_local_shuffle_dense_fusion,
+                ema_local_shuffle_group_output_fusion,
+                ema_local_pw_gelu_dw_pw_dense_fusion,
+                ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion,
+                ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion,
+        )):
+            raise ValueError(
+                'post_residual_group_pw requires four independent residual '
+                'EMA groups with Star\'s ordinary fusion'
+            )
         if (two_group_pooled_residual_post_fusion
                 and not residual_gates):
             raise ValueError(
@@ -1676,6 +1709,7 @@ class FourGroupEMAGHPA(nn.Module):
         self.ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion = (
             ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion
         )
+        self.post_residual_group_pw = post_residual_group_pw
         self.post_fusion_pooled_residual_gate = (
             post_fusion_pooled_residual_gate
         )
@@ -2236,6 +2270,14 @@ class FourGroupEMAGHPA(nn.Module):
             self.pooled_parallel_last_group_beta = nn.Parameter(
                 torch.zeros(group_channels, 1, 1)
             )
+        if self.post_residual_group_pw:
+            # One independent 1x1 projection per semantic EMA group. This
+            # deliberately follows Yi = Xi + alpha_i * Xi * Mi, so it mixes
+            # channels only after residual attention and before global fusion.
+            self.post_residual_group_mixers = nn.ModuleList([
+                nn.Conv2d(group_channels, group_channels, kernel_size=1)
+                for _ in range(self.num_ema_groups)
+            ])
 
     @staticmethod
     def _ema_mask(x, coordinate_conv, local_conv, ema_norm):
@@ -2433,6 +2475,13 @@ class FourGroupEMAGHPA(nn.Module):
                     reweighted_groups.append(reweighted_group)
             else:
                 reweighted_groups.append(masked_group)
+        if self.post_residual_group_pw:
+            reweighted_groups = [
+                mixer(group)
+                for group, mixer in zip(
+                    reweighted_groups, self.post_residual_group_mixers
+                )
+            ]
         if self.paired_ema_pxy_fusion:
             # Pair every EMA group with one shared-Pxy group: (x1, x3) and
             # (x2, x4). Each pair is locally mixed before global fusion.
@@ -5982,6 +6031,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_fusion=False,
                  use_four_group_ema_ghpa_ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion=False,
                  use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion=False,
+                 use_four_group_ema_ghpa_post_residual_group_pw=False,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -6517,6 +6567,24 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual '
                 'requires residual EMA gates'
+            )
+        if (use_four_group_ema_ghpa_post_residual_group_pw
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_residual_group_pw requires '
+                'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_post_residual_group_pw
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_residual_group_pw requires '
+                'residual EMA gates'
+            )
+        if (use_four_group_ema_ghpa_post_residual_group_pw
+                and use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_residual_group_pw cannot be '
+                'combined with the post-fusion tri-dilated residual'
             )
         if (use_four_group_ema_ghpa_residual_gates
                 and not use_four_group_ema_ghpa):
@@ -7400,6 +7468,9 @@ class EGEUNet(nn.Module):
                         ),
                         ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion=(
                             use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion
+                        ),
+                        post_residual_group_pw=(
+                            use_four_group_ema_ghpa_post_residual_group_pw
                         ),
                         local_dilation_rates=local_dilation_rates,
                         original_x4_local_branch=(
