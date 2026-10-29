@@ -1232,7 +1232,11 @@ class FourGroupEMAGHPA(nn.Module):
                  pairwise_group_projection_post_ema_reduce=False,
                  original_x4_local_branch=False,
                  residual_pxy_last_group=False,
+                 direct_pxy_last_group=False,
                  residual_shared_pxy_last_two_groups=False,
+                 direct_shared_pxy_last_two_groups=False,
+                 direct_shared_pxy_last_two_groups_shared_projector=False,
+                 direct_shared_pxy_last_three_groups=False,
                  pooled_residual_last_group=False,
                  pooled_residual_last_group_sigmoid=False,
                  pooled_residual_parallel_last_group=False,
@@ -1377,7 +1381,11 @@ class FourGroupEMAGHPA(nn.Module):
                 pairwise_group_projection,
                 original_x4_local_branch,
                 residual_pxy_last_group,
+                direct_pxy_last_group,
                 residual_shared_pxy_last_two_groups,
+                direct_shared_pxy_last_two_groups,
+                direct_shared_pxy_last_two_groups_shared_projector,
+                direct_shared_pxy_last_three_groups,
                 pooled_residual_last_group,
                 pooled_residual_parallel_last_group,
         )):
@@ -1426,7 +1434,11 @@ class FourGroupEMAGHPA(nn.Module):
                 centered_residual_gates,
                 original_x4_local_branch,
                 residual_pxy_last_group,
+                direct_pxy_last_group,
                 residual_shared_pxy_last_two_groups,
+                direct_shared_pxy_last_two_groups,
+                direct_shared_pxy_last_two_groups_shared_projector,
+                direct_shared_pxy_last_three_groups,
                 paired_ema_pxy_fusion,
         )):
             raise ValueError(
@@ -1442,9 +1454,27 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'residual_pxy_last_group requires num_groups=4'
             )
+        if direct_pxy_last_group and num_groups != 4:
+            raise ValueError(
+                'direct_pxy_last_group requires num_groups=4'
+            )
         if residual_shared_pxy_last_two_groups and num_groups != 4:
             raise ValueError(
                 'residual_shared_pxy_last_two_groups requires num_groups=4'
+            )
+        if direct_shared_pxy_last_two_groups and num_groups != 4:
+            raise ValueError(
+                'direct_shared_pxy_last_two_groups requires num_groups=4'
+            )
+        if (direct_shared_pxy_last_two_groups_shared_projector
+                and num_groups != 4):
+            raise ValueError(
+                'direct_shared_pxy_last_two_groups_shared_projector requires '
+                'num_groups=4'
+            )
+        if direct_shared_pxy_last_three_groups and num_groups != 4:
+            raise ValueError(
+                'direct_shared_pxy_last_three_groups requires num_groups=4'
             )
         if pooled_residual_last_group and num_groups != 4:
             raise ValueError(
@@ -1482,21 +1512,34 @@ class FourGroupEMAGHPA(nn.Module):
         if sum((
                 original_x4_local_branch,
                 residual_pxy_last_group,
+                direct_pxy_last_group,
                 residual_shared_pxy_last_two_groups,
+                direct_shared_pxy_last_two_groups,
+                direct_shared_pxy_last_two_groups_shared_projector,
+                direct_shared_pxy_last_three_groups,
                 pooled_residual_last_group,
         )) > 1:
             raise ValueError(
                 'only one x4/Pxy/pooled hybrid branch can be enabled at once'
             )
         if ((residual_pxy_last_group
-             or residual_shared_pxy_last_two_groups) and not residual_gates):
+             or direct_pxy_last_group
+             or residual_shared_pxy_last_two_groups
+             or direct_shared_pxy_last_two_groups
+             or direct_shared_pxy_last_two_groups_shared_projector
+             or direct_shared_pxy_last_three_groups) and not residual_gates):
             raise ValueError(
-                'residual Pxy hybrid branches require residual_gates=True'
+                'Pxy hybrid branches require residual_gates=True for the '
+                'remaining EMA groups'
             )
         if (pooled_residual_parallel_last_group and any((
                 original_x4_local_branch,
                 residual_pxy_last_group,
+                direct_pxy_last_group,
                 residual_shared_pxy_last_two_groups,
+                direct_shared_pxy_last_two_groups,
+                direct_shared_pxy_last_two_groups_shared_projector,
+                direct_shared_pxy_last_three_groups,
         ))):
             raise ValueError(
                 'pooled_residual_parallel_last_group requires all four '
@@ -1791,8 +1834,18 @@ class FourGroupEMAGHPA(nn.Module):
         self.centered_residual_gates = centered_residual_gates
         self.original_x4_local_branch = original_x4_local_branch
         self.residual_pxy_last_group = residual_pxy_last_group
+        self.direct_pxy_last_group = direct_pxy_last_group
         self.residual_shared_pxy_last_two_groups = (
             residual_shared_pxy_last_two_groups
+        )
+        self.direct_shared_pxy_last_two_groups = (
+            direct_shared_pxy_last_two_groups
+        )
+        self.direct_shared_pxy_last_two_groups_shared_projector = (
+            direct_shared_pxy_last_two_groups_shared_projector
+        )
+        self.direct_shared_pxy_last_three_groups = (
+            direct_shared_pxy_last_three_groups
         )
         self.pooled_residual_last_group = pooled_residual_last_group
         self.pooled_residual_last_group_sigmoid = (
@@ -1849,8 +1902,11 @@ class FourGroupEMAGHPA(nn.Module):
                 'mutually exclusive'
             )
         self.num_pxy_groups = (
-            2 if residual_shared_pxy_last_two_groups
-            else 1 if residual_pxy_last_group else 0
+            3 if direct_shared_pxy_last_three_groups
+            else 2 if (residual_shared_pxy_last_two_groups
+                       or direct_shared_pxy_last_two_groups
+                       or direct_shared_pxy_last_two_groups_shared_projector)
+            else 1 if (residual_pxy_last_group or direct_pxy_last_group) else 0
         )
         self.num_ema_groups = (
             num_groups - 1 if original_x4_local_branch
@@ -1959,26 +2015,46 @@ class FourGroupEMAGHPA(nn.Module):
                 ),
             )
         if self.num_pxy_groups:
-            # Preserve GHPA's learned XY spatial prior, but introduce it
-            # through identity-initialized residual gates. In the shared
-            # variant, one params_xy/conv_xy pair serves groups 3 and 4.
+            # GHPA's learned XY spatial prior. The direct variant applies it
+            # as Yi = Xi * Pxy; residual variants retain their zero-init beta.
             self.params_xy = nn.Parameter(
                 torch.ones(1, group_channels, 8, 8)
             )
-            self.conv_xy = nn.Sequential(
-                nn.Conv2d(
-                    group_channels, group_channels, kernel_size=3,
-                    padding=1, groups=group_channels,
-                ),
-                nn.GELU(),
-                nn.Conv2d(group_channels, group_channels, kernel_size=1),
-            )
-            beta_shape = (
-                (self.num_pxy_groups, group_channels, 1, 1)
-                if self.residual_shared_pxy_last_two_groups
-                else (group_channels, 1, 1)
-            )
-            self.pxy_residual_beta = nn.Parameter(torch.zeros(beta_shape))
+            if (self.direct_shared_pxy_last_two_groups
+                    or self.direct_shared_pxy_last_three_groups):
+                # Only Pxy is shared. Each direct-Pxy group owns a separate
+                # GHPA-style DW -> GELU -> PW projector.
+                self.direct_shared_pxy_projectors = nn.ModuleList([
+                    nn.Sequential(
+                        nn.Conv2d(
+                            group_channels, group_channels, kernel_size=3,
+                            padding=1, groups=group_channels,
+                        ),
+                        nn.GELU(),
+                        nn.Conv2d(
+                            group_channels, group_channels, kernel_size=1),
+                    )
+                    for _ in range(self.num_pxy_groups)
+                ])
+            else:
+                self.conv_xy = nn.Sequential(
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=3,
+                        padding=1, groups=group_channels,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                )
+            if not (self.direct_pxy_last_group
+                    or self.direct_shared_pxy_last_two_groups
+                    or self.direct_shared_pxy_last_two_groups_shared_projector
+                    or self.direct_shared_pxy_last_three_groups):
+                beta_shape = (
+                    (self.num_pxy_groups, group_channels, 1, 1)
+                    if self.residual_shared_pxy_last_two_groups
+                    else (group_channels, 1, 1)
+                )
+                self.pxy_residual_beta = nn.Parameter(torch.zeros(beta_shape))
         if self.pooled_residual_last_group:
             # The final group keeps its high-resolution value, but obtains a
             # low-frequency spatial modulation from AvgPool -> PW -> GELU ->
@@ -2562,8 +2638,27 @@ class FourGroupEMAGHPA(nn.Module):
                 )
         shared_pxy = None
         if self.residual_shared_pxy_last_two_groups:
-            # Both Pxy groups have the same shape, so compute their shared
-            # learned spatial prior once rather than once per group.
+            # Both residual-Pxy groups have the same shape, so compute their
+            # shared learned spatial prior once rather than once per group.
+            shared_pxy = self.conv_xy(F.interpolate(
+                self.params_xy, size=groups[0].shape[2:], mode='bilinear',
+                align_corners=True,
+            ))
+        elif (self.direct_shared_pxy_last_two_groups
+                or self.direct_shared_pxy_last_three_groups):
+            # Resize one shared Pxy once, then let each group-specific
+            # projector form its own direct spatial modulation.
+            shared_prior = F.interpolate(
+                self.params_xy, size=groups[0].shape[2:], mode='bilinear',
+                align_corners=True,
+            )
+            shared_pxy = tuple(
+                projector(shared_prior)
+                for projector in self.direct_shared_pxy_projectors
+            )
+        elif self.direct_shared_pxy_last_two_groups_shared_projector:
+            # Both direct-Pxy groups intentionally receive the exact same
+            # learned modulation from their shared Pxy and projector.
             shared_pxy = self.conv_xy(F.interpolate(
                 self.params_xy, size=groups[0].shape[2:], mode='bilinear',
                 align_corners=True,
@@ -2592,6 +2687,34 @@ class FourGroupEMAGHPA(nn.Module):
                 reweighted_groups.append(
                     group + self.pxy_residual_beta * group * pxy
                 )
+                continue
+            if (self.direct_pxy_last_group
+                    and group_index == self.num_groups - 1):
+                pxy = self.conv_xy(F.interpolate(
+                    self.params_xy, size=group.shape[2:], mode='bilinear',
+                    align_corners=True,
+                ))
+                # Exact GHPA-style XY modulation: no sigmoid, alpha, beta,
+                # or identity residual around the learned spatial prior.
+                reweighted_groups.append(group * pxy)
+                continue
+            if (self.direct_shared_pxy_last_two_groups
+                    and group_index >= self.num_ema_groups):
+                # The source Pxy is shared, but each direct-Pxy group uses
+                # its own projector. Neither has a residual/beta path.
+                pxy = shared_pxy[group_index - self.num_ema_groups]
+                reweighted_groups.append(group * pxy)
+                continue
+            if (self.direct_shared_pxy_last_two_groups_shared_projector
+                    and group_index >= self.num_ema_groups):
+                reweighted_groups.append(group * shared_pxy)
+                continue
+            if (self.direct_shared_pxy_last_three_groups
+                    and group_index >= self.num_ema_groups):
+                # One Pxy prior feeds three independent direct-Pxy
+                # projectors; none of these groups has a residual/beta path.
+                pxy = shared_pxy[group_index - self.num_ema_groups]
+                reweighted_groups.append(group * pxy)
                 continue
             if (self.residual_shared_pxy_last_two_groups
                     and group_index >= self.num_ema_groups):
@@ -6274,7 +6397,11 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_stage_aware_dilation=False,
                  use_four_group_ema_ghpa_original_x4_local_branch=False,
                  use_four_group_ema_ghpa_residual_pxy_last_group=False,
+                 use_four_group_ema_ghpa_direct_pxy_last_group=False,
                  use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups=False,
+                 use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups=False,
+                 use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector=False,
+                 use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups=False,
                  use_four_group_ema_ghpa_pooled_residual_last_group=False,
                  use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid=False,
                  use_four_group_ema_ghpa_pooled_residual_parallel_last_group=False,
@@ -7172,6 +7299,99 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_residual_pxy_last_group cannot be '
                 'combined with use_four_group_ema_ghpa_original_x4_local_branch'
             )
+        if (use_four_group_ema_ghpa_direct_pxy_last_group
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_pxy_last_group requires '
+                'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_direct_pxy_last_group
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_pxy_last_group requires '
+                'use_four_group_ema_ghpa_residual_gates=True for groups 1--3'
+            )
+        if (use_four_group_ema_ghpa_direct_pxy_last_group and any((
+                use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_residual_pxy_last_group,
+                use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_pxy_last_group cannot be '
+                'combined with another x4/Pxy hybrid branch'
+            )
+        if (use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups '
+                'requires use_four_group_ema_ghpa_residual_gates=True for '
+                'groups 1--2'
+            )
+        if (use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups and any((
+                use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_residual_pxy_last_group,
+                use_four_group_ema_ghpa_direct_pxy_last_group,
+                use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups '
+                'cannot be combined with another x4/Pxy hybrid branch'
+            )
+        if (use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector '
+                'requires use_four_group_ema_ghpa_residual_gates=True for '
+                'groups 1--2'
+            )
+        if (use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector and any((
+                use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_residual_pxy_last_group,
+                use_four_group_ema_ghpa_direct_pxy_last_group,
+                use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector '
+                'cannot be combined with another x4/Pxy hybrid branch'
+            )
+        if (use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups '
+                'requires use_four_group_ema_ghpa_residual_gates=True for '
+                'group 1'
+            )
+        if (use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups and any((
+                use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_residual_pxy_last_group,
+                use_four_group_ema_ghpa_direct_pxy_last_group,
+                use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups '
+                'cannot be combined with another x4/Pxy hybrid branch'
+            )
         if (use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups
                 and not use_four_group_ema_ghpa):
             raise ValueError(
@@ -7867,8 +8087,20 @@ class EGEUNet(nn.Module):
                         residual_pxy_last_group=(
                             use_four_group_ema_ghpa_residual_pxy_last_group
                         ),
+                        direct_pxy_last_group=(
+                            use_four_group_ema_ghpa_direct_pxy_last_group
+                        ),
                         residual_shared_pxy_last_two_groups=(
                             use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups
+                        ),
+                        direct_shared_pxy_last_two_groups=(
+                            use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups
+                        ),
+                        direct_shared_pxy_last_two_groups_shared_projector=(
+                            use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector
+                        ),
+                        direct_shared_pxy_last_three_groups=(
+                            use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups
                         ),
                         pooled_residual_last_group=(
                             use_four_group_ema_ghpa_pooled_residual_last_group

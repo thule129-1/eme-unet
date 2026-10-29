@@ -593,6 +593,46 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Groups 1--3 retain Star's residual EMA. Group 4 instead uses the
+    # paper GHPA XY prior directly: Y4 = X4 * Conv_xy(Upsample(Pxy)), with
+    # no sigmoid, residual, alpha, or zero-initialized beta on that group.
+    'star-three-ema-one-direct-pxy-last-group-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_direct_pxy_last_group': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Groups 1--2 use Star's residual EMA. Groups 3--4 directly multiply
+    # their features by group-specific GHPA-style projectors of one shared
+    # XY prior; they have no sigmoid, residual, alpha, or beta path.
+    'star-two-ema-two-direct-shared-pxy-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Control for the preceding two-direct-Pxy variant: groups 3--4 share
+    # both Pxy and one GHPA-style DW -> GELU -> PW projector, hence use the
+    # identical direct modulation. Groups 1--2 retain residual EMA.
+    'star-two-ema-two-direct-shared-pxy-shared-projector-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Group 1 retains Star's residual EMA. Groups 2--4 directly multiply
+    # their features by independent GHPA-style projectors of one shared XY
+    # prior; they have no sigmoid, residual, alpha, or beta path.
+    'star-one-ema-three-direct-shared-pxy-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Hybrid residual attention: x1/x2 use independent EMA residual gates;
     # x3/x4 use one shared GHPA Pxy prior, with a distinct channel-wise beta
     # per group. Fusion and EGA v4 are unchanged.
