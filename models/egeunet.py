@@ -5255,15 +5255,8 @@ class TriDilatedDualPoolSigmoidGateGHPA(nn.Module):
             if self.z4_dilation_router.bias is not None:
                 nn.init.zeros_(self.z4_dilation_router.bias)
 
-    def forward(self, x):
-        if not self.use_input_projection:
-            # Mirror GHPA's input preparation: normalize the original C_in
-            # feature and split it immediately, without a pointwise mixer.
-            z = self.norm1(x)
-        elif self.project_before_norm:
-            z = self.norm1(self.input_projection(x))
-        else:
-            z = self.input_projection(self.norm1(x))
+    def _spatial_mask(self, z):
+        """Generate a full-resolution mask from a prepared C_out feature."""
         z1, z2, z3, z4 = torch.chunk(z, 4, dim=1)
 
         dilated_maps = [branch(group) for branch, group in zip(
@@ -5292,7 +5285,52 @@ class TriDilatedDualPoolSigmoidGateGHPA(nn.Module):
         mask = F.interpolate(
             mask, size=z.shape[2:], mode='bilinear', align_corners=True,
         )
+        return mask
+
+    def forward(self, x):
+        if not self.use_input_projection:
+            # Mirror GHPA's input preparation: normalize the original C_in
+            # feature and split it immediately, without a pointwise mixer.
+            z = self.norm1(x)
+        elif self.project_before_norm:
+            z = self.norm1(self.input_projection(x))
+        else:
+            z = self.input_projection(self.norm1(x))
+        mask = self._spatial_mask(z)
         return z + z * torch.sigmoid(mask)
+
+
+class StarPostFusionTriDilatedDualPoolRawResidualGHPA(nn.Module):
+    """Star fusion with a dual-pool mask applied to its unnormalized output.
+
+    Star first produces its usual raw ``Z`` through post-concatenation
+    ``LN -> DWConv3x3 -> GELU -> PWConv`` fusion.  ``LN(Z)`` is only the
+    descriptor processed by the tri-dilated dual-pool mask generator; the
+    resulting mask modulates the original feature as
+    ``Z + alpha * Z * sigmoid(M)``, where ``alpha`` is channel-wise and
+    zero-initialized.  No ``C_out -> C_out`` pointwise projection is inserted
+    between Star fusion and the four-way mask split.
+    """
+
+    def __init__(self, star, dim_out):
+        super().__init__()
+        if dim_out % 4 != 0:
+            raise ValueError('dim_out must be divisible by 4')
+        self.star = star
+        self.tridilated_gate = TriDilatedDualPoolSigmoidGateGHPA(
+            dim_out, dim_out, use_input_projection=False,
+        )
+        # Each output channel independently learns how strongly its Star
+        # feature should receive the dual-pool residual.  Starting at zero
+        # retains the exact Star output at initialization.
+        self.residual_alpha = nn.Parameter(torch.zeros(1, dim_out, 1, 1))
+
+    def forward(self, x):
+        z = self.star(x)
+        mask = self.tridilated_gate._spatial_mask(
+            self.tridilated_gate.norm1(z)
+        )
+        return z + self.residual_alpha * z * torch.sigmoid(mask)
 
 
 class CrossShareTriDilatedDualPoolGHPA(nn.Module):
@@ -5936,6 +5974,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion=False,
                  use_four_group_ema_ghpa_post_fusion_pooled_residual_gate=False,
                  use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only=False,
+                 use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual=False,
                  use_four_group_ema_ghpa_shuffle_2413=False,
                  use_four_group_ema_ghpa_shuffle_1234_interleaved_halves=False,
                  use_four_group_ema_ghpa_ema_local_shuffle_dense_fusion=False,
@@ -6466,6 +6505,18 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa cannot be combined with another '
                 'whole-GHPA replacement'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual '
+                'requires residual EMA gates'
             )
         if (use_four_group_ema_ghpa_residual_gates
                 and not use_four_group_ema_ghpa):
@@ -7373,7 +7424,16 @@ class EGEUNet(nn.Module):
                             use_four_group_ema_ghpa_paired_ema_pxy_fusion
                         ),
                     )
-                ema_rng_shadows[id(replacement)] = reference_shadow
+                    if use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual:
+                        replacement = StarPostFusionTriDilatedDualPoolRawResidualGHPA(
+                            replacement, dim_out
+                        )
+                ema_block = (
+                    replacement.star
+                    if use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual
+                    else replacement
+                )
+                ema_rng_shadows[id(ema_block)] = reference_shadow
                 return replacement
             if input_adaptive_multi_axis_ghpa:
                 return InputAdaptiveMultiAxisGHPA(
@@ -8124,7 +8184,18 @@ class EGEUNet(nn.Module):
         """
         def apply_recursively(module):
             for child in module.children():
-                if isinstance(child, FourGroupEMAGHPA):
+                if isinstance(child, StarPostFusionTriDilatedDualPoolRawResidualGHPA):
+                    shadow = shadows[id(child.star)]
+                    shadow.apply(self._init_weights)
+                    # Keep every shared Star/GAB/EGA tensor on the same RNG
+                    # stream as the Star baseline.  The new gate is seeded in
+                    # this fork together with its wrapped Star block, so it
+                    # cannot perturb later baseline module initialization.
+                    with torch.random.fork_rng(devices=[]):
+                        child.star.apply(self._init_weights)
+                        child.tridilated_gate.apply(self._init_weights)
+                    child.star.reset_dynamic_channel_residual_amplitudes()
+                elif isinstance(child, FourGroupEMAGHPA):
                     shadow = shadows[id(child)]
                     shadow.apply(self._init_weights)
                     with torch.random.fork_rng(devices=[]):
