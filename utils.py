@@ -339,6 +339,25 @@ class BceDiceLoss(nn.Module):
         loss = self.wd * diceloss + self.wb * bceloss
         return loss
 
+
+def soft_mask_boundary(mask, radius=1):
+    """Return a differentiable morphological boundary map for a binary mask.
+
+    ``mask`` may be either a binary target or a probability map.  Dilation and
+    erosion are implemented with max pooling, so gradients can reach a
+    prediction map while the same operation produces the target boundary.
+    A radius of one yields a compact two-sided contour band, which remains
+    visible after the H/2 and H/4 decoder resolutions used by EGA.
+    """
+    if mask.ndim != 4:
+        raise ValueError('soft_mask_boundary expects a BxCxHxW tensor')
+    if radius < 1:
+        raise ValueError('soft_mask_boundary radius must be at least one')
+    kernel_size = 2 * radius + 1
+    dilated = F.max_pool2d(mask, kernel_size, stride=1, padding=radius)
+    eroded = -F.max_pool2d(-mask, kernel_size, stride=1, padding=radius)
+    return (dilated - eroded).clamp_(0, 1)
+
 class BceFocalTverskyLoss(nn.Module):
     """BCE plus Focal-Tversky, both evaluated on sigmoid probabilities."""
     def __init__(self, wb=1, wf=1, alpha=0.3, beta=0.7, gamma=4 / 3):
@@ -355,24 +374,52 @@ class BceFocalTverskyLoss(nn.Module):
         )
 
 class GT_BceDiceLoss(nn.Module):
-    def __init__(self, wb=1, wd=1):
+    def __init__(self, wb=1, wd=1, boundary_weight=0.0, boundary_radius=1):
         super(GT_BceDiceLoss, self).__init__()
+        if boundary_weight < 0:
+            raise ValueError('boundary_weight must be non-negative')
         self.bcedice = BceDiceLoss(wb, wd)
+        self.boundary_weight = boundary_weight
+        self.boundary_radius = boundary_radius
 
     def forward(self, gt_pre, out, target):
         bcediceloss = self.bcedice(out, target)
         gt_pre5, gt_pre4, gt_pre3, gt_pre2, gt_pre1 = gt_pre
         gt_loss = self.bcedice(gt_pre5, target) * 0.1 + self.bcedice(gt_pre4, target) * 0.2 + self.bcedice(gt_pre3, target) * 0.3 + self.bcedice(gt_pre2, target) * 0.4 + self.bcedice(gt_pre1, target) * 0.5
-        return bcediceloss + gt_loss
+        if self.boundary_weight == 0:
+            return bcediceloss + gt_loss
+
+        # EGA uses only E1/E2 (the H/2 and H/4 skip levels).  Apply boundary
+        # supervision to their matching shallow decoder predictions only:
+        # gt_pre1 and gt_pre2 are already resized to the target resolution.
+        target_boundary = soft_mask_boundary(target, self.boundary_radius)
+        boundary_loss = (
+            0.6 * self.bcedice(
+                soft_mask_boundary(gt_pre1, self.boundary_radius), target_boundary
+            )
+            + 0.4 * self.bcedice(
+                soft_mask_boundary(gt_pre2, self.boundary_radius), target_boundary
+            )
+        )
+        return bcediceloss + gt_loss + self.boundary_weight * boundary_loss
 
 
 class GT_BceFocalTverskyLoss(nn.Module):
     """Apply BCE + Focal-Tversky to the main and all deep-supervision heads."""
-    def __init__(self, wb=1, wf=1, alpha=0.3, beta=0.7, gamma=4 / 3):
+    def __init__(
+            self, wb=1, wf=1, alpha=0.3, beta=0.7, gamma=4 / 3,
+            boundary_weight=0.0, boundary_radius=1):
         super().__init__()
+        if boundary_weight < 0:
+            raise ValueError('boundary_weight must be non-negative')
         self.bce_focal_tversky = BceFocalTverskyLoss(
             wb=wb, wf=wf, alpha=alpha, beta=beta, gamma=gamma,
         )
+        # Keep the boundary objective comparable with the default criterion:
+        # BCE + Dice is less brittle than Focal-Tversky on a thin contour.
+        self.boundary_bcedice = BceDiceLoss(wb=1, wd=1)
+        self.boundary_weight = boundary_weight
+        self.boundary_radius = boundary_radius
         self.deep_supervision_weights = (0.1, 0.2, 0.3, 0.4, 0.5)
 
     def forward(self, gt_pre, out, target):
@@ -383,6 +430,19 @@ class GT_BceFocalTverskyLoss(nn.Module):
         loss = self.bce_focal_tversky(out, target)
         for weight, prediction in zip(self.deep_supervision_weights, gt_pre):
             loss = loss + weight * self.bce_focal_tversky(prediction, target)
+        if self.boundary_weight:
+            # See GT_BceDiceLoss: these are precisely the E1/E2 predictions.
+            gt_pre2, gt_pre1 = gt_pre[-2:]
+            target_boundary = soft_mask_boundary(target, self.boundary_radius)
+            boundary_loss = (
+                0.6 * self.boundary_bcedice(
+                    soft_mask_boundary(gt_pre1, self.boundary_radius), target_boundary
+                )
+                + 0.4 * self.boundary_bcedice(
+                    soft_mask_boundary(gt_pre2, self.boundary_radius), target_boundary
+                )
+            )
+            loss = loss + self.boundary_weight * boundary_loss
         return loss
 
 

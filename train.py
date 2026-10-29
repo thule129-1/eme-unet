@@ -1609,6 +1609,9 @@ def configure_run(config, args):
         config.model_config['use_ega_split_sequential_context'] = True
     if args.ega_split_post_cbam_dilation:
         config.model_config['use_ega_split_post_cbam_dilation'] = True
+    boundary_weight = (
+        args.boundary_loss_weight if args.boundary_supervision else 0.0
+    )
     if getattr(args, 'bce_focal_tversky_loss', False):
         config.criterion = GT_BceFocalTverskyLoss(
             wb=1,
@@ -1616,6 +1619,13 @@ def configure_run(config, args):
             alpha=0.3,
             beta=0.7,
             gamma=4 / 3,
+            boundary_weight=boundary_weight,
+        )
+    elif args.boundary_supervision:
+        config.criterion = GT_BceDiceLoss(
+            wb=1,
+            wd=1,
+            boundary_weight=boundary_weight,
         )
     if args.ghpa_ablation in GHPA_ONLY_ABLATIONS:
         baseline_mismatches = {
@@ -1944,6 +1954,20 @@ if __name__ == '__main__':
             'Replace Dice in the default BCE + Dice criterion with '
             'Focal-Tversky (alpha_FP=0.3, beta_FN=0.7, gamma=4/3), applied '
             'to the output and all five deep-supervision heads.'
+        ),
+    )
+    parser.add_argument(
+        '--boundary-supervision', action='store_true',
+        help=(
+            'Add BCE + Dice supervision on morphological boundaries from only '
+            'the two shallowest deep-supervision heads (E1/E2), matching EGA.'
+        ),
+    )
+    parser.add_argument(
+        '--boundary-loss-weight', type=float, default=0.2,
+        help=(
+            'Global weight for --boundary-supervision; defaults to 0.2. '
+            'Set to zero to disable its contribution while retaining the flag.'
         ),
     )
     parser.add_argument(
