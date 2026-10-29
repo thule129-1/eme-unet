@@ -177,6 +177,69 @@ class DepthWiseConv2d(nn.Module):
         return self.conv2(self.norm_layer(self.conv1(x)))
 
 
+class LocalImportancePooling2d(nn.Module):
+    """Local Importance-based Pooling (LIP) for stride-two downsampling.
+
+    A 3x3 logit module estimates one importance value per channel and spatial
+    position. Locally normalized positive weights then form a weighted average
+    over each pooling window. A zero logit module gives equal weights, making
+    the initial operation a uniform average over valid window positions, as
+    in the LIP paper.
+    """
+
+    def __init__(
+            self, channels, kernel_size=3, stride=2, padding=1,
+            logit_scale=12.0):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('LocalImportancePooling2d channels must be positive')
+        if kernel_size <= 0 or stride <= 0 or padding < 0:
+            raise ValueError(
+                'LocalImportancePooling2d requires positive kernel/stride '
+                'and non-negative padding'
+            )
+        if logit_scale <= 0:
+            raise ValueError('LocalImportancePooling2d logit_scale must be positive')
+
+        self.channels = channels
+        self.kernel_size = kernel_size
+        self.stride = stride
+        self.padding = padding
+        self.logit_scale = logit_scale
+        # The paper uses a single spatial convolution as the logit module
+        # when replacing an early max-pool layer.
+        self.logit_conv = nn.Conv2d(
+            channels, channels, kernel_size=3, padding=1, bias=True
+        )
+        self.logit_norm = nn.InstanceNorm2d(channels, affine=True)
+        self.reset_to_average_pooling()
+
+    def reset_to_average_pooling(self):
+        """Initialize all local importance weights to the same value."""
+        nn.init.zeros_(self.logit_conv.weight)
+        nn.init.zeros_(self.logit_conv.bias)
+        nn.init.ones_(self.logit_norm.weight)
+        nn.init.zeros_(self.logit_norm.bias)
+
+    def forward(self, x):
+        if x.ndim != 4 or x.shape[1] != self.channels:
+            raise ValueError(
+                'LocalImportancePooling2d expected '
+                f'[B, {self.channels}, H, W], got {tuple(x.shape)}'
+            )
+        logits = self.logit_scale * torch.sigmoid(
+            self.logit_norm(self.logit_conv(x))
+        )
+        weights = torch.exp(logits)
+        numerator = F.avg_pool2d(
+            x * weights, self.kernel_size, self.stride, self.padding
+        )
+        denominator = F.avg_pool2d(
+            weights, self.kernel_size, self.stride, self.padding
+        )
+        return numerator / denominator
+
+
 class TwoBranchDilatedResidualMixer(nn.Module):
     """RegSeg-inspired local/global dilation mixer for one encoder stage.
 
@@ -1164,6 +1227,7 @@ class FourGroupEMAGHPA(nn.Module):
                  pairwise_group_projection=False,
                  pairwise_group_projection_without_norm=False,
                  pairwise_group_projection_preserve_channels=False,
+                 pairwise_group_projection_post_ema_reduce=False,
                  original_x4_local_branch=False,
                  residual_pxy_last_group=False,
                  residual_shared_pxy_last_two_groups=False,
@@ -1293,6 +1357,12 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'pairwise_group_projection_preserve_channels requires '
                 'pairwise_group_projection=True'
+            )
+        if (pairwise_group_projection_post_ema_reduce
+                and not pairwise_group_projection_preserve_channels):
+            raise ValueError(
+                'pairwise_group_projection_post_ema_reduce requires '
+                'pairwise_group_projection_preserve_channels=True'
             )
         if (pairwise_group_projection_preserve_channels and any((
                 post_fusion_dilation_rates is not None,
@@ -1661,6 +1731,9 @@ class FourGroupEMAGHPA(nn.Module):
         self.pairwise_group_projection_preserve_channels = (
             pairwise_group_projection_preserve_channels
         )
+        self.pairwise_group_projection_post_ema_reduce = (
+            pairwise_group_projection_post_ema_reduce
+        )
         self.centered_residual_gates = centered_residual_gates
         self.original_x4_local_branch = original_x4_local_branch
         self.residual_pxy_last_group = residual_pxy_last_group
@@ -1998,7 +2071,8 @@ class FourGroupEMAGHPA(nn.Module):
         else:
             fusion_channels = (
                 2 * dim_in
-                if self.pairwise_group_projection_preserve_channels
+                if (self.pairwise_group_projection_preserve_channels
+                    and not self.pairwise_group_projection_post_ema_reduce)
                 else dim_in
             )
             self.norm2 = LayerNorm(
@@ -2235,6 +2309,22 @@ class FourGroupEMAGHPA(nn.Module):
                 )
                 if projection.bias is not None:
                     nn.init.zeros_(projection.bias)
+            if self.pairwise_group_projection_post_ema_reduce:
+                # EMA sees the full 2g-channel mixed pair. Each independent
+                # 1x1 projection then restores g channels, so concatenation
+                # returns to C and uses Star's ordinary ldw fusion unchanged.
+                self.post_ema_pair_reductions = nn.ModuleList([
+                    nn.Conv2d(
+                        ema_group_channels, base_group_channels, kernel_size=1
+                    )
+                    for _ in range(4)
+                ])
+                for projection in self.post_ema_pair_reductions:
+                    nn.init.kaiming_normal_(
+                        projection.weight, mode='fan_out', nonlinearity='relu'
+                    )
+                    if projection.bias is not None:
+                        nn.init.zeros_(projection.bias)
 
         if self.shared_spatial_residual_alpha:
             # Generate one Cg x 8 x 8 alpha prior for the whole stage, then
@@ -2475,6 +2565,13 @@ class FourGroupEMAGHPA(nn.Module):
                     reweighted_groups.append(reweighted_group)
             else:
                 reweighted_groups.append(masked_group)
+        if self.pairwise_group_projection_post_ema_reduce:
+            reweighted_groups = [
+                projection(group)
+                for group, projection in zip(
+                    reweighted_groups, self.post_ema_pair_reductions,
+                )
+            ]
         if self.post_residual_group_pw:
             reweighted_groups = [
                 mixer(group)
@@ -6031,6 +6128,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_dynamic_channel_residual_amplitude=False,
                  use_four_group_ema_ghpa_pre_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection=False,
+                 use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_without_norm=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels=False,
                  use_four_group_ema_ghpa_centered_residual_gates=False,
@@ -6086,7 +6184,8 @@ class EGEUNet(nn.Module):
                  ghpa_feature_kernel_sizes=None,
                  x1_spatial_fixed_pool_mode='max',
                  encoder_dilated_mixer_rates=None,
-                 use_hwd_first_two_maxpool=False):
+                 use_hwd_first_two_maxpool=False,
+                 use_lip_first_two_maxpool=False):
         super().__init__()
 
         self.bridge = bridge
@@ -6124,6 +6223,12 @@ class EGEUNet(nn.Module):
             or self.use_ega_split_post_cbam_dilation
         )
         self.use_hwd_first_two_maxpool = use_hwd_first_two_maxpool
+        self.use_lip_first_two_maxpool = use_lip_first_two_maxpool
+        if self.use_hwd_first_two_maxpool and self.use_lip_first_two_maxpool:
+            raise ValueError(
+                'use_hwd_first_two_maxpool and use_lip_first_two_maxpool '
+                'cannot be enabled together'
+            )
         if encoder_dilated_mixer_rates is not None:
             try:
                 encoder_dilated_mixer_rates = tuple(
@@ -6715,6 +6820,24 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_pairwise_group_projection requires '
                 'use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages
+                and use_four_group_ema_ghpa_pairwise_group_projection):
+            raise ValueError(
+                'select either pairwise EMA at every GHPA stage or only at '
+                'the two deepest encoder stages'
             )
         if (use_four_group_ema_ghpa_pairwise_group_projection_without_norm
                 and not use_four_group_ema_ghpa_pairwise_group_projection):
@@ -7405,6 +7528,21 @@ class EGEUNet(nn.Module):
                         use_two_group_ema_ghpa_low_channel_stages
                         and stage_name in ('encoder4', 'encoder5', 'decoder3')
                     )
+                    # Apply the overlapping-pair mixer only where features
+                    # are most semantic and spatial maps are smallest.  All
+                    # remaining GHPA replacements retain ordinary Star
+                    # four-group residual EMA and its original ldw fusion.
+                    use_pairwise_projection_here = (
+                        use_four_group_ema_ghpa_pairwise_group_projection
+                        or (
+                            use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages
+                            and stage_name in ('encoder5', 'encoder6')
+                        )
+                    )
+                    use_pairwise_deepest_two_here = (
+                        use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages
+                        and stage_name in ('encoder5', 'encoder6')
+                    )
                     replacement = FourGroupEMAGHPA(
                         dim_in, dim_out,
                         residual_gates=use_four_group_ema_ghpa_residual_gates,
@@ -7430,13 +7568,17 @@ class EGEUNet(nn.Module):
                             use_four_group_ema_ghpa_pre_group_projection
                         ),
                         pairwise_group_projection=(
-                            use_four_group_ema_ghpa_pairwise_group_projection
+                            use_pairwise_projection_here
                         ),
                         pairwise_group_projection_without_norm=(
                             use_four_group_ema_ghpa_pairwise_group_projection_without_norm
                         ),
                         pairwise_group_projection_preserve_channels=(
                             use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels
+                            or use_pairwise_deepest_two_here
+                        ),
+                        pairwise_group_projection_post_ema_reduce=(
+                            use_pairwise_deepest_two_here
                         ),
                         centered_residual_gates=(
                             use_four_group_ema_ghpa_centered_residual_gates
@@ -8199,6 +8341,13 @@ class EGEUNet(nn.Module):
                 self.hwd_downsample1.apply(self._init_weights)
                 self.hwd_downsample2.apply(self._init_weights)
             print('HWD replaced the first two encoder MaxPool2d operations')
+        elif self.use_lip_first_two_maxpool:
+            # Create LIP after the baseline is initialized and in a forked
+            # RNG stream, so shared Star/GAB/EGA parameters stay seed-aligned.
+            with torch.random.fork_rng(devices=[]):
+                self.lip_downsample1 = LocalImportancePooling2d(c_list[0])
+                self.lip_downsample2 = LocalImportancePooling2d(c_list[1])
+            print('LIP replaced the first two encoder MaxPool2d operations')
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -8389,6 +8538,8 @@ class EGEUNet(nn.Module):
         if self.use_hwd_first_two_maxpool:
             # HWD itself ends in ReLU, exactly as in the authors' module.
             out = self.hwd_downsample1(out)
+        elif self.use_lip_first_two_maxpool:
+            out = F.gelu(self.lip_downsample1(out))
         else:
             out = F.gelu(F.max_pool2d(out, 2, 2))
         t1 = out # b, c0, H/2, W/2
@@ -8397,6 +8548,8 @@ class EGEUNet(nn.Module):
         if self.use_hwd_first_two_maxpool:
             # Do not append EGE-UNet's GELU: HWD already applies ReLU.
             out = self.hwd_downsample2(out)
+        elif self.use_lip_first_two_maxpool:
+            out = F.gelu(self.lip_downsample2(out))
         else:
             out = F.gelu(F.max_pool2d(out, 2, 2))
         t2 = out # b, c1, H/4, W/4 

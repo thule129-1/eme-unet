@@ -279,6 +279,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # LIP replaces only the first two encoder MaxPool2d operations.  Its
+    # channel-wise 3x3 importance logits start with equal weights, while
+    # Star, GAB, EGA, and all deeper encoder pooling remain unchanged.
+    'star-2-lip': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_lip_first_two_maxpool': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep Star's four residual EMA groups and its normal
     # LN -> DWConv3x3 -> GELU -> PWConv1x1 fusion. The only difference is
     # the fixed LB-UNet GSA channel order (2, 4, 1, 3) before LayerNorm.
@@ -427,6 +437,20 @@ ABLATION_OPTIONS = {
         'use_four_group_ema_ghpa': True,
         'use_four_group_ema_ghpa_residual_gates': True,
         'use_four_group_ema_ghpa_pairwise_group_projection': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Keep Star's four residual-EMA groups and original ldw fusion at every
+    # GHPA stage.  Only the two deepest encoder stages (E5/E6) first form
+    # overlapping pairs (x1,x2), (x2,x3), (x3,x4), (x1,x4), then apply a
+    # pair-specific LN -> Conv1x1(2g -> 2g) before independent EMA branches
+    # at width 2g. A second per-pair Conv1x1(2g -> g) follows EMA, restoring
+    # C channels before the ordinary LN(C) -> DWConv -> GELU -> Conv1x1
+    # fusion.
+    'star-four-ema-pairwise-deepest-two-ln-projection-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages': True,
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
