@@ -1225,6 +1225,7 @@ class FourGroupEMAGHPA(nn.Module):
                  shared_spatial_residual_alpha=False,
                  pre_ema_group_projection=False,
                  pre_ema_group_pw_gelu_dw_projection=False,
+                 shared_p_prior_interaction_channel_mask=False,
                  pairwise_group_projection=False,
                  pairwise_group_projection_without_norm=False,
                  pairwise_group_projection_preserve_channels=False,
@@ -1356,6 +1357,33 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'pre_ema_group_pw_gelu_dw_projection cannot be combined '
                 'with another pre/residual-value projection'
+            )
+        if shared_p_prior_interaction_channel_mask and not residual_gates:
+            raise ValueError(
+                'shared_p_prior_interaction_channel_mask requires '
+                'residual_gates=True'
+            )
+        if shared_p_prior_interaction_channel_mask and num_groups != 4:
+            raise ValueError(
+                'shared_p_prior_interaction_channel_mask requires num_groups=4'
+            )
+        if shared_p_prior_interaction_channel_mask and any((
+                pre_ema_group_projection,
+                pre_ema_group_pw_gelu_dw_projection,
+                residual_value_projection,
+                masked_value_pw_gelu_dw,
+                dynamic_channel_residual_amplitude,
+                centered_residual_gates,
+                pairwise_group_projection,
+                original_x4_local_branch,
+                residual_pxy_last_group,
+                residual_shared_pxy_last_two_groups,
+                pooled_residual_last_group,
+                pooled_residual_parallel_last_group,
+        )):
+            raise ValueError(
+                'shared_p_prior_interaction_channel_mask requires the '
+                'ordinary four-group residual EMA path'
             )
         if pairwise_group_projection and num_groups != 4:
             raise ValueError(
@@ -1746,6 +1774,9 @@ class FourGroupEMAGHPA(nn.Module):
         self.pre_ema_group_projection = pre_ema_group_projection
         self.pre_ema_group_pw_gelu_dw_projection = (
             pre_ema_group_pw_gelu_dw_projection
+        )
+        self.shared_p_prior_interaction_channel_mask = (
+            shared_p_prior_interaction_channel_mask
         )
         self.pairwise_group_projection = pairwise_group_projection
         self.pairwise_group_projection_without_norm = (
@@ -2408,8 +2439,42 @@ class FourGroupEMAGHPA(nn.Module):
                 for _ in range(self.num_ema_groups)
             ])
 
-    @staticmethod
-    def _ema_mask(x, coordinate_conv, local_conv, ema_norm):
+        if self.shared_p_prior_interaction_channel_mask:
+            # One learned P is shared by all four EMA groups in this GHPA
+            # block. Each group has its own DW -> GELU -> PW projector,
+            # normalization, and (g + 2) -> g interaction-mask mixer.
+            # Register these after Star's existing modules so the baseline
+            # initialization sequence remains unchanged for this ablation.
+            self.shared_p_prior = nn.Parameter(
+                torch.ones(1, group_channels, 8, 8)
+            )
+            self.shared_p_prior_projectors = nn.ModuleList([
+                nn.Sequential(
+                    nn.Conv2d(
+                        group_channels, group_channels, kernel_size=3,
+                        padding=1, groups=group_channels,
+                    ),
+                    nn.GELU(),
+                    nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                )
+                for _ in range(self.num_ema_groups)
+            ])
+            self.shared_p_prior_mask_norms = nn.ModuleList([
+                LayerNorm(
+                    group_channels + 2, eps=1e-6,
+                    data_format='channels_first',
+                )
+                for _ in range(self.num_ema_groups)
+            ])
+            self.shared_p_prior_mask_mixers = nn.ModuleList([
+                nn.Conv2d(
+                    group_channels + 2, group_channels, kernel_size=1
+                )
+                for _ in range(self.num_ema_groups)
+            ])
+
+    def _ema_mask(self, x, coordinate_conv, local_conv, ema_norm,
+                  group_index):
         """Return the EMA spatial mask for one GHPA channel group."""
         batch, channels, height, width = x.shape
 
@@ -2429,10 +2494,30 @@ class FourGroupEMAGHPA(nn.Module):
         x12 = x2.reshape(batch, channels, -1)
         x21 = torch.softmax(x2.mean(dim=(2, 3)).unsqueeze(1), dim=-1)
         x22 = x1.reshape(batch, channels, -1)
-        weights = torch.matmul(x11, x12) + torch.matmul(x21, x22)
-        weights = weights.reshape(batch, 1, height, width)
+        interaction_1 = torch.matmul(x11, x12).reshape(
+            batch, 1, height, width
+        )
+        interaction_2 = torch.matmul(x21, x22).reshape(
+            batch, 1, height, width
+        )
+        if not self.shared_p_prior_interaction_channel_mask:
+            return (interaction_1 + interaction_2).sigmoid()
 
-        return weights.sigmoid()
+        # P is shared only as the source prior. The projector below is
+        # group-specific, so each EMA group obtains its own Fi.
+        prior_feature = self.shared_p_prior_projectors[group_index](
+            self.shared_p_prior
+        )
+        prior_feature = F.interpolate(
+            prior_feature, size=(height, width), mode='bilinear',
+            align_corners=False,
+        ).expand(batch, -1, -1, -1)
+        mask_input = torch.cat(
+            (interaction_1, interaction_2, prior_feature), dim=1
+        )
+        return self.shared_p_prior_mask_mixers[group_index](
+            self.shared_p_prior_mask_norms[group_index](mask_input)
+        ).sigmoid()
 
     def reset_dynamic_channel_residual_amplitudes(self):
         """Make every adaptive EMA channel amplitude exactly one."""
@@ -2540,7 +2625,7 @@ class FourGroupEMAGHPA(nn.Module):
             else:
                 ema_group = group
             mask = self._ema_mask(
-                ema_group, coordinate_conv, local_conv, ema_norm
+                ema_group, coordinate_conv, local_conv, ema_norm, group_index
             )
             # As in official EMA, the mask reweights the EMA input feature,
             # not either intermediate feature path. Here that input is the
@@ -6175,6 +6260,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_dynamic_channel_residual_amplitude=False,
                  use_four_group_ema_ghpa_pre_group_projection=False,
                  use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection=False,
+                 use_four_group_ema_ghpa_shared_p_prior_interaction_channel_mask=False,
                  use_four_group_ema_ghpa_pairwise_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages=False,
@@ -6885,6 +6971,18 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection '
                 'cannot be combined with another pre/residual-value projection'
+            )
+        if (use_four_group_ema_ghpa_shared_p_prior_interaction_channel_mask
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_shared_p_prior_interaction_channel_mask '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_shared_p_prior_interaction_channel_mask
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_shared_p_prior_interaction_channel_mask '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
             )
         if (use_four_group_ema_ghpa_pairwise_group_projection
                 and not use_four_group_ema_ghpa):
@@ -7678,6 +7776,9 @@ class EGEUNet(nn.Module):
                         ),
                         pre_ema_group_pw_gelu_dw_projection=(
                             use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection
+                        ),
+                        shared_p_prior_interaction_channel_mask=(
+                            use_four_group_ema_ghpa_shared_p_prior_interaction_channel_mask
                         ),
                         pairwise_group_projection=(
                             use_pairwise_projection_here

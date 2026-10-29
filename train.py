@@ -112,6 +112,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep Star's residual EMA, EGA v4, GAB, and final ldw fusion unchanged.
+    # Each EMA group retains its two [B,1,H,W] interactions, then mixes them
+    # with a group-specific projection of one P=[1,C/4,8,8] prior shared by
+    # the four groups: LN(g+2) -> Conv1x1(g+2,g) -> sigmoid.
+    'star-four-ema-shared-p-interaction-channel-mask-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_shared_p_prior_interaction_channel_mask': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Retain paper GHPA in every block except the two deepest encoder stages
     # E5/E6, which use Star's four residual EMA groups. E4, immediately
     # above them, deliberately remains original GHPA; so do all decoder
