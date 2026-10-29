@@ -6129,6 +6129,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_pre_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages=False,
+                 use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_without_norm=False,
                  use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels=False,
                  use_four_group_ema_ghpa_centered_residual_gates=False,
@@ -6839,6 +6840,26 @@ class EGEUNet(nn.Module):
                 'select either pairwise EMA at every GHPA stage or only at '
                 'the two deepest encoder stages'
             )
+        if (use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages
+                and any((
+                    use_four_group_ema_ghpa_pairwise_group_projection,
+                    use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages,
+                ))):
+            raise ValueError(
+                'select exactly one pairwise EMA stage scope'
+            )
         if (use_four_group_ema_ghpa_pairwise_group_projection_without_norm
                 and not use_four_group_ema_ghpa_pairwise_group_projection):
             raise ValueError(
@@ -7532,16 +7553,19 @@ class EGEUNet(nn.Module):
                     # are most semantic and spatial maps are smallest.  All
                     # remaining GHPA replacements retain ordinary Star
                     # four-group residual EMA and its original ldw fusion.
+                    pairwise_deepest_encoder_stages = (
+                        ('encoder4', 'encoder5', 'encoder6')
+                        if use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages
+                        else ('encoder5', 'encoder6')
+                        if use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages
+                        else ()
+                    )
+                    use_pairwise_deepest_here = (
+                        stage_name in pairwise_deepest_encoder_stages
+                    )
                     use_pairwise_projection_here = (
                         use_four_group_ema_ghpa_pairwise_group_projection
-                        or (
-                            use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages
-                            and stage_name in ('encoder5', 'encoder6')
-                        )
-                    )
-                    use_pairwise_deepest_two_here = (
-                        use_four_group_ema_ghpa_pairwise_group_projection_deepest_two_encoder_stages
-                        and stage_name in ('encoder5', 'encoder6')
+                        or use_pairwise_deepest_here
                     )
                     replacement = FourGroupEMAGHPA(
                         dim_in, dim_out,
@@ -7575,10 +7599,10 @@ class EGEUNet(nn.Module):
                         ),
                         pairwise_group_projection_preserve_channels=(
                             use_four_group_ema_ghpa_pairwise_group_projection_preserve_channels
-                            or use_pairwise_deepest_two_here
+                            or use_pairwise_deepest_here
                         ),
                         pairwise_group_projection_post_ema_reduce=(
-                            use_pairwise_deepest_two_here
+                            use_pairwise_deepest_here
                         ),
                         centered_residual_gates=(
                             use_four_group_ema_ghpa_centered_residual_gates

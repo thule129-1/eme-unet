@@ -454,6 +454,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Same 2g-wide pairwise EMA pipeline as the two-stage ablation, now at
+    # all three deepest encoder GHPA stages: E4, E5, and E6. Every pair is
+    # LN -> Conv1x1(2g -> 2g) -> EMA -> Conv1x1(2g -> g), so the original
+    # C-channel Star ldw fusion remains intact at each stage.
+    'star-four-ema-pairwise-deepest-three-ln-projection-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pairwise_group_projection_deepest_three_encoder_stages': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Same four overlapping EMA pairs, but each 2g -> g projection receives
     # the raw concatenated pair rather than a pair-specific LayerNorm.
     'ema-pairwise-groups-no-pair-ln-residual-ega-v4-channelwise-alpha': {
