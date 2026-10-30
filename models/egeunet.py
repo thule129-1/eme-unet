@@ -1172,6 +1172,62 @@ def channel_shuffle(x, groups):
     ).transpose(1, 2).contiguous().reshape(batch, channels, height, width)
 
 
+class SelectiveDepthwiseFusion(nn.Module):
+    """Selective-kernel replacement for Star's final local DW fusion.
+
+    The standard Star fusion is ``DWConv3x3 -> GELU -> PWConv``.  This
+    module preserves that output contract but lets every channel choose
+    between a local 3x3 and a wider 5x5 depthwise receptive field. Selection
+    is conditioned on the globally pooled, two-branch feature. One sigmoid
+    gate controls the wide branch and its complement controls the local
+    branch, so their channel-wise weights always sum to one.
+
+    The selector is reset to equal 3x3/5x5 weights at initialization so both
+    receptive-field branches receive equally strong optimization signals.
+    """
+
+    def __init__(self, channels, out_channels, reduction=4,
+                 initial_large_logit=0.0):
+        super().__init__()
+        if channels <= 0 or out_channels <= 0:
+            raise ValueError('channels and out_channels must be positive')
+        if reduction <= 0:
+            raise ValueError('reduction must be positive')
+
+        self.channels = channels
+        self.initial_large_logit = initial_large_logit
+        hidden_channels = max(channels // reduction, 4)
+        self.dw3 = nn.Conv2d(
+            channels, channels, kernel_size=3, padding=1, groups=channels,
+        )
+        self.dw5 = nn.Conv2d(
+            channels, channels, kernel_size=5, padding=2, groups=channels,
+        )
+        self.selector_reduce = nn.Conv2d(channels, hidden_channels, kernel_size=1)
+        self.selector_logits = nn.Conv2d(
+            hidden_channels, channels, kernel_size=1,
+        )
+        self.output_projection = nn.Conv2d(
+            channels, out_channels, kernel_size=1,
+        )
+
+    def reset_selector_to_equal_branches(self):
+        """Initialize the sigmoid gate at 0.5 for both receptive fields."""
+        with torch.no_grad():
+            self.selector_logits.weight.zero_()
+            self.selector_logits.bias.fill_(self.initial_large_logit)
+
+    def forward(self, x):
+        local = self.dw3(x)
+        wide = self.dw5(x)
+        descriptor = F.adaptive_avg_pool2d(local + wide, output_size=1)
+        descriptor = F.gelu(self.selector_reduce(descriptor))
+        wide_weight = torch.sigmoid(self.selector_logits(descriptor))
+        local_weight = 1.0 - wide_weight
+        fused = local_weight * local + wide_weight * wide
+        return self.output_projection(F.gelu(fused))
+
+
 class FourGroupEMAGHPA(nn.Module):
     """Grouped EMA replacement that preserves GHPA's output fusion.
 
@@ -1253,6 +1309,7 @@ class FourGroupEMAGHPA(nn.Module):
                  serial_post_fusion_dilation_rates=None,
                  pw_gelu_dw_gelu_pw_fusion=False,
                  pw_gelu_dw_fusion=False,
+                 selective_ldw_fusion=False,
                  two_group_pooled_residual_post_fusion=False,
                  post_fusion_pooled_residual_gate=False,
                  post_fusion_pooled_residual_dw_only=False,
@@ -1876,6 +1933,7 @@ class FourGroupEMAGHPA(nn.Module):
         )
         self.pw_gelu_dw_gelu_pw_fusion = pw_gelu_dw_gelu_pw_fusion
         self.pw_gelu_dw_fusion = pw_gelu_dw_fusion
+        self.selective_ldw_fusion = selective_ldw_fusion
         self.two_group_pooled_residual_post_fusion = (
             two_group_pooled_residual_post_fusion
         )
@@ -1912,6 +1970,19 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'local_dense_conv3x3 requires local_kernel_size=3; '
                 'the configurable local kernel applies to depthwise EMA paths'
+            )
+        if selective_ldw_fusion and any((
+                post_fusion_dilation_rates is not None,
+                serial_post_fusion_dilation_rates is not None,
+                pw_gelu_dw_gelu_pw_fusion,
+                pw_gelu_dw_fusion,
+                two_group_pooled_residual_post_fusion,
+                post_fusion_pooled_residual_gate,
+                post_fusion_pooled_residual_dw_only,
+        )):
+            raise ValueError(
+                'selective_ldw_fusion cannot be combined with another '
+                'post-fusion replacement'
             )
         self.num_pxy_groups = (
             3 if direct_shared_pxy_last_three_groups
@@ -2225,7 +2296,14 @@ class FourGroupEMAGHPA(nn.Module):
             self.norm2 = LayerNorm(
                 fusion_channels, eps=1e-6, data_format='channels_first'
             )
-            if self.two_group_pooled_residual_post_fusion:
+            if self.selective_ldw_fusion:
+                # Identical 3x3/5x5 selective-kernel fusion at every Star
+                # GHPA stage. ``norm2`` above remains Star's only fusion
+                # normalization; no branch BN/GN is introduced.
+                self.ldw = SelectiveDepthwiseFusion(
+                    fusion_channels, dim_out,
+                )
+            elif self.two_group_pooled_residual_post_fusion:
                 # ``norm2`` is the only post-concat normalization. Its four
                 # original EMA groups are then reordered as (2, 4, 1, 3)
                 # before they are merged into the local and pooled branches.
@@ -6429,6 +6507,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_serial_post_fusion_stage_aware=False,
                  use_four_group_ema_ghpa_pw_gelu_dw_gelu_pw_fusion=False,
                  use_four_group_ema_ghpa_pw_gelu_dw_fusion=False,
+                 use_four_group_ema_ghpa_selective_ldw_fusion=False,
                  use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion=False,
                  use_four_group_ema_ghpa_post_fusion_pooled_residual_gate=False,
                  use_four_group_ema_ghpa_post_fusion_pooled_residual_dw_only=False,
@@ -8077,6 +8156,9 @@ class EGEUNet(nn.Module):
                         pw_gelu_dw_fusion=(
                             use_four_group_ema_ghpa_pw_gelu_dw_fusion
                         ),
+                        selective_ldw_fusion=(
+                            use_four_group_ema_ghpa_selective_ldw_fusion
+                        ),
                         two_group_pooled_residual_post_fusion=(
                             use_four_group_ema_ghpa_two_group_pooled_residual_post_fusion
                         ),
@@ -8944,27 +9026,29 @@ class EGEUNet(nn.Module):
             """
             if ema.local_kernel_size == 3:
                 ema.apply(self._init_weights)
-                return
-
-            def apply_with_kernel_rng_isolation(module):
-                for child_module in module.children():
-                    apply_with_kernel_rng_isolation(child_module)
-                if (isinstance(module, nn.Conv2d)
-                        and module.kernel_size == (
-                            ema.local_kernel_size, ema.local_kernel_size
-                        )):
-                    with torch.random.fork_rng(devices=[]):
+            else:
+                def apply_with_kernel_rng_isolation(module):
+                    for child_module in module.children():
+                        apply_with_kernel_rng_isolation(child_module)
+                    if (isinstance(module, nn.Conv2d)
+                            and module.kernel_size == (
+                                ema.local_kernel_size, ema.local_kernel_size
+                            )):
+                        with torch.random.fork_rng(devices=[]):
+                            self._init_weights(module)
+                        # Advance the parent RNG exactly as the replaced 3x3
+                        # weight initializer would have done. Bias initialization
+                        # is deterministic, so it consumes no random values.
+                        module.weight.new_empty(
+                            (*module.weight.shape[:-2], 3, 3)
+                        ).normal_()
+                    else:
                         self._init_weights(module)
-                    # Advance the parent RNG exactly as the replaced 3x3
-                    # weight initializer would have done. Bias initialization
-                    # is deterministic, so it consumes no random values.
-                    module.weight.new_empty(
-                        (*module.weight.shape[:-2], 3, 3)
-                    ).normal_()
-                else:
-                    self._init_weights(module)
 
-            apply_with_kernel_rng_isolation(ema)
+                apply_with_kernel_rng_isolation(ema)
+
+            if ema.selective_ldw_fusion:
+                ema.ldw.reset_selector_to_equal_branches()
 
         def apply_recursively(module):
             for child in module.children():
