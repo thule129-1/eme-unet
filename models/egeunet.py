@@ -1177,8 +1177,11 @@ class SelectiveDepthwiseFusion(nn.Module):
 
     The standard Star fusion is ``DWConv3x3 -> GELU -> PWConv``.  This
     module preserves that output contract but lets every channel choose
-    between a local 3x3 and a wider 5x5 depthwise receptive field. Selection
-    is conditioned on the globally pooled, two-branch feature. One sigmoid
+    between a local 3x3 and a wider 5x5 depthwise receptive field. As in the
+    referenced skin-lesion SK module, each Split branch is ``DWConv -> BN ->
+    ReLU``. Selection is conditioned on the globally pooled, two-branch
+    feature: a single dense 1x1 convolution mixes its channels into the
+    branch-selection logits. One sigmoid
     gate controls the wide branch and its complement controls the local
     branch, so their channel-wise weights always sum to one.
 
@@ -1186,26 +1189,25 @@ class SelectiveDepthwiseFusion(nn.Module):
     receptive-field branches receive equally strong optimization signals.
     """
 
-    def __init__(self, channels, out_channels, reduction=4,
-                 initial_large_logit=0.0):
+    def __init__(self, channels, out_channels, initial_large_logit=0.0):
         super().__init__()
         if channels <= 0 or out_channels <= 0:
             raise ValueError('channels and out_channels must be positive')
-        if reduction <= 0:
-            raise ValueError('reduction must be positive')
 
         self.channels = channels
         self.initial_large_logit = initial_large_logit
-        hidden_channels = max(channels // reduction, 4)
         self.dw3 = nn.Conv2d(
             channels, channels, kernel_size=3, padding=1, groups=channels,
         )
         self.dw5 = nn.Conv2d(
             channels, channels, kernel_size=5, padding=2, groups=channels,
         )
-        self.selector_reduce = nn.Conv2d(channels, hidden_channels, kernel_size=1)
+        self.bn3 = nn.BatchNorm2d(channels)
+        self.bn5 = nn.BatchNorm2d(channels)
+        # A direct dense C -> C channel mixer replaces the selector MLP.
+        # It can emit signed logits even though Split outputs are ReLUed.
         self.selector_logits = nn.Conv2d(
-            hidden_channels, channels, kernel_size=1,
+            channels, channels, kernel_size=1,
         )
         self.output_projection = nn.Conv2d(
             channels, out_channels, kernel_size=1,
@@ -1218,10 +1220,10 @@ class SelectiveDepthwiseFusion(nn.Module):
             self.selector_logits.bias.fill_(self.initial_large_logit)
 
     def forward(self, x):
-        local = self.dw3(x)
-        wide = self.dw5(x)
+        # Split: match the paper's depthwise-convolution blocks before Fuse.
+        local = F.relu(self.bn3(self.dw3(x)))
+        wide = F.relu(self.bn5(self.dw5(x)))
         descriptor = F.adaptive_avg_pool2d(local + wide, output_size=1)
-        descriptor = F.gelu(self.selector_reduce(descriptor))
         wide_weight = torch.sigmoid(self.selector_logits(descriptor))
         local_weight = 1.0 - wide_weight
         fused = local_weight * local + wide_weight * wide
@@ -2298,8 +2300,9 @@ class FourGroupEMAGHPA(nn.Module):
             )
             if self.selective_ldw_fusion:
                 # Identical 3x3/5x5 selective-kernel fusion at every Star
-                # GHPA stage. ``norm2`` above remains Star's only fusion
-                # normalization; no branch BN/GN is introduced.
+                # GHPA stage. ``norm2`` remains Star's post-concat fusion
+                # normalization; each SK Split branch additionally has its
+                # own BatchNorm before ReLU, matching the lesion SK paper.
                 self.ldw = SelectiveDepthwiseFusion(
                     fusion_channels, dim_out,
                 )
