@@ -1323,6 +1323,7 @@ class FourGroupEMAGHPA(nn.Module):
                  ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion=False,
                  ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion=False,
                  post_residual_group_pw=False,
+                 pooled_preview_residual_gain=False,
                  local_dilation_rates=None,
                  local_kernel_size=3):
         super().__init__()
@@ -1957,6 +1958,7 @@ class FourGroupEMAGHPA(nn.Module):
             ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion
         )
         self.post_residual_group_pw = post_residual_group_pw
+        self.pooled_preview_residual_gain = pooled_preview_residual_gain
         self.post_fusion_pooled_residual_gate = (
             post_fusion_pooled_residual_gate
         )
@@ -1967,6 +1969,10 @@ class FourGroupEMAGHPA(nn.Module):
             raise ValueError(
                 'local_dense_conv3x3 and local_depthwise_first are '
                 'mutually exclusive'
+            )
+        if pooled_preview_residual_gain and not residual_gates:
+            raise ValueError(
+                'pooled_preview_residual_gain requires residual_gates=True'
             )
         if local_dense_conv3x3 and local_kernel_size != 3:
             raise ValueError(
@@ -2647,6 +2653,21 @@ class FourGroupEMAGHPA(nn.Module):
                 for _ in range(self.num_ema_groups)
             ])
 
+        if self.pooled_preview_residual_gain:
+            # A shared coarse lesion preview is made before the EMA channel
+            # split. It only modulates residual strength; the EMA mask itself
+            # is retained unchanged. Register this branch last so the seeded
+            # initialization of every pre-existing Star tensor is preserved.
+            self.preview_pool = nn.AvgPool2d(kernel_size=2, stride=2)
+            self.preview_dw = nn.Conv2d(
+                dim_in, dim_in, kernel_size=3, padding=1, groups=dim_in,
+            )
+            self.preview_head = nn.Conv2d(dim_in, 1, kernel_size=1)
+            # One zero-initialized scalar per EMA group gives an exact Star
+            # residual at initialization: 1 + tanh(0) * (2Q - 1) == 1.
+            self.preview_lambda = nn.Parameter(torch.zeros(self.num_ema_groups))
+            self.last_preview_logits = None
+
     def _ema_mask(self, x, coordinate_conv, local_conv, ema_norm,
                   group_index):
         """Return the EMA spatial mask for one GHPA channel group."""
@@ -2703,6 +2724,16 @@ class FourGroupEMAGHPA(nn.Module):
                 nn.init.zeros_(conv.bias)
 
     def forward(self, x):
+        preview = None
+        if self.pooled_preview_residual_gain:
+            preview_logits = self.preview_head(F.gelu(self.preview_dw(
+                self.preview_pool(x)
+            )))
+            self.last_preview_logits = preview_logits
+            preview = F.interpolate(
+                torch.sigmoid(preview_logits), size=x.shape[-2:],
+                mode='bilinear', align_corners=False,
+            )
         if self.pre_ema_dilation_rates is not None:
             pre_groups = torch.chunk(self.pre_ema_norm1(x), 4, dim=1)
             pre_filtered = [
@@ -2896,6 +2927,11 @@ class FourGroupEMAGHPA(nn.Module):
                             or self.pre_ema_group_pw_gelu_dw_projection
                         ) else group
                     )
+                    if self.pooled_preview_residual_gain:
+                        preview_gain = 1.0 + torch.tanh(
+                            self.preview_lambda[group_index]
+                        ) * (2.0 * preview - 1.0)
+                        residual_value = residual_value * preview_gain
                     reweighted_group = residual_base + alpha * residual_value
                     if (self.pooled_residual_parallel_last_group
                             and group_index == self.num_groups - 1):
@@ -6523,6 +6559,8 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion=False,
                  use_four_group_ema_ghpa_ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion=False,
                  use_four_group_ema_ghpa_post_residual_group_pw=False,
+                 use_four_group_ema_ghpa_pooled_preview_residual_gain=False,
+                 star_preview_loss_weight=0.0,
                  use_mca_bridge=False,
                  input_adaptive_multi_axis_ghpa=False,
                  input_adaptive_multi_axis_residual_gates=False,
@@ -7098,6 +7136,20 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_post_residual_group_pw cannot be '
                 'combined with the post-fusion tri-dilated residual'
             )
+        if (use_four_group_ema_ghpa_pooled_preview_residual_gain
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_preview_residual_gain '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_pooled_preview_residual_gain
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_pooled_preview_residual_gain '
+                'requires residual EMA gates'
+            )
+        if star_preview_loss_weight < 0:
+            raise ValueError('star_preview_loss_weight must be non-negative')
         if (use_four_group_ema_ghpa_residual_gates
                 and not use_four_group_ema_ghpa):
             raise ValueError(
@@ -8195,6 +8247,9 @@ class EGEUNet(nn.Module):
                         post_residual_group_pw=(
                             use_four_group_ema_ghpa_post_residual_group_pw
                         ),
+                        pooled_preview_residual_gain=(
+                            use_four_group_ema_ghpa_pooled_preview_residual_gain
+                        ),
                         local_dilation_rates=local_dilation_rates,
                         # Star's EMA local projector normally uses a 3x3
                         # depthwise convolution. This ablation enlarges only
@@ -9119,6 +9174,16 @@ class EGEUNet(nn.Module):
                 'use_ega_v2=True requires input height and width to be multiples '
                 f'of 32 and at least 64, got {height}x{width}'
             )
+
+    def star_preview_logits(self):
+        """Return the current forward's low-resolution Star preview logits."""
+        return tuple(
+            module.last_preview_logits
+            for module in self.modules()
+            if (isinstance(module, FourGroupEMAGHPA)
+                and module.pooled_preview_residual_gain
+                and module.last_preview_logits is not None)
+        )
 
     def forward(self, x):
         if self.use_ega_v2:

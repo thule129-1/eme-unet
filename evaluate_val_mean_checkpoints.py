@@ -1,9 +1,9 @@
-"""Re-evaluate trained runs using validation mean per-image Dice selection.
+"""Re-evaluate trained runs using a validation-based checkpoint selection.
 
-For every requested run directory, this script selects the checkpoint with the
-highest ``val_mean_per_image_dsc`` from its retained low-validation-loss
-candidates.  It then runs test inference once and writes a new per-image CSV;
-the original ``test_per_image_metrics.csv`` is never overwritten.
+For every requested run directory, this script selects a retained candidate by
+either highest ``val_mean_per_image_dsc`` or lowest ``val_loss``. It then runs
+test inference once and writes a new per-image CSV; the original
+``test_per_image_metrics.csv`` is never overwritten.
 """
 
 import argparse
@@ -24,8 +24,16 @@ from models.egeunet import EGEUNet
 from utils import GT_BceDiceLoss, myNormalize, myResize, myToTensor
 
 
-DEFAULT_OUTPUT_FILENAME = "test_per_image_metrics_val_mean_dsc.csv"
-DEFAULT_METADATA_FILENAME = "selected_checkpoint_val_mean_dsc.json"
+DEFAULT_FILENAMES = {
+    "val-mean-dsc": (
+        "test_per_image_metrics_val_mean_dsc.csv",
+        "selected_checkpoint_val_mean_dsc.json",
+    ),
+    "val-loss": (
+        "test_per_image_metrics_val_loss.csv",
+        "selected_checkpoint_val_loss.json",
+    ),
+}
 
 
 def parse_run_configuration(run_dir: Path) -> tuple[dict, str, int, int, float]:
@@ -87,8 +95,8 @@ def parse_run_configuration(run_dir: Path) -> tuple[dict, str, int, int, float]:
     return model_config, dataset, input_height, input_width, threshold
 
 
-def select_candidate(run_dir: Path) -> dict:
-    """Select the best retained candidate using validation mean per-image Dice."""
+def select_candidate(run_dir: Path, selection: str) -> dict:
+    """Select the best retained candidate under the requested policy."""
     candidates_path = run_dir / "candidate_validation_metrics.csv"
     if not candidates_path.is_file():
         raise FileNotFoundError(f"Missing candidate metrics: {candidates_path}")
@@ -108,14 +116,22 @@ def select_candidate(run_dir: Path) -> dict:
     if missing:
         raise ValueError(f"Missing columns in {candidates_path}: {sorted(missing)}")
 
-    selected = max(
-        candidates,
-        key=lambda row: (
-            float(row["val_mean_per_image_dsc"]),
-            -float(row["val_loss"]),
-            -int(row["epoch"]),
-        ),
-    )
+    if selection == "val-mean-dsc":
+        selected = max(
+            candidates,
+            key=lambda row: (
+                float(row["val_mean_per_image_dsc"]),
+                -float(row["val_loss"]),
+                -int(row["epoch"]),
+            ),
+        )
+    elif selection == "val-loss":
+        selected = min(
+            candidates,
+            key=lambda row: (float(row["val_loss"]), int(row["epoch"])),
+        )
+    else:
+        raise ValueError(f"Unsupported selection policy: {selection}")
     checkpoint_path = Path(selected["checkpoint_path"])
     if not checkpoint_path.is_file():
         raise FileNotFoundError(
@@ -159,8 +175,8 @@ def make_logger() -> logging.Logger:
 
 
 def evaluate_run(run_dir: Path, output_filename: str,
-                 metadata_filename: str, dry_run: bool) -> None:
-    selected = select_candidate(run_dir)
+                 metadata_filename: str, dry_run: bool, selection: str) -> None:
+    selected = select_candidate(run_dir, selection)
     model_config, dataset, input_height, input_width, threshold = (
         parse_run_configuration(run_dir)
     )
@@ -176,12 +192,10 @@ def evaluate_run(run_dir: Path, output_filename: str,
     if dry_run:
         return
 
-    if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is required because test_one_epoch uses CUDA tensors.")
-
     config = build_config(
         dataset, input_height, input_width, threshold, model_config, run_dir
     )
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dataset_test = NPY_datasets(
         config.data_path, config, split=config.test_split, return_id=True
     )
@@ -189,11 +203,11 @@ def evaluate_run(run_dir: Path, output_filename: str,
         dataset_test,
         batch_size=1,
         shuffle=False,
-        pin_memory=True,
+        pin_memory=device.type == "cuda",
         num_workers=config.num_workers,
         drop_last=False,
     )
-    model = EGEUNet(**config.model_config).cuda()
+    model = EGEUNet(**config.model_config).to(device)
     state_dict = torch.load(
         selected["checkpoint_path"], map_location="cpu", weights_only=True
     )
@@ -209,14 +223,17 @@ def evaluate_run(run_dir: Path, output_filename: str,
         metrics_path=str(output_path),
         save_outputs=False,
         model_name=(
-            f"epoch {selected['epoch']} selected by val mean per-image Dice"
+            f"epoch {selected['epoch']} selected by {selection}"
         ),
     )
     metadata = {
         "selection_policy": (
-            "max val_mean_per_image_dsc among retained low-validation-loss "
-            "candidates; ties: lower val_loss, then earlier epoch"
+            "max val_mean_per_image_dsc among retained candidates; ties: "
+            "lower val_loss, then earlier epoch"
+            if selection == "val-mean-dsc"
+            else "min val_loss among retained candidates; ties: earlier epoch"
         ),
+        "device": str(device),
         "dataset": dataset,
         "threshold": threshold,
         "selected_candidate": selected,
@@ -244,20 +261,29 @@ def main() -> None:
     )
     parser.add_argument(
         "--output-filename",
-        default=DEFAULT_OUTPUT_FILENAME,
-        help=f"New per-image metrics filename (default: {DEFAULT_OUTPUT_FILENAME}).",
+        default=None,
+        help="New per-image metrics filename (default depends on --selection).",
     )
     parser.add_argument(
         "--metadata-filename",
-        default=DEFAULT_METADATA_FILENAME,
-        help=f"Selection metadata filename (default: {DEFAULT_METADATA_FILENAME}).",
+        default=None,
+        help="Selection metadata filename (default depends on --selection).",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print selected checkpoints without loading models or writing files.",
     )
+    parser.add_argument(
+        "--selection",
+        choices=DEFAULT_FILENAMES,
+        default="val-mean-dsc",
+        help="Checkpoint selection criterion (default: val-mean-dsc).",
+    )
     args = parser.parse_args()
+    default_output, default_metadata = DEFAULT_FILENAMES[args.selection]
+    output_filename = args.output_filename or default_output
+    metadata_filename = args.metadata_filename or default_metadata
 
     if args.runs:
         run_dirs = [args.runs_root / name for name in args.runs]
@@ -275,9 +301,10 @@ def main() -> None:
             raise FileNotFoundError(f"Missing run directory: {run_dir}")
         evaluate_run(
             run_dir,
-            args.output_filename,
-            args.metadata_filename,
+            output_filename,
+            metadata_filename,
             args.dry_run,
+            args.selection,
         )
 
 

@@ -112,6 +112,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Star with a shared coarse lesion preview before the four-way EMA split.
+    # AvgPool -> DWConv -> GELU -> 1x1 creates a one-channel low-resolution
+    # lesion map. Its centred, zero-initialized per-group gain modulates the
+    # residual amplitude without multiplying a second sigmoid mask into EMA.
+    'star-four-ema-pooled-preview-residual-gain-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_pooled_preview_residual_gain': True,
+        'star_preview_loss_weight': 0.05,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Replace Star's final DWConv3x3 -> GELU -> PWConv fusion in every
     # four-group EMA GHPA block with a selective 3x3/5x5 depthwise fusion.
     # A global channel descriptor selects the receptive field per branch;
