@@ -158,6 +158,15 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Exact STAR ablation: retain every EMA branch, EGA v4, GAB, and the
+    # post-concat fusion order, changing only ldw's DWConv 3x3 to DWConv 5x5.
+    'star-four-ema-ldw-kernel5-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_ldw_kernel5': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep Star's residual EMA, EGA v4, GAB, and final ldw fusion unchanged.
     # Each EMA group retains its two [B,1,H,W] interactions, then mixes them
     # with a group-specific projection of one P=[1,C/4,8,8] prior shared by

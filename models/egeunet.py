@@ -1330,7 +1330,8 @@ class FourGroupEMAGHPA(nn.Module):
                  post_residual_group_pw=False,
                  pooled_preview_residual_gain=False,
                  local_dilation_rates=None,
-                 local_kernel_size=3):
+                 local_kernel_size=3,
+                 ldw_kernel_size=3):
         super().__init__()
         if num_groups <= 0 or dim_in <= 0 or dim_in % num_groups != 0:
             raise ValueError(
@@ -1341,6 +1342,11 @@ class FourGroupEMAGHPA(nn.Module):
                 or local_kernel_size <= 0 or local_kernel_size % 2 == 0):
             raise ValueError(
                 'local_kernel_size must be a positive odd integer'
+            )
+        if (not isinstance(ldw_kernel_size, int)
+                or ldw_kernel_size <= 0 or ldw_kernel_size % 2 == 0):
+            raise ValueError(
+                'ldw_kernel_size must be a positive odd integer'
             )
         if centered_residual_gates and not residual_gates:
             raise ValueError(
@@ -2029,6 +2035,7 @@ class FourGroupEMAGHPA(nn.Module):
             )
         self.local_dilation_rates = tuple(local_dilation_rates)
         self.local_kernel_size = local_kernel_size
+        self.ldw_kernel_size = ldw_kernel_size
         if pre_ema_dilated_1257 and pre_ema_dilation_rates is not None:
             raise ValueError(
                 'pre_ema_dilated_1257 and pre_ema_dilation_rates are '
@@ -2457,7 +2464,9 @@ class FourGroupEMAGHPA(nn.Module):
             else:
                 self.ldw = nn.Sequential(
                     nn.Conv2d(
-                        fusion_channels, fusion_channels, kernel_size=3, padding=1,
+                        fusion_channels, fusion_channels,
+                        kernel_size=self.ldw_kernel_size,
+                        padding=self.ldw_kernel_size // 2,
                         groups=fusion_channels,
                     ),
                     nn.GELU(),
@@ -6561,6 +6570,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_local_depthwise_first=False,
                  use_four_group_ema_ghpa_local_dense_conv3x3=False,
                  use_four_group_ema_ghpa_local_kernel5=False,
+                 use_four_group_ema_ghpa_ldw_kernel5=False,
                  use_four_group_ema_ghpa_pre_dilated_1257=False,
                  use_four_group_ema_ghpa_pre_dilated_stage_aware=False,
                  use_four_group_ema_ghpa_stage_aware_dilation=False,
@@ -7201,6 +7211,18 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_residual_spatial_addition cannot be '
                 'combined with use_four_group_ema_ghpa_centered_residual_gates'
+            )
+        if (use_four_group_ema_ghpa_ldw_kernel5
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_ldw_kernel5 requires '
+                'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_ldw_kernel5
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_ldw_kernel5 requires '
+                'use_four_group_ema_ghpa_residual_gates=True'
             )
         if (use_four_group_ema_ghpa_group_scalar_residual_alpha
                 and not use_four_group_ema_ghpa_residual_gates):
@@ -8307,6 +8329,11 @@ class EGEUNet(nn.Module):
                         local_kernel_size=(
                             5 if use_four_group_ema_ghpa_local_kernel5 else 3
                         ),
+                        # This changes only Star's final post-concat ldw
+                        # spatial kernel. EMA-local branches remain 3x3.
+                        ldw_kernel_size=(
+                            5 if use_four_group_ema_ghpa_ldw_kernel5 else 3
+                        ),
                         original_x4_local_branch=(
                             use_four_group_ema_ghpa_original_x4_local_branch
                         ),
@@ -9123,24 +9150,29 @@ class EGEUNet(nn.Module):
         encoder/decoder/GAB/EGA parameter initialization.
         """
         def initialize_ema_replacement(ema):
-            """Initialize a kernel-size EMA ablation without shifting peers.
+            """Initialize kernel-size ablations without shifting Star peers.
 
-            A 5x5 DWConv samples more random values than the Star 3x3
-            counterpart. Initialize the changed convolution in a nested RNG
+            A 5x5 DWConv samples more random values than its Star 3x3
+            counterpart. Initialize every changed DWConv in a nested RNG
             fork, then consume exactly the reference 3x3 draw count on the
             parent stream. Every later same-shaped PW/fusion tensor therefore
             receives the identical seeded initialization as Star.
             """
-            if ema.local_kernel_size == 3:
+            changed_kernel_sizes = {
+                size for size in (
+                    ema.local_kernel_size,
+                    ema.ldw_kernel_size,
+                ) if size != 3
+            }
+            if not changed_kernel_sizes:
                 ema.apply(self._init_weights)
             else:
                 def apply_with_kernel_rng_isolation(module):
                     for child_module in module.children():
                         apply_with_kernel_rng_isolation(child_module)
                     if (isinstance(module, nn.Conv2d)
-                            and module.kernel_size == (
-                                ema.local_kernel_size, ema.local_kernel_size
-                            )):
+                            and module.kernel_size[0] in changed_kernel_sizes
+                            and module.kernel_size[1] in changed_kernel_sizes):
                         with torch.random.fork_rng(devices=[]):
                             self._init_weights(module)
                         # Advance the parent RNG exactly as the replaced 3x3
