@@ -1273,9 +1273,14 @@ class FourGroupEMAGHPA(nn.Module):
     generator begins at one, leaving the ordinary residual EMA unchanged.
     Its residual alpha can also be reduced from one value per channel to one
     zero-initialized scalar per EMA group.
+    The local spatial feature already computed for EMA-mask construction can
+    additionally be injected through a zero-initialized, channel-wise beta.
+    This retains the residual-EMA identity at initialization while exposing
+    the local ``PW -> GELU -> DW`` feature to downstream fusion.
     """
 
     def __init__(self, dim_in, dim_out, residual_gates=False,
+                 residual_spatial_addition=False,
                  group_scalar_residual_alpha=False,
                  residual_value_projection=False,
                  masked_value_pw_gelu_dw=False,
@@ -1340,6 +1345,15 @@ class FourGroupEMAGHPA(nn.Module):
         if centered_residual_gates and not residual_gates:
             raise ValueError(
                 'centered_residual_gates requires residual_gates=True'
+            )
+        if residual_spatial_addition and not residual_gates:
+            raise ValueError(
+                'residual_spatial_addition requires residual_gates=True'
+            )
+        if residual_spatial_addition and centered_residual_gates:
+            raise ValueError(
+                'residual_spatial_addition cannot be combined with '
+                'centered_residual_gates'
             )
         if group_scalar_residual_alpha and not residual_gates:
             raise ValueError(
@@ -1873,6 +1887,7 @@ class FourGroupEMAGHPA(nn.Module):
         group_channels = ema_group_channels
         self.num_groups = num_groups
         self.residual_gates = residual_gates
+        self.residual_spatial_addition = residual_spatial_addition
         self.group_scalar_residual_alpha = group_scalar_residual_alpha
         self.residual_value_projection = residual_value_projection
         self.masked_value_pw_gelu_dw = masked_value_pw_gelu_dw
@@ -2200,6 +2215,13 @@ class FourGroupEMAGHPA(nn.Module):
                 self.residual_alpha = nn.Parameter(
                     torch.zeros(alpha_shape)
                 )
+            if self.residual_spatial_addition:
+                # The local spatial EMA branch is already evaluated to form
+                # the mask. beta starts at zero, hence Yi == Xi at startup
+                # (the usual residual alpha also starts at zero).
+                self.local_feature_beta = nn.Parameter(torch.zeros(
+                    self.num_ema_groups, ema_group_channels, 1, 1
+                ))
         if self.paired_ema_pxy_fusion:
             pair_channels = dim_in // 2
             self.pair_norms = nn.ModuleList([
@@ -2669,8 +2691,8 @@ class FourGroupEMAGHPA(nn.Module):
             self.last_preview_logits = None
 
     def _ema_mask(self, x, coordinate_conv, local_conv, ema_norm,
-                  group_index):
-        """Return the EMA spatial mask for one GHPA channel group."""
+                  group_index, return_local_feature=False):
+        """Return one EMA mask, optionally with its reused local feature."""
         batch, channels, height, width = x.shape
 
         # Directional global pooling and the EMA coordinate branch.
@@ -2696,7 +2718,8 @@ class FourGroupEMAGHPA(nn.Module):
             batch, 1, height, width
         )
         if not self.shared_p_prior_interaction_channel_mask:
-            return (interaction_1 + interaction_2).sigmoid()
+            mask = (interaction_1 + interaction_2).sigmoid()
+            return (mask, x2) if return_local_feature else mask
 
         # P is shared only as the source prior. The projector below is
         # group-specific, so each EMA group obtains its own Fi.
@@ -2710,9 +2733,10 @@ class FourGroupEMAGHPA(nn.Module):
         mask_input = torch.cat(
             (interaction_1, interaction_2, prior_feature), dim=1
         )
-        return self.shared_p_prior_mask_mixers[group_index](
+        mask = self.shared_p_prior_mask_mixers[group_index](
             self.shared_p_prior_mask_norms[group_index](mask_input)
         ).sigmoid()
+        return (mask, x2) if return_local_feature else mask
 
     def reset_dynamic_channel_residual_amplitudes(self):
         """Make every adaptive EMA channel amplitude exactly one."""
@@ -2876,9 +2900,14 @@ class FourGroupEMAGHPA(nn.Module):
                 ](group)
             else:
                 ema_group = group
-            mask = self._ema_mask(
-                ema_group, coordinate_conv, local_conv, ema_norm, group_index
+            mask_result = self._ema_mask(
+                ema_group, coordinate_conv, local_conv, ema_norm, group_index,
+                return_local_feature=self.residual_spatial_addition,
             )
+            if self.residual_spatial_addition:
+                mask, local_feature = mask_result
+            else:
+                mask = mask_result
             # As in official EMA, the mask reweights the EMA input feature,
             # not either intermediate feature path. Here that input is the
             # pre-projected group when pre_ema_group_projection is enabled.
@@ -2933,6 +2962,10 @@ class FourGroupEMAGHPA(nn.Module):
                         ) * (2.0 * preview - 1.0)
                         residual_value = residual_value * preview_gain
                     reweighted_group = residual_base + alpha * residual_value
+                    if self.residual_spatial_addition:
+                        reweighted_group = reweighted_group + (
+                            self.local_feature_beta[group_index] * local_feature
+                        )
                     if (self.pooled_residual_parallel_last_group
                             and group_index == self.num_groups - 1):
                         pooled_group = F.avg_pool2d(
@@ -6509,6 +6542,7 @@ class EGEUNet(nn.Module):
                  use_eight_group_ema_ghpa_highest_channel_stage=False,
                  use_two_group_ema_ghpa_low_channel_stages=False,
                  use_four_group_ema_ghpa_residual_gates=False,
+                 use_four_group_ema_ghpa_residual_spatial_addition=False,
                  use_four_group_ema_ghpa_group_scalar_residual_alpha=False,
                  use_four_group_ema_ghpa_spatial_residual_alpha=False,
                  use_four_group_ema_ghpa_shared_spatial_residual_alpha=False,
@@ -7155,6 +7189,18 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_residual_gates requires '
                 'use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_residual_spatial_addition
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_residual_spatial_addition requires '
+                'use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_residual_spatial_addition
+                and use_four_group_ema_ghpa_centered_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_residual_spatial_addition cannot be '
+                'combined with use_four_group_ema_ghpa_centered_residual_gates'
             )
         if (use_four_group_ema_ghpa_group_scalar_residual_alpha
                 and not use_four_group_ema_ghpa_residual_gates):
@@ -8137,6 +8183,9 @@ class EGEUNet(nn.Module):
                     replacement = FourGroupEMAGHPA(
                         dim_in, dim_out,
                         residual_gates=use_four_group_ema_ghpa_residual_gates,
+                        residual_spatial_addition=(
+                            use_four_group_ema_ghpa_residual_spatial_addition
+                        ),
                         group_scalar_residual_alpha=(
                             use_four_group_ema_ghpa_group_scalar_residual_alpha
                         ),

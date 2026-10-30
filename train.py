@@ -112,6 +112,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # STAR adds the already-computed EMA local spatial feature through a
+    # channel-wise beta initialized to zero:
+    # Yi = Xi + alpha_i * Xi * Mi + beta_i * Hi,
+    # Hi = DWConv3x3(GELU(Conv1x1(Xi))). The mask, EGA, GAB, and ordinary
+    # post-concat fusion all remain unchanged.
+    'star-four-ema-residual-spatial-addition-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_residual_spatial_addition': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Star with a shared coarse lesion preview before the four-way EMA split.
     # AvgPool -> DWConv -> GELU -> 1x1 creates a one-channel low-resolution
     # lesion map. Its centred, zero-initialized per-group gain modulates the
