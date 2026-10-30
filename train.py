@@ -112,6 +112,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Star with a wider spatial EMA projector. Each of the four residual EMA
+    # groups retains its PWConv -> GELU branch, but its local depthwise
+    # convolution changes from 3x3 to 5x5. Coordinate gates, residual alpha,
+    # GHPA fusion, GAB, and EGA v4 channel-wise alpha are unchanged.
+    'star-four-ema-pw-gelu-dw-kernel5-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_local_kernel5': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Keep Star's residual EMA, EGA v4, GAB, and final ldw fusion unchanged.
     # Each EMA group retains its two [B,1,H,W] interactions, then mixes them
     # with a group-specific projection of one P=[1,C/4,8,8] prior shared by

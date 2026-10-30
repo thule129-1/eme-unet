@@ -1178,14 +1178,15 @@ class FourGroupEMAGHPA(nn.Module):
     The input is split into four channel groups as in the paper GHPA. Each
     group independently creates an EMA-style, input-adaptive spatial mask:
     coordinate gates form one feature path and a pointwise -> GELU ->
-    depthwise-3x3 path forms the local feature path. The two paths generate
+    depthwise local-spatial path (3x3 by default) forms the other. The two
+    paths generate
     the cross-spatial mask, which reweights the original group feature.
 
     By default the input is divided into GHPA's four semantic groups. The
     optional eight-group variant uses finer, independent EMA groups instead.
     The EMA modules have independent weights. Their local branch can use
-    either pointwise -> GELU -> depthwise-3x3 (default), the reversed
-    depthwise-3x3 -> GELU -> pointwise order, or a single dense 3x3
+    either pointwise -> GELU -> depthwise local-spatial convolution (3x3 by
+    default), the reversed depthwise -> GELU -> pointwise order, or a single dense 3x3
     convolution without an activation; each group can also have an
     independent local dilation rate. Optionally, the fourth group can retain
     the paper GHPA's local pointwise -> GELU -> depthwise-3x3 branch, or use
@@ -1263,12 +1264,18 @@ class FourGroupEMAGHPA(nn.Module):
                  ema_local_pw_gelu_dilated_dw_1257_pw_dense_fusion=False,
                  ema_local_pw_gelu_dw_pw_dense_gelu_dw_fusion=False,
                  post_residual_group_pw=False,
-                 local_dilation_rates=None):
+                 local_dilation_rates=None,
+                 local_kernel_size=3):
         super().__init__()
         if num_groups <= 0 or dim_in <= 0 or dim_in % num_groups != 0:
             raise ValueError(
                 'FourGroupEMAGHPA requires a positive dim_in divisible by '
                 'num_groups'
+            )
+        if (not isinstance(local_kernel_size, int)
+                or local_kernel_size <= 0 or local_kernel_size % 2 == 0):
+            raise ValueError(
+                'local_kernel_size must be a positive odd integer'
             )
         if centered_residual_gates and not residual_gates:
             raise ValueError(
@@ -1901,6 +1908,11 @@ class FourGroupEMAGHPA(nn.Module):
                 'local_dense_conv3x3 and local_depthwise_first are '
                 'mutually exclusive'
             )
+        if local_dense_conv3x3 and local_kernel_size != 3:
+            raise ValueError(
+                'local_dense_conv3x3 requires local_kernel_size=3; '
+                'the configurable local kernel applies to depthwise EMA paths'
+            )
         self.num_pxy_groups = (
             3 if direct_shared_pxy_last_three_groups
             else 2 if (residual_shared_pxy_last_two_groups
@@ -1922,6 +1934,7 @@ class FourGroupEMAGHPA(nn.Module):
                 'EMA group'
             )
         self.local_dilation_rates = tuple(local_dilation_rates)
+        self.local_kernel_size = local_kernel_size
         if pre_ema_dilated_1257 and pre_ema_dilation_rates is not None:
             raise ValueError(
                 'pre_ema_dilated_1257 and pre_ema_dilation_rates are '
@@ -1967,18 +1980,21 @@ class FourGroupEMAGHPA(nn.Module):
             for _ in range(self.num_ema_groups)
         ])
         def make_local_branch(dilation):
+            local_padding = dilation * (self.local_kernel_size // 2)
             if self.local_dense_conv3x3:
                 # Deliberately no following activation: this is the direct
                 # dense-Conv3x3 ablation of the PW -> GELU -> DW projector.
                 return nn.Conv2d(
-                    ema_group_channels, ema_group_channels, kernel_size=3,
-                    padding=dilation, dilation=dilation,
+                    ema_group_channels, ema_group_channels,
+                    kernel_size=self.local_kernel_size,
+                    padding=local_padding, dilation=dilation,
                 )
             if self.local_depthwise_first:
                 return nn.Sequential(
                     nn.Conv2d(
-                        ema_group_channels, ema_group_channels, kernel_size=3,
-                        padding=dilation, dilation=dilation,
+                        ema_group_channels, ema_group_channels,
+                        kernel_size=self.local_kernel_size,
+                        padding=local_padding, dilation=dilation,
                         groups=ema_group_channels,
                     ),
                     nn.GELU(),
@@ -1988,8 +2004,9 @@ class FourGroupEMAGHPA(nn.Module):
                 nn.Conv2d(ema_group_channels, ema_group_channels, kernel_size=1),
                 nn.GELU(),
                 nn.Conv2d(
-                    ema_group_channels, ema_group_channels, kernel_size=3,
-                    padding=dilation, dilation=dilation,
+                    ema_group_channels, ema_group_channels,
+                    kernel_size=self.local_kernel_size,
+                    padding=local_padding, dilation=dilation,
                     groups=ema_group_channels,
                 ),
             )
@@ -6392,6 +6409,7 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_centered_residual_gates=False,
                  use_four_group_ema_ghpa_local_depthwise_first=False,
                  use_four_group_ema_ghpa_local_dense_conv3x3=False,
+                 use_four_group_ema_ghpa_local_kernel5=False,
                  use_four_group_ema_ghpa_pre_dilated_1257=False,
                  use_four_group_ema_ghpa_pre_dilated_stage_aware=False,
                  use_four_group_ema_ghpa_stage_aware_dilation=False,
@@ -7748,11 +7766,23 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_local_dense_conv3x3 requires '
                 'use_four_group_ema_ghpa=True'
             )
+        if (use_four_group_ema_ghpa_local_kernel5
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_local_kernel5 requires '
+                'use_four_group_ema_ghpa=True'
+            )
         if (use_four_group_ema_ghpa_local_dense_conv3x3
                 and use_four_group_ema_ghpa_local_depthwise_first):
             raise ValueError(
                 'use_four_group_ema_ghpa_local_dense_conv3x3 cannot be '
                 'combined with use_four_group_ema_ghpa_local_depthwise_first'
+            )
+        if (use_four_group_ema_ghpa_local_kernel5
+                and use_four_group_ema_ghpa_local_dense_conv3x3):
+            raise ValueError(
+                'use_four_group_ema_ghpa_local_kernel5 cannot be combined '
+                'with use_four_group_ema_ghpa_local_dense_conv3x3'
             )
         if (use_four_group_ema_ghpa_pre_dilated_1257
                 and not use_four_group_ema_ghpa):
@@ -8081,6 +8111,13 @@ class EGEUNet(nn.Module):
                             use_four_group_ema_ghpa_post_residual_group_pw
                         ),
                         local_dilation_rates=local_dilation_rates,
+                        # Star's EMA local projector normally uses a 3x3
+                        # depthwise convolution. This ablation enlarges only
+                        # that spatial kernel; coordinate gates and output
+                        # fusion remain unchanged.
+                        local_kernel_size=(
+                            5 if use_four_group_ema_ghpa_local_kernel5 else 3
+                        ),
                         original_x4_local_branch=(
                             use_four_group_ema_ghpa_original_x4_local_branch
                         ),
@@ -8896,6 +8933,39 @@ class EGEUNet(nn.Module):
         a fork, so it learns from a valid seed without perturbing common
         encoder/decoder/GAB/EGA parameter initialization.
         """
+        def initialize_ema_replacement(ema):
+            """Initialize a kernel-size EMA ablation without shifting peers.
+
+            A 5x5 DWConv samples more random values than the Star 3x3
+            counterpart. Initialize the changed convolution in a nested RNG
+            fork, then consume exactly the reference 3x3 draw count on the
+            parent stream. Every later same-shaped PW/fusion tensor therefore
+            receives the identical seeded initialization as Star.
+            """
+            if ema.local_kernel_size == 3:
+                ema.apply(self._init_weights)
+                return
+
+            def apply_with_kernel_rng_isolation(module):
+                for child_module in module.children():
+                    apply_with_kernel_rng_isolation(child_module)
+                if (isinstance(module, nn.Conv2d)
+                        and module.kernel_size == (
+                            ema.local_kernel_size, ema.local_kernel_size
+                        )):
+                    with torch.random.fork_rng(devices=[]):
+                        self._init_weights(module)
+                    # Advance the parent RNG exactly as the replaced 3x3
+                    # weight initializer would have done. Bias initialization
+                    # is deterministic, so it consumes no random values.
+                    module.weight.new_empty(
+                        (*module.weight.shape[:-2], 3, 3)
+                    ).normal_()
+                else:
+                    self._init_weights(module)
+
+            apply_with_kernel_rng_isolation(ema)
+
         def apply_recursively(module):
             for child in module.children():
                 if isinstance(child, StarPostFusionTriDilatedDualPoolRawResidualGHPA):
@@ -8906,14 +8976,14 @@ class EGEUNet(nn.Module):
                     # this fork together with its wrapped Star block, so it
                     # cannot perturb later baseline module initialization.
                     with torch.random.fork_rng(devices=[]):
-                        child.star.apply(self._init_weights)
+                        initialize_ema_replacement(child.star)
                         child.tridilated_gate.apply(self._init_weights)
                     child.star.reset_dynamic_channel_residual_amplitudes()
                 elif isinstance(child, FourGroupEMAGHPA):
                     shadow = shadows[id(child)]
                     shadow.apply(self._init_weights)
                     with torch.random.fork_rng(devices=[]):
-                        child.apply(self._init_weights)
+                        initialize_ema_replacement(child)
                     child.reset_dynamic_channel_residual_amplitudes()
                     if child.original_x4_local_branch:
                         # The hybrid retains these paper-GHPA computations.
