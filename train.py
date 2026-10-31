@@ -1759,6 +1759,12 @@ def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
     if not 0.0 <= args.small_lesion_alpha <= 1.0:
         raise ValueError('small_lesion_alpha must be in [0, 1]')
+    if (args.no_size_aware_group_balance
+            and not args.size_aware_tversky_loss):
+        raise ValueError(
+            '--no-size-aware-group-balance requires '
+            '--size-aware-tversky-loss'
+        )
     tversky_loss_flags = (
         args.size_aware_tversky_loss,
         args.bce_tversky_loss,
@@ -1807,6 +1813,7 @@ def configure_run(config, args):
             small_alpha=args.small_lesion_alpha,
             small_beta=1.0 - args.small_lesion_alpha,
             boundary_weight=boundary_weight,
+            group_balance=not args.no_size_aware_group_balance,
         )
     elif args.bce_tversky_loss:
         config.criterion = GT_BceTverskyLoss(
@@ -2168,6 +2175,14 @@ if __name__ == '__main__':
             'False-positive Tversky penalty for small lesions when '
             '--size-aware-tversky-loss is enabled; beta is always set to '
             '1 - alpha. Defaults to 0.7.'
+        ),
+    )
+    parser.add_argument(
+        '--no-size-aware-group-balance', action='store_true',
+        help=(
+            'With --size-aware-tversky-loss, average per-image losses across '
+            'the batch instead of weighting small- and large-lesion groups '
+            'equally.'
         ),
     )
     parser.add_argument(

@@ -399,7 +399,8 @@ class BceSizeAwareTverskyLoss(nn.Module):
     """Apply group-balanced BCE plus size-aware Tversky loss."""
     def __init__(
             self, wb=1, wt=1, small_lesion_threshold=0.05,
-            small_alpha=0.7, small_beta=0.3, smooth=1.0):
+            small_alpha=0.7, small_beta=0.3, smooth=1.0,
+            group_balance=True):
         super().__init__()
         if not 0 < small_lesion_threshold <= 1:
             raise ValueError('small_lesion_threshold must be in (0, 1]')
@@ -415,6 +416,7 @@ class BceSizeAwareTverskyLoss(nn.Module):
         self.small_alpha = small_alpha
         self.small_beta = small_beta
         self.smooth = smooth
+        self.group_balance = group_balance
 
     def forward(self, pred, target):
         if pred.shape != target.shape:
@@ -448,6 +450,9 @@ class BceSizeAwareTverskyLoss(nn.Module):
         )
         overlap_loss = torch.where(is_small_lesion, tversky_loss, dice_loss)
         per_image_loss = self.wb * bce_loss + self.wt * overlap_loss
+        if not self.group_balance:
+            return per_image_loss.mean()
+
         small_weight = is_small_lesion.to(per_image_loss.dtype)
         large_weight = 1.0 - small_weight
         small_loss = (per_image_loss * small_weight).sum() / (
@@ -582,7 +587,7 @@ class GT_BceSizeAwareTverskyLoss(nn.Module):
     def __init__(
             self, wb=1, wt=1, small_lesion_threshold=0.05,
             small_alpha=0.7, small_beta=0.3,
-            boundary_weight=0.0, boundary_radius=1):
+            boundary_weight=0.0, boundary_radius=1, group_balance=True):
         super().__init__()
         if boundary_weight < 0:
             raise ValueError('boundary_weight must be non-negative')
@@ -592,6 +597,7 @@ class GT_BceSizeAwareTverskyLoss(nn.Module):
             small_lesion_threshold=small_lesion_threshold,
             small_alpha=small_alpha,
             small_beta=small_beta,
+            group_balance=group_balance,
         )
         self.boundary_bcedice = BceDiceLoss(wb=1, wd=1)
         self.boundary_weight = boundary_weight
