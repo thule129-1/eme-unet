@@ -158,15 +158,6 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
-    # Exact STAR ablation: retain every EMA branch, EGA v4, GAB, and the
-    # post-concat fusion order, changing only ldw's DWConv 3x3 to DWConv 5x5.
-    'star-four-ema-ldw-kernel5-ega-v4-channelwise-alpha': {
-        'use_four_group_ema_ghpa': True,
-        'use_four_group_ema_ghpa_residual_gates': True,
-        'use_four_group_ema_ghpa_ldw_kernel5': True,
-        'use_ega_v4': True,
-        'use_ega_v4_channelwise_alpha': True,
-    },
     # Keep Star's residual EMA, EGA v4, GAB, and final ldw fusion unchanged.
     # Each EMA group retains its two [B,1,H,W] interactions, then mixes them
     # with a group-specific projection of one P=[1,C/4,8,8] prior shared by
@@ -1766,6 +1757,17 @@ ABLATION_OPTIONS['gsab-cross-3x3-local-shared'] = (
 
 def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
+    if not 0.0 <= args.small_lesion_alpha <= 1.0:
+        raise ValueError('small_lesion_alpha must be in [0, 1]')
+    tversky_loss_flags = (
+        args.size_aware_tversky_loss,
+        args.bce_tversky_loss,
+        args.bce_focal_tversky_loss,
+    )
+    if sum(tversky_loss_flags) > 1:
+        raise ValueError(
+            'Select only one BCE + Tversky loss variant'
+        )
     if (args.ega_split_sequential_context
             and args.ega_split_post_cbam_dilation):
         raise ValueError(
@@ -1797,7 +1799,24 @@ def configure_run(config, args):
     boundary_weight = (
         args.boundary_loss_weight if args.boundary_supervision else 0.0
     )
-    if getattr(args, 'bce_focal_tversky_loss', False):
+    if args.size_aware_tversky_loss:
+        config.criterion = GT_BceSizeAwareTverskyLoss(
+            wb=1,
+            wt=1,
+            small_lesion_threshold=0.05,
+            small_alpha=args.small_lesion_alpha,
+            small_beta=1.0 - args.small_lesion_alpha,
+            boundary_weight=boundary_weight,
+        )
+    elif args.bce_tversky_loss:
+        config.criterion = GT_BceTverskyLoss(
+            wb=1,
+            wt=1,
+            alpha=0.3,
+            beta=0.7,
+            boundary_weight=boundary_weight,
+        )
+    elif args.bce_focal_tversky_loss:
         config.criterion = GT_BceFocalTverskyLoss(
             wb=1,
             wf=1,
@@ -2131,6 +2150,32 @@ if __name__ == '__main__':
         help=(
             'Ablate EGA v4 with one identity-initialized residual alpha per '
             'encoder channel at E1 and E2. This implies --ega-v4.'
+        ),
+    )
+    parser.add_argument(
+        '--size-aware-tversky-loss', action='store_true',
+        help=(
+            'Use group-balanced BCE + Tversky: images whose binarized '
+            'ground-truth lesion covers less than 5 percent use '
+            'alpha_FP=0.7 and beta_FN=0.3; other images use the original '
+            'BCE + Dice formula. Applied to the output and all five deep-'
+            'supervision heads.'
+        ),
+    )
+    parser.add_argument(
+        '--small-lesion-alpha', type=float, default=0.7,
+        help=(
+            'False-positive Tversky penalty for small lesions when '
+            '--size-aware-tversky-loss is enabled; beta is always set to '
+            '1 - alpha. Defaults to 0.7.'
+        ),
+    )
+    parser.add_argument(
+        '--bce-tversky-loss', action='store_true',
+        help=(
+            'Replace Dice in the default BCE + Dice criterion with Tversky '
+            '(alpha_FP=0.3, beta_FN=0.7), applied to the output and all '
+            'five deep-supervision heads.'
         ),
     )
     parser.add_argument(

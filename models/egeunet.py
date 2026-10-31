@@ -1330,8 +1330,7 @@ class FourGroupEMAGHPA(nn.Module):
                  post_residual_group_pw=False,
                  pooled_preview_residual_gain=False,
                  local_dilation_rates=None,
-                 local_kernel_size=3,
-                 ldw_kernel_size=3):
+                 local_kernel_size=3):
         super().__init__()
         if num_groups <= 0 or dim_in <= 0 or dim_in % num_groups != 0:
             raise ValueError(
@@ -1342,11 +1341,6 @@ class FourGroupEMAGHPA(nn.Module):
                 or local_kernel_size <= 0 or local_kernel_size % 2 == 0):
             raise ValueError(
                 'local_kernel_size must be a positive odd integer'
-            )
-        if (not isinstance(ldw_kernel_size, int)
-                or ldw_kernel_size <= 0 or ldw_kernel_size % 2 == 0):
-            raise ValueError(
-                'ldw_kernel_size must be a positive odd integer'
             )
         if centered_residual_gates and not residual_gates:
             raise ValueError(
@@ -2035,7 +2029,6 @@ class FourGroupEMAGHPA(nn.Module):
             )
         self.local_dilation_rates = tuple(local_dilation_rates)
         self.local_kernel_size = local_kernel_size
-        self.ldw_kernel_size = ldw_kernel_size
         if pre_ema_dilated_1257 and pre_ema_dilation_rates is not None:
             raise ValueError(
                 'pre_ema_dilated_1257 and pre_ema_dilation_rates are '
@@ -2465,8 +2458,7 @@ class FourGroupEMAGHPA(nn.Module):
                 self.ldw = nn.Sequential(
                     nn.Conv2d(
                         fusion_channels, fusion_channels,
-                        kernel_size=self.ldw_kernel_size,
-                        padding=self.ldw_kernel_size // 2,
+                        kernel_size=3, padding=1,
                         groups=fusion_channels,
                     ),
                     nn.GELU(),
@@ -6570,7 +6562,6 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_local_depthwise_first=False,
                  use_four_group_ema_ghpa_local_dense_conv3x3=False,
                  use_four_group_ema_ghpa_local_kernel5=False,
-                 use_four_group_ema_ghpa_ldw_kernel5=False,
                  use_four_group_ema_ghpa_pre_dilated_1257=False,
                  use_four_group_ema_ghpa_pre_dilated_stage_aware=False,
                  use_four_group_ema_ghpa_stage_aware_dilation=False,
@@ -7211,18 +7202,6 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_residual_spatial_addition cannot be '
                 'combined with use_four_group_ema_ghpa_centered_residual_gates'
-            )
-        if (use_four_group_ema_ghpa_ldw_kernel5
-                and not use_four_group_ema_ghpa):
-            raise ValueError(
-                'use_four_group_ema_ghpa_ldw_kernel5 requires '
-                'use_four_group_ema_ghpa=True'
-            )
-        if (use_four_group_ema_ghpa_ldw_kernel5
-                and not use_four_group_ema_ghpa_residual_gates):
-            raise ValueError(
-                'use_four_group_ema_ghpa_ldw_kernel5 requires '
-                'use_four_group_ema_ghpa_residual_gates=True'
             )
         if (use_four_group_ema_ghpa_group_scalar_residual_alpha
                 and not use_four_group_ema_ghpa_residual_gates):
@@ -8329,11 +8308,6 @@ class EGEUNet(nn.Module):
                         local_kernel_size=(
                             5 if use_four_group_ema_ghpa_local_kernel5 else 3
                         ),
-                        # This changes only Star's final post-concat ldw
-                        # spatial kernel. EMA-local branches remain 3x3.
-                        ldw_kernel_size=(
-                            5 if use_four_group_ema_ghpa_ldw_kernel5 else 3
-                        ),
                         original_x4_local_branch=(
                             use_four_group_ema_ghpa_original_x4_local_branch
                         ),
@@ -9161,7 +9135,6 @@ class EGEUNet(nn.Module):
             changed_kernel_sizes = {
                 size for size in (
                     ema.local_kernel_size,
-                    ema.ldw_kernel_size,
                 ) if size != 3
             }
             if not changed_kernel_sizes:
