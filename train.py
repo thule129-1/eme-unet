@@ -1770,6 +1770,7 @@ def configure_run(config, args):
         args.four_group_tversky_loss,
         args.four_group_extreme_tversky_loss,
         args.four_group_extreme_strong_tversky_loss,
+        args.extreme_10_50_tversky_loss,
         args.bce_tversky_loss,
         args.bce_focal_tversky_loss,
     )
@@ -1808,7 +1809,13 @@ def configure_run(config, args):
     boundary_weight = (
         args.boundary_loss_weight if args.boundary_supervision else 0.0
     )
-    if args.four_group_extreme_strong_tversky_loss:
+    if args.extreme_10_50_tversky_loss:
+        config.criterion = GT_BceExtremeSizeTverskyLoss(
+            wb=1,
+            wt=1,
+            boundary_weight=boundary_weight,
+        )
+    elif args.four_group_extreme_strong_tversky_loss:
         config.criterion = GT_BceFourGroupTverskyLoss(
             wb=1,
             wt=1,
@@ -2224,6 +2231,16 @@ if __name__ == '__main__':
             '31.852722 percent, and alpha_FP=0.4 at or above 31.852722 '
             'percent. Applied to the output and all five deep-supervision '
             'heads.'
+        ),
+    )
+    parser.add_argument(
+        '--extreme-10-50-tversky-loss', action='store_true',
+        help=(
+            'Use no-group-balance BCE + Tversky(alpha_FP=0.6, beta_FN=0.4) '
+            'below 10-percent ground-truth lesion coverage, original BCE + '
+            'Dice from 10 to below 50 percent, and BCE + '
+            'Tversky(alpha_FP=0.4, beta_FN=0.6) at or above 50 percent. '
+            'Applied to the output and all five deep-supervision heads.'
         ),
     )
     parser.add_argument(
