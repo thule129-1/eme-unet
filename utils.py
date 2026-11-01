@@ -470,6 +470,70 @@ class BceSizeAwareTverskyLoss(nn.Module):
         )
 
 
+class BceBlendedSmallTverskyLoss(nn.Module):
+    """Blend Dice and Tversky only for small lesions, without group balance."""
+    def __init__(
+            self, wb=1, wo=1, small_lesion_threshold=0.05,
+            small_alpha=0.6, tversky_weight=0.25, smooth=1.0):
+        super().__init__()
+        if not 0 < small_lesion_threshold <= 1:
+            raise ValueError('small_lesion_threshold must be in (0, 1]')
+        if not 0 <= small_alpha <= 1:
+            raise ValueError('small_alpha must be in [0, 1]')
+        if not 0 <= tversky_weight <= 1:
+            raise ValueError('tversky_weight must be in [0, 1]')
+        if smooth <= 0:
+            raise ValueError('smooth must be positive')
+        self.wb = wb
+        self.wo = wo
+        self.small_lesion_threshold = small_lesion_threshold
+        self.small_alpha = small_alpha
+        self.small_beta = 1.0 - small_alpha
+        self.tversky_weight = tversky_weight
+        self.smooth = smooth
+
+    def forward(self, pred, target):
+        if pred.shape != target.shape:
+            raise ValueError(
+                'BceBlendedSmallTverskyLoss requires pred and target with '
+                'identical shapes'
+            )
+        if pred.ndim < 2:
+            raise ValueError(
+                'BceBlendedSmallTverskyLoss requires batched predictions'
+            )
+
+        pred_ = pred.flatten(start_dim=1)
+        target_ = target.flatten(start_dim=1)
+        bce_loss = F.binary_cross_entropy(
+            pred_, target_, reduction='none'
+        ).mean(dim=1)
+        true_positive = (pred_ * target_).sum(dim=1)
+        false_positive = (pred_ * (1 - target_)).sum(dim=1)
+        false_negative = ((1 - pred_) * target_).sum(dim=1)
+        dice_loss = 1.0 - (2.0 * true_positive + self.smooth) / (
+            pred_.sum(dim=1) + target_.sum(dim=1) + self.smooth
+        )
+        tversky_loss = 1.0 - (true_positive + self.smooth) / (
+            true_positive
+            + self.small_alpha * false_positive
+            + self.small_beta * false_negative
+            + self.smooth
+        )
+        is_small_lesion = (
+            (target_ >= 0.5).to(pred_.dtype).mean(dim=1)
+            < self.small_lesion_threshold
+        )
+        blended_overlap_loss = (
+            (1.0 - self.tversky_weight) * dice_loss
+            + self.tversky_weight * tversky_loss
+        )
+        overlap_loss = torch.where(
+            is_small_lesion, blended_overlap_loss, dice_loss
+        )
+        return (self.wb * bce_loss + self.wo * overlap_loss).mean()
+
+
 class BceFourGroupTverskyLoss(nn.Module):
     """Apply size-specific Tversky penalties using train-set quartiles."""
     def __init__(
@@ -771,6 +835,53 @@ class GT_BceSizeAwareTverskyLoss(nn.Module):
         loss = self.bce_size_aware_tversky(out, target)
         for weight, prediction in zip(self.deep_supervision_weights, gt_pre):
             loss = loss + weight * self.bce_size_aware_tversky(
+                prediction, target
+            )
+        if self.boundary_weight:
+            gt_pre2, gt_pre1 = gt_pre[-2:]
+            target_boundary = soft_mask_boundary(target, self.boundary_radius)
+            boundary_loss = (
+                0.6 * self.boundary_bcedice(
+                    soft_mask_boundary(gt_pre1, self.boundary_radius), target_boundary
+                )
+                + 0.4 * self.boundary_bcedice(
+                    soft_mask_boundary(gt_pre2, self.boundary_radius), target_boundary
+                )
+            )
+            loss = loss + self.boundary_weight * boundary_loss
+        return loss
+
+
+class GT_BceBlendedSmallTverskyLoss(nn.Module):
+    """Apply the small-lesion blend to the output and deep-supervision heads."""
+    def __init__(
+            self, wb=1, wo=1, small_lesion_threshold=0.05,
+            small_alpha=0.6, tversky_weight=0.25,
+            boundary_weight=0.0, boundary_radius=1):
+        super().__init__()
+        if boundary_weight < 0:
+            raise ValueError('boundary_weight must be non-negative')
+        self.bce_blended_small_tversky = BceBlendedSmallTverskyLoss(
+            wb=wb,
+            wo=wo,
+            small_lesion_threshold=small_lesion_threshold,
+            small_alpha=small_alpha,
+            tversky_weight=tversky_weight,
+        )
+        self.boundary_bcedice = BceDiceLoss(wb=1, wd=1)
+        self.boundary_weight = boundary_weight
+        self.boundary_radius = boundary_radius
+        self.deep_supervision_weights = (0.1, 0.2, 0.3, 0.4, 0.5)
+
+    def forward(self, gt_pre, out, target):
+        if len(gt_pre) != len(self.deep_supervision_weights):
+            raise ValueError(
+                'GT_BceBlendedSmallTverskyLoss expects five '
+                'deep-supervision heads'
+            )
+        loss = self.bce_blended_small_tversky(out, target)
+        for weight, prediction in zip(self.deep_supervision_weights, gt_pre):
+            loss = loss + weight * self.bce_blended_small_tversky(
                 prediction, target
             )
         if self.boundary_weight:

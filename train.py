@@ -1759,6 +1759,8 @@ def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
     if not 0.0 <= args.small_lesion_alpha <= 1.0:
         raise ValueError('small_lesion_alpha must be in [0, 1]')
+    if not 0.0 <= args.small_lesion_tversky_blend_weight <= 1.0:
+        raise ValueError('small_lesion_tversky_blend_weight must be in [0, 1]')
     if (args.no_size_aware_group_balance
             and not args.size_aware_tversky_loss):
         raise ValueError(
@@ -1771,6 +1773,7 @@ def configure_run(config, args):
         args.four_group_extreme_tversky_loss,
         args.four_group_extreme_strong_tversky_loss,
         args.extreme_10_50_tversky_loss,
+        args.small_lesion_tversky_blend,
         args.bce_tversky_loss,
         args.bce_focal_tversky_loss,
     )
@@ -1809,7 +1812,16 @@ def configure_run(config, args):
     boundary_weight = (
         args.boundary_loss_weight if args.boundary_supervision else 0.0
     )
-    if args.extreme_10_50_tversky_loss:
+    if args.small_lesion_tversky_blend:
+        config.criterion = GT_BceBlendedSmallTverskyLoss(
+            wb=1,
+            wo=1,
+            small_lesion_threshold=0.05,
+            small_alpha=0.6,
+            tversky_weight=args.small_lesion_tversky_blend_weight,
+            boundary_weight=boundary_weight,
+        )
+    elif args.extreme_10_50_tversky_loss:
         config.criterion = GT_BceExtremeSizeTverskyLoss(
             wb=1,
             wt=1,
@@ -2241,6 +2253,24 @@ if __name__ == '__main__':
             'Dice from 10 to below 50 percent, and BCE + '
             'Tversky(alpha_FP=0.4, beta_FN=0.6) at or above 50 percent. '
             'Applied to the output and all five deep-supervision heads.'
+        ),
+    )
+    parser.add_argument(
+        '--small-lesion-tversky-blend', action='store_true',
+        help=(
+            'Use no-group-balance BCE + Dice everywhere, but for images '
+            'below 5-percent ground-truth lesion coverage replace the Dice '
+            'term with a convex blend of Dice and Tversky '
+            '(alpha_FP=0.6, beta_FN=0.4). Applied to the output and all '
+            'five deep-supervision heads.'
+        ),
+    )
+    parser.add_argument(
+        '--small-lesion-tversky-blend-weight', type=float, default=0.25,
+        help=(
+            'Tversky weight lambda in --small-lesion-tversky-blend: 0 '
+            'reproduces BCE + Dice and 1 fully replaces Dice with Tversky '
+            'for lesions below 5 percent. Defaults to 0.25.'
         ),
     )
     parser.add_argument(
