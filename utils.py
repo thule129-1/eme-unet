@@ -475,7 +475,8 @@ class BceFourGroupTverskyLoss(nn.Module):
     def __init__(
             self, wb=1, wt=1, first_lesion_threshold=3386 / 65536,
             second_lesion_threshold=9047 / 65536,
-            third_lesion_threshold=20875 / 65536, smooth=1.0):
+            third_lesion_threshold=20875 / 65536, first_alpha=0.6,
+            second_alpha=0.55, fourth_alpha=0.45, smooth=1.0):
         super().__init__()
         if not (0 < first_lesion_threshold < second_lesion_threshold
                 < third_lesion_threshold < 1):
@@ -484,11 +485,17 @@ class BceFourGroupTverskyLoss(nn.Module):
             )
         if smooth <= 0:
             raise ValueError('smooth must be positive')
+        for alpha in (first_alpha, second_alpha, fourth_alpha):
+            if alpha is not None and not 0 <= alpha <= 1:
+                raise ValueError('Tversky alpha values must be in [0, 1]')
         self.wb = wb
         self.wt = wt
         self.first_lesion_threshold = first_lesion_threshold
         self.second_lesion_threshold = second_lesion_threshold
         self.third_lesion_threshold = third_lesion_threshold
+        self.first_alpha = first_alpha
+        self.second_alpha = second_alpha
+        self.fourth_alpha = fourth_alpha
         self.smooth = smooth
 
     def forward(self, pred, target):
@@ -524,9 +531,12 @@ class BceFourGroupTverskyLoss(nn.Module):
         dice_loss = 1.0 - (2.0 * true_positive + self.smooth) / (
             pred_.sum(dim=1) + target_.sum(dim=1) + self.smooth
         )
-        first_group_loss = tversky_loss(alpha=0.6)
-        second_group_loss = tversky_loss(alpha=0.55)
-        fourth_group_loss = tversky_loss(alpha=0.45)
+        first_group_loss = tversky_loss(alpha=self.first_alpha)
+        second_group_loss = (
+            dice_loss if self.second_alpha is None
+            else tversky_loss(alpha=self.second_alpha)
+        )
+        fourth_group_loss = tversky_loss(alpha=self.fourth_alpha)
         overlap_loss = torch.where(
             lesion_ratio < self.first_lesion_threshold,
             first_group_loss,
@@ -706,11 +716,19 @@ class GT_BceSizeAwareTverskyLoss(nn.Module):
 
 class GT_BceFourGroupTverskyLoss(nn.Module):
     """Apply the four-group loss to the output and deep-supervision heads."""
-    def __init__(self, wb=1, wt=1, boundary_weight=0.0, boundary_radius=1):
+    def __init__(
+            self, wb=1, wt=1, first_alpha=0.6, second_alpha=0.55,
+            fourth_alpha=0.45, boundary_weight=0.0, boundary_radius=1):
         super().__init__()
         if boundary_weight < 0:
             raise ValueError('boundary_weight must be non-negative')
-        self.bce_four_group_tversky = BceFourGroupTverskyLoss(wb=wb, wt=wt)
+        self.bce_four_group_tversky = BceFourGroupTverskyLoss(
+            wb=wb,
+            wt=wt,
+            first_alpha=first_alpha,
+            second_alpha=second_alpha,
+            fourth_alpha=fourth_alpha,
+        )
         self.boundary_bcedice = BceDiceLoss(wb=1, wd=1)
         self.boundary_weight = boundary_weight
         self.boundary_radius = boundary_radius

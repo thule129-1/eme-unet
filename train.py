@@ -1768,6 +1768,7 @@ def configure_run(config, args):
     tversky_loss_flags = (
         args.size_aware_tversky_loss,
         args.four_group_tversky_loss,
+        args.four_group_extreme_tversky_loss,
         args.bce_tversky_loss,
         args.bce_focal_tversky_loss,
     )
@@ -1806,7 +1807,16 @@ def configure_run(config, args):
     boundary_weight = (
         args.boundary_loss_weight if args.boundary_supervision else 0.0
     )
-    if args.four_group_tversky_loss:
+    if args.four_group_extreme_tversky_loss:
+        config.criterion = GT_BceFourGroupTverskyLoss(
+            wb=1,
+            wt=1,
+            first_alpha=0.55,
+            second_alpha=None,
+            fourth_alpha=0.45,
+            boundary_weight=boundary_weight,
+        )
+    elif args.four_group_tversky_loss:
         config.criterion = GT_BceFourGroupTverskyLoss(
             wb=1,
             wt=1,
@@ -2184,6 +2194,16 @@ if __name__ == '__main__':
             'below 13.804626 percent, original BCE + Dice below 31.852722 '
             'percent, and alpha_FP=0.45 at or above 31.852722 percent. '
             'Applied to the output and all five deep-supervision heads.'
+        ),
+    )
+    parser.add_argument(
+        '--four-group-extreme-tversky-loss', action='store_true',
+        help=(
+            'Use no-group-balance BCE + Tversky with alpha_FP=0.55 below '
+            '5.166626 percent lesion coverage, original BCE + Dice through '
+            '31.852722 percent, and alpha_FP=0.45 at or above 31.852722 '
+            'percent. Applied to the output and all five deep-supervision '
+            'heads.'
         ),
     )
     parser.add_argument(
