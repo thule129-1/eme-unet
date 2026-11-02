@@ -159,6 +159,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_dw_gelu_pw_mask': True,
     },
+    # Order-reversed control for the preceding EGA mask head. The pointwise
+    # convolution first mixes the concatenated EGA cues into one channel;
+    # GELU and a one-channel DWConv3x3 then refine that scalar map before the
+    # sigmoid. Decoder/value projections, residual alpha, STAR, and loss are
+    # otherwise the ordinary EGA v4 setup.
+    'star-ega-pw-gelu-dw-mask-e1-e2-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_pw_gelu_dw_mask': True,
+    },
     # STAR adds the already-computed EMA local spatial feature through a
     # channel-wise beta initialized to zero:
     # Yi = Xi + alpha_i * Xi * Mi + beta_i * Hi,
