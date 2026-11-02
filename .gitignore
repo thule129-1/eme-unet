@@ -2,9 +2,10 @@
 __pycache__/
 *.pyc
 
-data/
+data*/
 results*/
 checkpoints/
+reports/*
 
 *.pth
 *.pt

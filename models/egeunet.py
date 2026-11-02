@@ -1600,6 +1600,134 @@ class SafeCBAM(nn.Module):
         return x * torch.sigmoid(self.spatial(spatial_input))
 
 
+class ResidualChannelAttention(nn.Module):
+    """Identity-initialized, CBAM-style channel attention residual.
+
+    Average- and max-pooled channel descriptors share a two-layer MLP. The
+    sigmoid gate is spatially constant but input-adaptive, while a
+    zero-initialized channel-wise scale preserves the input at initialization:
+    ``y = x + alpha * x * gate(x)``.
+    """
+
+    def __init__(self, channels, reduction_ratio=16):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('ResidualChannelAttention requires channels > 0')
+        if reduction_ratio <= 0:
+            raise ValueError('reduction_ratio must be positive')
+        hidden_channels = max(1, channels // reduction_ratio)
+        self.channels = channels
+        self.channel_mlp = nn.Sequential(
+            nn.Conv2d(channels, hidden_channels, kernel_size=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden_channels, channels, kernel_size=1),
+        )
+        self.alpha = nn.Parameter(torch.zeros(1, channels, 1, 1))
+
+    def forward(self, x):
+        if x.ndim != 4:
+            raise ValueError(
+                'ResidualChannelAttention expects a four-dimensional input'
+            )
+        if x.shape[1] != self.channels:
+            raise ValueError(
+                'ResidualChannelAttention received an unexpected channel count'
+            )
+        avg_descriptor = F.adaptive_avg_pool2d(x, 1)
+        max_descriptor = F.adaptive_max_pool2d(x, 1)
+        gate = torch.sigmoid(
+            self.channel_mlp(avg_descriptor)
+            + self.channel_mlp(max_descriptor)
+        )
+        return x + self.alpha * x * gate
+
+
+class ResidualCBAM3x3Attention(nn.Module):
+    """Identity-initialized residual CBAM with a local 3x3 spatial gate.
+
+    Channel attention is the standard shared-MLP GAP/GMP branch. Its gated
+    feature supplies the mean/max descriptors for a 3x3 spatial gate. The
+    final residual is ``x + alpha * x * channel_gate * spatial_gate``.
+    """
+
+    def __init__(self, channels, reduction_ratio=16):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('ResidualCBAM3x3Attention requires channels > 0')
+        if reduction_ratio <= 0:
+            raise ValueError('reduction_ratio must be positive')
+        hidden_channels = max(1, channels // reduction_ratio)
+        self.channels = channels
+        self.channel_mlp = nn.Sequential(
+            nn.Conv2d(channels, hidden_channels, kernel_size=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden_channels, channels, kernel_size=1),
+        )
+        self.spatial = nn.Conv2d(2, 1, kernel_size=3, padding=1)
+        self.alpha = nn.Parameter(torch.zeros(1, channels, 1, 1))
+
+    def forward(self, x):
+        if x.ndim != 4:
+            raise ValueError(
+                'ResidualCBAM3x3Attention expects a four-dimensional input'
+            )
+        if x.shape[1] != self.channels:
+            raise ValueError(
+                'ResidualCBAM3x3Attention received an unexpected channel count'
+            )
+        channel_gate = torch.sigmoid(
+            self.channel_mlp(F.adaptive_avg_pool2d(x, 1))
+            + self.channel_mlp(F.adaptive_max_pool2d(x, 1))
+        )
+        channel_refined = x * channel_gate
+        spatial_input = torch.cat(
+            (
+                torch.amax(channel_refined, dim=1, keepdim=True),
+                channel_refined.mean(dim=1, keepdim=True),
+            ),
+            dim=1,
+        )
+        spatial_gate = torch.sigmoid(self.spatial(spatial_input))
+        return x + self.alpha * x * channel_gate * spatial_gate
+
+
+class ResidualGlobalFusion(nn.Module):
+    """RGF bottleneck modulation with identity initialization.
+
+    This is the RGF operation from AULUNet: a global-average-pooled descriptor
+    is channel-mixed with a 1x1 convolution, bounded by tanh, and fused back
+    residually: ``y = x + x * tanh(Conv1x1(GAP(x)))``. The convolution is
+    initialized to zero after the model-wide initializer runs, so this
+    ablation begins as the unchanged base model while its gate remains
+    trainable on the first optimizer step.
+    """
+
+    def __init__(self, channels):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('ResidualGlobalFusion requires channels > 0')
+        self.channels = channels
+        self.global_projection = nn.Conv2d(channels, channels, kernel_size=1)
+
+    def reset_identity(self):
+        """Make the initial RGF gate exactly zero without freezing it."""
+        nn.init.zeros_(self.global_projection.weight)
+        if self.global_projection.bias is not None:
+            nn.init.zeros_(self.global_projection.bias)
+
+    def forward(self, x):
+        if x.ndim != 4:
+            raise ValueError(
+                'ResidualGlobalFusion expects a four-dimensional input'
+            )
+        if x.shape[1] != self.channels:
+            raise ValueError(
+                'ResidualGlobalFusion received an unexpected channel count'
+            )
+        gate = torch.tanh(self.global_projection(F.adaptive_avg_pool2d(x, 1)))
+        return x + x * gate
+
+
 class ChannelSplitEGA(nn.Module):
     """Lightweight EGA with three edge cues and a fourth context branch.
 
@@ -7281,6 +7409,9 @@ class EGEUNet(nn.Module):
                  use_ega_v4_e3=False,
                  use_ega_v4_channelwise_alpha=False,
                  use_ega_v4_post_residual_cbam=False,
+                 use_bottleneck_residual_channel_attention=False,
+                 use_bottleneck_residual_cbam3_attention=False,
+                 use_bottleneck_residual_global_fusion=False,
                  use_ega_v4_area_adaptive_residual_router=False,
                  use_ega_v4_size_mask=False,
                  use_ega_v4_three_cue_fusion=False,
@@ -7316,6 +7447,15 @@ class EGEUNet(nn.Module):
         self.use_ega_v4_e3 = use_ega_v4_e3
         self.use_ega_v4_channelwise_alpha = use_ega_v4_channelwise_alpha
         self.use_ega_v4_post_residual_cbam = use_ega_v4_post_residual_cbam
+        self.use_bottleneck_residual_channel_attention = (
+            use_bottleneck_residual_channel_attention
+        )
+        self.use_bottleneck_residual_cbam3_attention = (
+            use_bottleneck_residual_cbam3_attention
+        )
+        self.use_bottleneck_residual_global_fusion = (
+            use_bottleneck_residual_global_fusion
+        )
         self.use_ega_v4_area_adaptive_residual_router = (
             use_ega_v4_area_adaptive_residual_router
         )
@@ -7369,6 +7509,15 @@ class EGEUNet(nn.Module):
             self.use_ega_split_sequential_context
             or self.use_ega_split_post_cbam_dilation
         )
+        bottleneck_attention_variants = sum((
+            self.use_bottleneck_residual_channel_attention,
+            self.use_bottleneck_residual_cbam3_attention,
+            self.use_bottleneck_residual_global_fusion,
+        ))
+        if bottleneck_attention_variants > 1:
+            raise ValueError(
+                'Select only one bottleneck residual attention variant'
+            )
         if (self.use_ega_v4_area_adaptive_residual_router
                 and not self.use_ega_v4):
             raise ValueError(
@@ -10273,6 +10422,36 @@ class EGEUNet(nn.Module):
                 self.lip_downsample2 = LocalImportancePooling2d(c_list[1])
             print('LIP replaced the first two encoder MaxPool2d operations')
 
+        if self.use_bottleneck_residual_channel_attention:
+            # Build after every baseline module and in a forked RNG stream so
+            # shared Star/EMA/EGA parameters remain seed-aligned. alpha starts
+            # at zero, hence the initial forward is exactly the baseline.
+            with torch.random.fork_rng(devices=[]):
+                self.bottleneck_channel_attention = ResidualChannelAttention(
+                    c_list[5]
+                )
+                self.bottleneck_channel_attention.apply(self._init_weights)
+            print('Residual channel attention was used at the H/32 bottleneck')
+        elif self.use_bottleneck_residual_cbam3_attention:
+            # This full-CBAM counterpart keeps the same identity-residual
+            # contract but adds only a local 3x3 spatial gate, not CBAM's
+            # nearly global 7x7 gate on the 8x8 bottleneck map.
+            with torch.random.fork_rng(devices=[]):
+                self.bottleneck_cbam3_attention = ResidualCBAM3x3Attention(
+                    c_list[5]
+                )
+                self.bottleneck_cbam3_attention.apply(self._init_weights)
+            print('Residual CBAM-3x3 attention was used at the H/32 bottleneck')
+        elif self.use_bottleneck_residual_global_fusion:
+            # Preserve the paper's RGF formula, but start from the base-model
+            # identity. Unlike alpha=0 residual gates, the zero projection
+            # still receives gradients at the first optimizer step.
+            with torch.random.fork_rng(devices=[]):
+                self.bottleneck_rgf = ResidualGlobalFusion(c_list[5])
+                self.bottleneck_rgf.apply(self._init_weights)
+                self.bottleneck_rgf.reset_identity()
+            print('Residual Global Fusion was used at the H/32 bottleneck')
+
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
             trunc_normal_(m.weight, std=.02)
@@ -10543,6 +10722,12 @@ class EGEUNet(nn.Module):
         out = F.gelu(self.encoder6_dilated_mixer(
             self.encoder6(out)
         )) # b, c5, H/32, W/32
+        if self.use_bottleneck_residual_channel_attention:
+            out = self.bottleneck_channel_attention(out)
+        elif self.use_bottleneck_residual_cbam3_attention:
+            out = self.bottleneck_cbam3_attention(out)
+        elif self.use_bottleneck_residual_global_fusion:
+            out = self.bottleneck_rgf(out)
         t6 = out
         if self.use_mca_bridge:
             t3 = self.mca_bridge(t3, t4, t5, t6)

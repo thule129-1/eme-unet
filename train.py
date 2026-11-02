@@ -112,6 +112,35 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep residual four-group EMA + EGA-v4 unchanged, then add one
+    # identity-initialized channel-only residual at t6 (H/32). GAP/GMP share
+    # a 64 -> 4 -> 64 MLP; no spatial gate is used.
+    'star-bottleneck-channel-attn': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_bottleneck_residual_channel_attention': True,
+    },
+    # Full residual CBAM at t6: retain the channel branch above and append a
+    # spatial mean/max gate with Conv3x3 rather than CBAM's usual Conv7x7.
+    'star-bottleneck-cbam3-attn': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_bottleneck_residual_cbam3_attention': True,
+    },
+    # AULUNet-style Residual Global Fusion at t6: GAP -> full CxC 1x1
+    # projection -> tanh, fused as x + x * gate. The projection starts at
+    # zero so initialization is exactly the residual EMA + EGA-v4 base.
+    'star-bottleneck-rgf': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_bottleneck_residual_global_fusion': True,
+    },
     # MEGANet-style control: retain the standard EGA-v4 agreement residual,
     # then apply pure CBAM (channel gate followed by spatial gate) before the
     # unchanged GAB at E1 and E2.  It intentionally is not a residual CBAM.
@@ -1900,6 +1929,14 @@ def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
     if not 0.0 <= args.small_lesion_alpha <= 1.0:
         raise ValueError('small_lesion_alpha must be in [0, 1]')
+    if not 0.0 <= args.bce_tversky_alpha <= 1.0:
+        raise ValueError('bce_tversky_alpha must be in [0, 1]')
+    if not 0.0 <= args.bce_tversky_beta <= 1.0:
+        raise ValueError('bce_tversky_beta must be in [0, 1]')
+    if args.bce_tversky_alpha + args.bce_tversky_beta <= 0.0:
+        raise ValueError(
+            'bce_tversky_alpha and bce_tversky_beta cannot both be zero'
+        )
     if not 0.0 <= args.small_lesion_tversky_blend_weight <= 1.0:
         raise ValueError('small_lesion_tversky_blend_weight must be in [0, 1]')
     if (args.no_size_aware_group_balance
@@ -2006,8 +2043,8 @@ def configure_run(config, args):
         config.criterion = GT_BceTverskyLoss(
             wb=1,
             wt=1,
-            alpha=0.3,
-            beta=0.7,
+            alpha=args.bce_tversky_alpha,
+            beta=args.bce_tversky_beta,
             boundary_weight=boundary_weight,
         )
     elif args.bce_focal_tversky_loss:
@@ -2434,8 +2471,22 @@ if __name__ == '__main__':
         '--bce-tversky-loss', action='store_true',
         help=(
             'Replace Dice in the default BCE + Dice criterion with Tversky '
-            '(alpha_FP=0.3, beta_FN=0.7), applied to the output and all '
+            '(configured by --bce-tversky-alpha/--bce-tversky-beta), applied to the output and all '
             'five deep-supervision heads.'
+        ),
+    )
+    parser.add_argument(
+        '--bce-tversky-alpha', type=float, default=0.3,
+        help=(
+            'False-positive penalty alpha_FP for global --bce-tversky-loss; '
+            'defaults to 0.3 to preserve the previous behavior.'
+        ),
+    )
+    parser.add_argument(
+        '--bce-tversky-beta', type=float, default=0.7,
+        help=(
+            'False-negative penalty beta_FN for global --bce-tversky-loss; '
+            'defaults to 0.7 to preserve the previous behavior.'
         ),
     )
     parser.add_argument(
