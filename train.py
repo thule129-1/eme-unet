@@ -112,6 +112,41 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep STAR's four residual EMA groups and EGA v4 unchanged, but add a
+    # zero-initialized E1 residual branch. A detached coarse E2 prediction
+    # estimates lesion coverage and softly opens this branch only for small
+    # predicted lesions. The training objective is exactly BCE + Dice.
+    'star-area-adaptive-e1-residual-router-ega-v4-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_area_adaptive_residual_router': True,
+    },
+    # EGA v4 at E1/E2 keeps its original edge/boundary agreement mask and
+    # adds a detached coarse E2 lesion mask only when its predicted coverage
+    # is below 10%. beta is channel-wise and zero-initialized; BCE + Dice is
+    # unchanged.
+    'star-size-masked-ega-e1-e2-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_size_mask': True,
+    },
+    # Replace EGA v4 at E1/E2 with a three-cue residual. The encoder skip is
+    # separately modulated by the input-image Laplacian, detached prediction
+    # Laplacian, and decoder DWConv -> GELU -> 1x1 sigmoid mask. The three
+    # C-channel products are concatenated, channel-first normalized, and
+    # compressed from 3C to C with a 1x1 convolution. Channel-wise alpha is
+    # zero-initialized, so the new EGA starts as an exact identity.
+    'star-three-cue-laplacian-decoder-ega-e1-e2-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_three_cue_fusion': True,
+    },
     # STAR adds the already-computed EMA local spatial feature through a
     # channel-wise beta initialized to zero:
     # Yi = Xi + alpha_i * Xi * Mi + beta_i * Hi,

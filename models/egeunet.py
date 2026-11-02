@@ -488,7 +488,7 @@ class EGAAgreement(nn.Module):
         x_max = x.amax(dim=(2, 3), keepdim=True)
         return (x - x_min) / (x_max - x_min + self.eps)
 
-    def forward(self, x, edge_feature, pred, decoder_feature):
+    def _agreement_mask_and_value(self, x, edge_feature, pred, decoder_feature):
         tensors = {
             'x': x,
             'edge_feature': edge_feature,
@@ -533,7 +533,218 @@ class EGAAgreement(nn.Module):
             self.mask_refine(F.gelu(self.mask_fusion(mask_input)))
         )
         residual_value = x if self.direct_skip_value else self.value_project(x)
+        return agreement_mask, residual_value
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        agreement_mask, residual_value = self._agreement_mask_and_value(
+            x, edge_feature, pred, decoder_feature
+        )
         return x + self.alpha * agreement_mask * residual_value
+
+
+class EGAThreeCueFusion(nn.Module):
+    """Fuse image-edge, prediction-boundary, and decoder masks for EGA.
+
+    This EGA replacement preserves the shallow E1/E2 residual insertion of
+    EGA v4, but makes the residual value itself from three encoder-conditioned
+    cues. The image Laplacian and coarse-prediction Laplacian provide scalar
+    edge masks. The decoder feature provides a C-channel semantic mask after
+    DWConv -> GELU -> 1x1 projection. The three C-channel products are
+    concatenated, channel-normalized, and compressed with a 1x1 fusion.
+    """
+
+    def __init__(self, channels, eps=1e-6, channelwise_alpha=False):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('EGAThreeCueFusion channels must be positive')
+        if eps <= 0:
+            raise ValueError('EGAThreeCueFusion eps must be positive')
+
+        self.channels = channels
+        self.eps = eps
+        self.decoder_dwconv = nn.Conv2d(
+            channels, channels, kernel_size=3, padding=1, groups=channels
+        )
+        self.decoder_project = nn.Conv2d(channels, channels, kernel_size=1)
+        self.concat_norm = LayerNorm(
+            3 * channels, eps=eps, data_format='channels_first'
+        )
+        self.fusion_project = nn.Conv2d(3 * channels, channels, kernel_size=1)
+        alpha_shape = (1, channels, 1, 1) if channelwise_alpha else ()
+        # The new residual must begin as an exact identity on the skip.
+        self.alpha = nn.Parameter(torch.zeros(alpha_shape))
+
+    def _normalize_spatial(self, x):
+        x_min = x.amin(dim=(2, 3), keepdim=True)
+        x_max = x.amax(dim=(2, 3), keepdim=True)
+        return (x - x_min) / (x_max - x_min + self.eps)
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        tensors = {
+            'x': x,
+            'edge_feature': edge_feature,
+            'pred': pred,
+            'decoder_feature': decoder_feature,
+        }
+        if any(tensor.ndim != 4 for tensor in tensors.values()):
+            raise ValueError('EGAThreeCueFusion expects four-dimensional tensors')
+        if (edge_feature.shape[0] != x.shape[0]
+                or pred.shape[0] != x.shape[0]):
+            raise ValueError(
+                'EGAThreeCueFusion inputs must have the same batch size'
+            )
+        if edge_feature.shape[1] != 1 or pred.shape[1] != 1:
+            raise ValueError(
+                'EGAThreeCueFusion expects one-channel edge_feature and prediction'
+            )
+        if decoder_feature.shape != x.shape:
+            raise ValueError(
+                'EGAThreeCueFusion decoder_feature must match encoder feature shape'
+            )
+        if pred.shape[2:] != x.shape[2:]:
+            raise ValueError(
+                'EGAThreeCueFusion prediction must match encoder feature size'
+            )
+        if any(tensor.device != x.device for tensor in tensors.values()):
+            raise ValueError('EGAThreeCueFusion inputs must share one device')
+        if any(tensor.dtype != x.dtype for tensor in tensors.values()):
+            raise ValueError('EGAThreeCueFusion inputs must share one dtype')
+
+        input_laplacian = F.interpolate(
+            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=False
+        )
+        prediction_laplacian = make_laplace(torch.sigmoid(pred.detach()), 1)
+        input_mask = self._normalize_spatial(torch.abs(input_laplacian))
+        prediction_mask = self._normalize_spatial(
+            torch.abs(prediction_laplacian)
+        )
+        decoder_mask = torch.sigmoid(self.decoder_project(F.gelu(
+            self.decoder_dwconv(decoder_feature)
+        )))
+
+        residual_input = torch.cat((
+            x * input_mask,
+            x * prediction_mask,
+            x * decoder_mask,
+        ), dim=1)
+        residual_value = self.fusion_project(self.concat_norm(residual_input))
+        return x + self.alpha * residual_value
+
+
+class SizeMaskedEGAAgreement(EGAAgreement):
+    """EGA v4 with a coarse-prediction mask for predicted small lesions."""
+
+    def __init__(
+            self, channels, hidden_channels=None, eps=1e-6,
+            channelwise_alpha=False, direct_decoder_context=False,
+            direct_skip_value=False, area_threshold=0.10):
+        super().__init__(
+            channels,
+            hidden_channels=hidden_channels,
+            eps=eps,
+            channelwise_alpha=channelwise_alpha,
+            direct_decoder_context=direct_decoder_context,
+            direct_skip_value=direct_skip_value,
+        )
+        if not 0 < area_threshold < 1:
+            raise ValueError('area_threshold must be in (0, 1)')
+        self.area_threshold = area_threshold
+        beta_shape = (1, channels, 1, 1) if channelwise_alpha else ()
+        # This additional residual is an exact no-op at initialization.
+        self.beta = nn.Parameter(torch.zeros(beta_shape))
+
+    def forward(self, x, edge_feature, pred, decoder_feature, coarse_logits=None):
+        agreement_mask, residual_value = self._agreement_mask_and_value(
+            x, edge_feature, pred, decoder_feature
+        )
+        if coarse_logits is None:
+            coarse_logits = pred
+        if coarse_logits.ndim != 4:
+            raise ValueError(
+                'SizeMaskedEGAAgreement expects four-dimensional coarse logits'
+            )
+        if (coarse_logits.shape[0] != x.shape[0]
+                or coarse_logits.shape[1] != 1):
+            raise ValueError(
+                'SizeMaskedEGAAgreement expects one coarse logit per image'
+            )
+        if coarse_logits.device != x.device or coarse_logits.dtype != x.dtype:
+            raise ValueError(
+                'SizeMaskedEGAAgreement inputs must share device and dtype'
+            )
+
+        detached_coarse_mask = torch.sigmoid(coarse_logits.detach())
+        predicted_area = detached_coarse_mask.mean(
+            dim=(1, 2, 3), keepdim=True
+        )
+        small_lesion_route = (predicted_area < self.area_threshold).to(x.dtype)
+        size_mask = F.interpolate(
+            detached_coarse_mask, size=x.shape[2:], mode='bilinear',
+            align_corners=False,
+        )
+        return x + (
+            self.alpha * agreement_mask
+            + small_lesion_route * self.beta * size_mask
+        ) * residual_value
+
+
+class AreaAdaptiveResidualRouter(nn.Module):
+    """Route a zero-initialized E1 residual from the coarse E2 prediction.
+
+    The router estimates lesion coverage from a detached E2 logit. Its scalar
+    gate is near one for a small predicted lesion and near zero for a large
+    one. Consequently, the residual path can specialize to small lesions
+    while the existing E1 skip remains unchanged for large lesions. No
+    target-derived area or additional loss is used at training or inference.
+    """
+
+    def __init__(self, channels, area_threshold=0.10, temperature=0.02):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('AreaAdaptiveResidualRouter channels must be positive')
+        if not 0 < area_threshold < 1:
+            raise ValueError(
+                'AreaAdaptiveResidualRouter area_threshold must be in (0, 1)'
+            )
+        if temperature <= 0:
+            raise ValueError(
+                'AreaAdaptiveResidualRouter temperature must be positive'
+            )
+
+        self.area_threshold = area_threshold
+        self.temperature = temperature
+        self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
+        # This makes the module an exact identity at initialization.
+        self.gamma = nn.Parameter(torch.zeros(1, channels, 1, 1))
+
+    def forward(self, x, coarse_logits):
+        if x.ndim != 4 or coarse_logits.ndim != 4:
+            raise ValueError(
+                'AreaAdaptiveResidualRouter expects four-dimensional tensors'
+            )
+        if x.shape[0] != coarse_logits.shape[0]:
+            raise ValueError(
+                'AreaAdaptiveResidualRouter inputs must share a batch size'
+            )
+        if coarse_logits.shape[1] != 1:
+            raise ValueError(
+                'AreaAdaptiveResidualRouter expects one-channel coarse logits'
+            )
+        if x.device != coarse_logits.device or x.dtype != coarse_logits.dtype:
+            raise ValueError(
+                'AreaAdaptiveResidualRouter inputs must share device and dtype'
+            )
+
+        # Stop-gradient prevents the E2 prediction from changing merely to
+        # select a more favourable route. E2 still receives its usual deep
+        # supervision through the existing loss.
+        predicted_area = torch.sigmoid(coarse_logits.detach()).mean(
+            dim=(1, 2, 3), keepdim=True
+        )
+        small_lesion_route = torch.sigmoid(
+            (self.area_threshold - predicted_area) / self.temperature
+        )
+        return x + small_lesion_route * self.gamma * self.value_project(x)
 
 
 class EGATwoGroupMask(nn.Module):
@@ -6608,6 +6819,9 @@ class EGEUNet(nn.Module):
                  use_ega_v4_e2_only=False,
                  use_ega_v4_e3=False,
                  use_ega_v4_channelwise_alpha=False,
+                 use_ega_v4_area_adaptive_residual_router=False,
+                 use_ega_v4_size_mask=False,
+                 use_ega_v4_three_cue_fusion=False,
                  use_ega_v4_direct_decoder_context=False,
                  use_ega_v4_direct_skip_value=False,
                  use_ega_v4_two_group_mask_q4=False,
@@ -6631,6 +6845,15 @@ class EGEUNet(nn.Module):
         self.use_ega_v4_e2_only = use_ega_v4_e2_only
         self.use_ega_v4_e3 = use_ega_v4_e3
         self.use_ega_v4_channelwise_alpha = use_ega_v4_channelwise_alpha
+        self.use_ega_v4_area_adaptive_residual_router = (
+            use_ega_v4_area_adaptive_residual_router
+        )
+        self.use_ega_v4_size_mask = (
+            use_ega_v4_size_mask
+        )
+        self.use_ega_v4_three_cue_fusion = (
+            use_ega_v4_three_cue_fusion
+        )
         self.use_ega_v4_direct_decoder_context = (
             use_ega_v4_direct_decoder_context
         )
@@ -6657,6 +6880,79 @@ class EGEUNet(nn.Module):
             self.use_ega_split_sequential_context
             or self.use_ega_split_post_cbam_dilation
         )
+        if (self.use_ega_v4_area_adaptive_residual_router
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_area_adaptive_residual_router requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_area_adaptive_residual_router
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_area_adaptive_residual_router requires EGA at E1'
+            )
+        if (self.use_ega_v4_area_adaptive_residual_router
+                and not self.gt_ds):
+            raise ValueError(
+                'use_ega_v4_area_adaptive_residual_router requires gt_ds=True'
+            )
+        if (self.use_ega_v4_size_mask
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_size_mask requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_size_mask
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_size_mask requires EGA at E1 and E2'
+            )
+        if (self.use_ega_v4_size_mask
+                and self.use_ega_v4_e3):
+            raise ValueError(
+                'use_ega_v4_size_mask supports E1 and E2 only'
+            )
+        if (self.use_ega_v4_size_mask
+                and (self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix)):
+            raise ValueError(
+                'use_ega_v4_size_mask requires standard EGA v4'
+            )
+        if (self.use_ega_v4_size_mask
+                and self.use_ega_v4_area_adaptive_residual_router):
+            raise ValueError(
+                'Select either size-masked EGA or the E1 residual router'
+            )
+        if (self.use_ega_v4_three_cue_fusion
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_three_cue_fusion requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_three_cue_fusion
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_three_cue_fusion requires EGA at E1 and E2'
+            )
+        if (self.use_ega_v4_three_cue_fusion
+                and self.use_ega_v4_e3):
+            raise ValueError(
+                'use_ega_v4_three_cue_fusion supports E1 and E2 only'
+            )
+        if (self.use_ega_v4_three_cue_fusion
+                and not self.use_ega_v4_channelwise_alpha):
+            raise ValueError(
+                'use_ega_v4_three_cue_fusion requires channel-wise alpha'
+            )
+        if (self.use_ega_v4_three_cue_fusion
+                and (self.use_ega_v4_size_mask
+                     or self.use_ega_v4_area_adaptive_residual_router
+                     or self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value
+                     or self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix)):
+            raise ValueError(
+                'use_ega_v4_three_cue_fusion is a standalone EGA v4 replacement'
+            )
         self.use_hwd_first_two_maxpool = use_hwd_first_two_maxpool
         self.use_lip_first_two_maxpool = use_lip_first_two_maxpool
         if self.use_hwd_first_two_maxpool and self.use_lip_first_two_maxpool:
@@ -8862,7 +9158,36 @@ class EGEUNet(nn.Module):
             print('EGA v2 was used')
         elif self.use_ega_v4:
             with torch.random.fork_rng(devices=[]):
-                if (self.use_ega_v4_two_group_mask_q4
+                if self.use_ega_v4_three_cue_fusion:
+                    self.ega_lite1 = EGAThreeCueFusion(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGAThreeCueFusion(
+                        c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                elif self.use_ega_v4_size_mask:
+                    # This subclass creates exactly the ordinary EGA v4
+                    # parameters plus a zero-initialized beta; therefore its
+                    # inherited EGA tensors stay seed-aligned with baseline.
+                    self.ega_lite1 = SizeMaskedEGAAgreement(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                        direct_decoder_context=(
+                            self.use_ega_v4_direct_decoder_context
+                        ),
+                        direct_skip_value=self.use_ega_v4_direct_skip_value,
+                    )
+                    self.ega_lite2 = SizeMaskedEGAAgreement(
+                        c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                        direct_decoder_context=(
+                            self.use_ega_v4_direct_decoder_context
+                        ),
+                        direct_skip_value=self.use_ega_v4_direct_skip_value,
+                    )
+                elif (self.use_ega_v4_two_group_mask_q4
                         or self.use_ega_v4_two_group_mask_c2):
                     if self.use_ega_v4_e2_only:
                         # Consume E1's initialization so E2 begins from the
@@ -8957,8 +9282,20 @@ class EGEUNet(nn.Module):
                             ),
                             direct_skip_value=self.use_ega_v4_direct_skip_value,
                         )
+                if self.use_ega_v4_area_adaptive_residual_router:
+                    # Construct this after all EGA modules so their seeded
+                    # initialization stays identical to the STAR baseline.
+                    self.area_adaptive_e1_router = AreaAdaptiveResidualRouter(
+                        c_list[0]
+                    )
             # E1/E2 consume levels 1/2; E3 consumes level 3 when enabled.
             self.ega_pyramid_level = 3
+            if self.use_ega_v4_area_adaptive_residual_router:
+                print('Area-adaptive residual router was used at E1')
+            if self.use_ega_v4_size_mask:
+                print('Size-masked EGA was used at E1 and E2')
+            if self.use_ega_v4_three_cue_fusion:
+                print('Three-cue Laplacian-decoder EGA was used at E1 and E2')
         elif self.use_ega_decoder_multidilation_fusion:
             # Preserve the random state of the base model and DataLoader,
             # matching the isolation used by the original EGA v4 modules.
@@ -9365,6 +9702,7 @@ class EGEUNet(nn.Module):
                 and not self.use_ega_split_replacement):
             out3 = torch.add(out3, t3) # b, c2, H/8, W/8
         
+        coarse_router_logits = None
         out2 = F.gelu(F.interpolate(self.dbn4(self.decoder4(out3)),scale_factor=(2,2),mode ='bilinear',align_corners=True)) # b, c1, H/4, W/4
         if self.use_ega_decoder_multidilation_fusion:
             gt_pre2 = self.gt_conv4(out2)
@@ -9380,8 +9718,18 @@ class EGEUNet(nn.Module):
             gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode='bilinear', align_corners=True)
         elif self.gt_ds:
             gt_pre2 = self.gt_conv4(out2)
+            if (self.use_ega_v4_area_adaptive_residual_router
+                    or self.use_ega_v4_size_mask):
+                # Keep the native H/4 logit. The normal deep-supervision
+                # tensor below is upsampled to H, whereas E1 routing only
+                # needs this prediction's detached mean probability.
+                coarse_router_logits = gt_pre2
             if self.use_ega_v2:
                 t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2)
+            elif self.use_ega_v4_size_mask:
+                t2 = self.ega_lite2(
+                    t2, edge_pyramid[2], gt_pre2, out2, gt_pre2
+                )
             elif self.use_ega_v4:
                 t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2, out2)
             t2 = self.GAB2(t3, t2, gt_pre2)
@@ -9407,8 +9755,24 @@ class EGEUNet(nn.Module):
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode='bilinear', align_corners=True)
         elif self.gt_ds:
             gt_pre1 = self.gt_conv5(out1)
+            if self.use_ega_v4_area_adaptive_residual_router:
+                if coarse_router_logits is None:
+                    raise RuntimeError(
+                        'Area-adaptive E1 router did not receive E2 logits'
+                    )
+                t1 = self.area_adaptive_e1_router(
+                    t1, coarse_router_logits
+                )
             if self.use_ega_v2:
                 t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1)
+            elif self.use_ega_v4_size_mask:
+                if coarse_router_logits is None:
+                    raise RuntimeError(
+                        'Size-masked EGA did not receive E2 logits'
+                    )
+                t1 = self.ega_lite1(
+                    t1, edge_pyramid[1], gt_pre1, out1, coarse_router_logits
+                )
             elif self.use_ega_v4 and not self.use_ega_v4_e2_only:
                 t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1, out1)
             t1 = self.GAB1(t2, t1, gt_pre1)
