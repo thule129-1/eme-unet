@@ -147,6 +147,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_three_cue_fusion': True,
     },
+    # Keep all EGA v4 inputs and its projected-value residual, but replace its
+    # PWConv -> GELU -> dense Conv3x3 scalar-mask head. After concatenating
+    # the image/prediction Laplacians and projected decoder context, use
+    # DWConv3x3 -> GELU -> PWConv1x1 -> sigmoid. No loss or STAR EMA logic
+    # changes; channel-wise residual alpha remains zero-initialized.
+    'star-ega-dw-gelu-pw-mask-e1-e2-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_dw_gelu_pw_mask': True,
+    },
     # STAR adds the already-computed EMA local spatial feature through a
     # channel-wise beta initialized to zero:
     # Yi = Xi + alpha_i * Xi * Mi + beta_i * Hi,

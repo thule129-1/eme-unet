@@ -542,6 +542,95 @@ class EGAAgreement(nn.Module):
         return x + self.alpha * agreement_mask * residual_value
 
 
+class EGADepthwiseMask(nn.Module):
+    """EGA v4 with a DWConv -> GELU -> PW scalar-mask head.
+
+    The original EGA v4 mask head is PWConv -> GELU -> dense Conv3x3. This
+    replacement retains its input-image edge map, detached prediction
+    Laplacian, decoder/value projections, and channel-wise residual alpha.
+    It changes only the mask head after concatenation to DWConv3x3 -> GELU ->
+    PWConv1x1 -> sigmoid.
+    """
+
+    def __init__(self, channels, hidden_channels=None, eps=1e-6,
+                 channelwise_alpha=False):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('EGADepthwiseMask channels must be positive')
+        if eps <= 0:
+            raise ValueError('EGADepthwiseMask eps must be positive')
+        if hidden_channels is None:
+            hidden_channels = max(4, channels // 2)
+        if hidden_channels <= 0:
+            raise ValueError('EGADepthwiseMask hidden_channels must be positive')
+
+        self.eps = eps
+        self.decoder_project = nn.Conv2d(
+            channels, hidden_channels, kernel_size=1
+        )
+        mask_channels = hidden_channels + 2
+        self.mask_dwconv = nn.Conv2d(
+            mask_channels, mask_channels, kernel_size=3, padding=1,
+            groups=mask_channels,
+        )
+        self.mask_project = nn.Conv2d(mask_channels, 1, kernel_size=1)
+        self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
+        alpha_shape = (1, channels, 1, 1) if channelwise_alpha else ()
+        # The EGA residual begins as an exact identity on the encoder skip.
+        self.alpha = nn.Parameter(torch.zeros(alpha_shape))
+
+    def _normalize_spatial(self, x):
+        x_min = x.amin(dim=(2, 3), keepdim=True)
+        x_max = x.amax(dim=(2, 3), keepdim=True)
+        return (x - x_min) / (x_max - x_min + self.eps)
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        tensors = {
+            'x': x,
+            'edge_feature': edge_feature,
+            'pred': pred,
+            'decoder_feature': decoder_feature,
+        }
+        if any(tensor.ndim != 4 for tensor in tensors.values()):
+            raise ValueError('EGADepthwiseMask expects four-dimensional tensors')
+        if edge_feature.shape[0] != x.shape[0] or pred.shape[0] != x.shape[0]:
+            raise ValueError(
+                'EGADepthwiseMask inputs must have the same batch size'
+            )
+        if edge_feature.shape[1] != 1 or pred.shape[1] != 1:
+            raise ValueError(
+                'EGADepthwiseMask expects one-channel edge_feature and prediction'
+            )
+        if decoder_feature.shape != x.shape:
+            raise ValueError(
+                'EGADepthwiseMask decoder_feature must match encoder feature shape'
+            )
+        if pred.shape[2:] != x.shape[2:]:
+            raise ValueError(
+                'EGADepthwiseMask prediction must match encoder feature size'
+            )
+        if any(tensor.device != x.device for tensor in tensors.values()):
+            raise ValueError('EGADepthwiseMask inputs must be on the same device')
+        if any(tensor.dtype != x.dtype for tensor in tensors.values()):
+            raise ValueError('EGADepthwiseMask inputs must have the same dtype')
+
+        edge_map = F.interpolate(
+            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=False
+        )
+        boundary_map = make_laplace(torch.sigmoid(pred.detach()), 1)
+        edge_attention = self._normalize_spatial(torch.abs(edge_map))
+        boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
+        mask_input = torch.cat((
+            edge_attention,
+            boundary_attention,
+            self.decoder_project(decoder_feature),
+        ), dim=1)
+        agreement_mask = torch.sigmoid(self.mask_project(F.gelu(
+            self.mask_dwconv(mask_input)
+        )))
+        return x + self.alpha * agreement_mask * self.value_project(x)
+
+
 class EGAThreeCueFusion(nn.Module):
     """Fuse image-edge, prediction-boundary, and decoder masks for EGA.
 
@@ -6822,6 +6911,7 @@ class EGEUNet(nn.Module):
                  use_ega_v4_area_adaptive_residual_router=False,
                  use_ega_v4_size_mask=False,
                  use_ega_v4_three_cue_fusion=False,
+                 use_ega_v4_dw_gelu_pw_mask=False,
                  use_ega_v4_direct_decoder_context=False,
                  use_ega_v4_direct_skip_value=False,
                  use_ega_v4_two_group_mask_q4=False,
@@ -6854,6 +6944,7 @@ class EGEUNet(nn.Module):
         self.use_ega_v4_three_cue_fusion = (
             use_ega_v4_three_cue_fusion
         )
+        self.use_ega_v4_dw_gelu_pw_mask = use_ega_v4_dw_gelu_pw_mask
         self.use_ega_v4_direct_decoder_context = (
             use_ega_v4_direct_decoder_context
         )
@@ -6952,6 +7043,38 @@ class EGEUNet(nn.Module):
                      or self.use_ega_v4_two_group_encoder_decoder_postmix)):
             raise ValueError(
                 'use_ega_v4_three_cue_fusion is a standalone EGA v4 replacement'
+            )
+        if (self.use_ega_v4_dw_gelu_pw_mask
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_dw_gelu_pw_mask requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_dw_gelu_pw_mask
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_dw_gelu_pw_mask requires EGA at E1 and E2'
+            )
+        if (self.use_ega_v4_dw_gelu_pw_mask
+                and self.use_ega_v4_e3):
+            raise ValueError(
+                'use_ega_v4_dw_gelu_pw_mask supports E1 and E2 only'
+            )
+        if (self.use_ega_v4_dw_gelu_pw_mask
+                and not self.use_ega_v4_channelwise_alpha):
+            raise ValueError(
+                'use_ega_v4_dw_gelu_pw_mask requires channel-wise alpha'
+            )
+        if (self.use_ega_v4_dw_gelu_pw_mask
+                and (self.use_ega_v4_size_mask
+                     or self.use_ega_v4_three_cue_fusion
+                     or self.use_ega_v4_area_adaptive_residual_router
+                     or self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value
+                     or self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix)):
+            raise ValueError(
+                'use_ega_v4_dw_gelu_pw_mask is a standalone EGA v4 replacement'
             )
         self.use_hwd_first_two_maxpool = use_hwd_first_two_maxpool
         self.use_lip_first_two_maxpool = use_lip_first_two_maxpool
@@ -9158,7 +9281,16 @@ class EGEUNet(nn.Module):
             print('EGA v2 was used')
         elif self.use_ega_v4:
             with torch.random.fork_rng(devices=[]):
-                if self.use_ega_v4_three_cue_fusion:
+                if self.use_ega_v4_dw_gelu_pw_mask:
+                    self.ega_lite1 = EGADepthwiseMask(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGADepthwiseMask(
+                        c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                elif self.use_ega_v4_three_cue_fusion:
                     self.ega_lite1 = EGAThreeCueFusion(
                         c_list[0],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
@@ -9296,6 +9428,8 @@ class EGEUNet(nn.Module):
                 print('Size-masked EGA was used at E1 and E2')
             if self.use_ega_v4_three_cue_fusion:
                 print('Three-cue Laplacian-decoder EGA was used at E1 and E2')
+            if self.use_ega_v4_dw_gelu_pw_mask:
+                print('DWConv-GELU-PW EGA mask was used at E1 and E2')
         elif self.use_ega_decoder_multidilation_fusion:
             # Preserve the random state of the base model and DataLoader,
             # matching the isolation used by the original EGA v4 modules.
