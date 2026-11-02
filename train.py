@@ -147,6 +147,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_three_cue_fusion': True,
     },
+    # Three-cue EGA retains its three encoder-conditioned residual inputs and
+    # post-concat channel-first LN, then adds local refinement before the
+    # final pointwise fusion: LN(3C) -> DWConv3x3(3C) -> GELU -> PW(3C, C).
+    # The C-channel residual and zero-initialized channel-wise alpha are
+    # otherwise identical to the plain three-cue EGA.
+    'star-three-cue-local-fusion-ega-e1-e2-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_three_cue_local_fusion': True,
+    },
     # Keep all EGA v4 inputs and its projected-value residual, but replace its
     # PWConv -> GELU -> dense Conv3x3 scalar-mask head. After concatenating
     # the image/prediction Laplacians and projected decoder context, use

@@ -755,7 +755,7 @@ class EGAThreeCueFusion(nn.Module):
         x_max = x.amax(dim=(2, 3), keepdim=True)
         return (x - x_min) / (x_max - x_min + self.eps)
 
-    def forward(self, x, edge_feature, pred, decoder_feature):
+    def _three_cue_residual_input(self, x, edge_feature, pred, decoder_feature):
         tensors = {
             'x': x,
             'edge_feature': edge_feature,
@@ -798,12 +798,47 @@ class EGAThreeCueFusion(nn.Module):
             self.decoder_dwconv(decoder_feature)
         )))
 
-        residual_input = torch.cat((
+        return torch.cat((
             x * input_mask,
             x * prediction_mask,
             x * decoder_mask,
         ), dim=1)
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        residual_input = self._three_cue_residual_input(
+            x, edge_feature, pred, decoder_feature
+        )
         residual_value = self.fusion_project(self.concat_norm(residual_input))
+        return x + self.alpha * residual_value
+
+
+class EGAThreeCueLocalFusion(EGAThreeCueFusion):
+    """Three-cue EGA with local DWConv refinement after concat/LN.
+
+    This is a controlled extension of :class:`EGAThreeCueFusion`: all three
+    cues, their masks, the channel-first normalization, and the C-channel
+    residual remain unchanged. Only a DWConv3x3 -> GELU is inserted between
+    the 3C-channel normalized concatenation and the final 3C -> C pointwise
+    fusion.
+    """
+
+    def __init__(self, channels, eps=1e-6, channelwise_alpha=False):
+        super().__init__(
+            channels, eps=eps, channelwise_alpha=channelwise_alpha
+        )
+        fusion_channels = 3 * channels
+        self.fusion_dwconv = nn.Conv2d(
+            fusion_channels, fusion_channels, kernel_size=3, padding=1,
+            groups=fusion_channels,
+        )
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        residual_input = self._three_cue_residual_input(
+            x, edge_feature, pred, decoder_feature
+        )
+        residual_value = self.fusion_project(F.gelu(self.fusion_dwconv(
+            self.concat_norm(residual_input)
+        )))
         return x + self.alpha * residual_value
 
 
@@ -6998,6 +7033,7 @@ class EGEUNet(nn.Module):
                  use_ega_v4_area_adaptive_residual_router=False,
                  use_ega_v4_size_mask=False,
                  use_ega_v4_three_cue_fusion=False,
+                 use_ega_v4_three_cue_local_fusion=False,
                  use_ega_v4_dw_gelu_pw_mask=False,
                  use_ega_v4_pw_gelu_dw_mask=False,
                  use_ega_v4_direct_decoder_context=False,
@@ -7031,6 +7067,9 @@ class EGEUNet(nn.Module):
         )
         self.use_ega_v4_three_cue_fusion = (
             use_ega_v4_three_cue_fusion
+        )
+        self.use_ega_v4_three_cue_local_fusion = (
+            use_ega_v4_three_cue_local_fusion
         )
         self.use_ega_v4_dw_gelu_pw_mask = use_ega_v4_dw_gelu_pw_mask
         self.use_ega_v4_pw_gelu_dw_mask = use_ega_v4_pw_gelu_dw_mask
@@ -7132,6 +7171,41 @@ class EGEUNet(nn.Module):
                      or self.use_ega_v4_two_group_encoder_decoder_postmix)):
             raise ValueError(
                 'use_ega_v4_three_cue_fusion is a standalone EGA v4 replacement'
+            )
+        if (self.use_ega_v4_three_cue_local_fusion
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_three_cue_local_fusion requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_three_cue_local_fusion
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_three_cue_local_fusion requires EGA at E1 and E2'
+            )
+        if (self.use_ega_v4_three_cue_local_fusion
+                and self.use_ega_v4_e3):
+            raise ValueError(
+                'use_ega_v4_three_cue_local_fusion supports E1 and E2 only'
+            )
+        if (self.use_ega_v4_three_cue_local_fusion
+                and not self.use_ega_v4_channelwise_alpha):
+            raise ValueError(
+                'use_ega_v4_three_cue_local_fusion requires channel-wise alpha'
+            )
+        if (self.use_ega_v4_three_cue_local_fusion
+                and (self.use_ega_v4_size_mask
+                     or self.use_ega_v4_three_cue_fusion
+                     or self.use_ega_v4_dw_gelu_pw_mask
+                     or self.use_ega_v4_pw_gelu_dw_mask
+                     or self.use_ega_v4_area_adaptive_residual_router
+                     or self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value
+                     or self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix)):
+            raise ValueError(
+                'use_ega_v4_three_cue_local_fusion is a standalone EGA '
+                'v4 replacement'
             )
         if (self.use_ega_v4_dw_gelu_pw_mask
                 and not self.use_ega_v4):
@@ -9421,6 +9495,15 @@ class EGEUNet(nn.Module):
                         c_list[1],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
                     )
+                elif self.use_ega_v4_three_cue_local_fusion:
+                    self.ega_lite1 = EGAThreeCueLocalFusion(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGAThreeCueLocalFusion(
+                        c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
                 elif self.use_ega_v4_three_cue_fusion:
                     self.ega_lite1 = EGAThreeCueFusion(
                         c_list[0],
@@ -9563,6 +9646,8 @@ class EGEUNet(nn.Module):
                 print('DWConv-GELU-PW EGA mask was used at E1 and E2')
             if self.use_ega_v4_pw_gelu_dw_mask:
                 print('PWConv-GELU-DW EGA mask was used at E1 and E2')
+            if self.use_ega_v4_three_cue_local_fusion:
+                print('Three-cue local-fusion EGA was used at E1 and E2')
         elif self.use_ega_decoder_multidilation_fusion:
             # Preserve the random state of the base model and DataLoader,
             # matching the isolation used by the original EGA v4 modules.
