@@ -171,6 +171,31 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_three_cue_local_fusion': True,
     },
+    # The decoder cue is a pointwise semantic gate only: PWConv -> sigmoid.
+    # Local context is learned after all three encoder-conditioned products
+    # are concatenated: LN(3C) -> DWConv3x3 -> GELU -> PW(3C, C) -> sigmoid.
+    # The bounded residual is then scaled by zero-initialized, channel-wise
+    # alpha, so the module remains an exact identity at initialization.
+    # ``late-mix``: DWConv refines the separate 3C cue channels before the
+    # final PWConv mixes them down to C.
+    'star-3cue-late-mix-sigmoid-ega-e1e2-cwa': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual': True,
+    },
+    # The decoder cue is PWConv -> sigmoid. All three cue groups first pass
+    # through a joint channel-first LN(3C), then PW(3C, C) reduces channels
+    # before GELU -> DWConv3x3 -> sigmoid refines the C-channel residual.
+    # ``early-mix``: PWConv combines and reduces the cues to C before DWConv.
+    'star-3cue-early-mix-sigmoid-ega-e1e2-cwa': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual': True,
+    },
     # Keep all EGA v4 inputs and its projected-value residual, but replace its
     # PWConv -> GELU -> dense Conv3x3 scalar-mask head. After concatenating
     # the image/prediction Laplacians and projected decoder context, use

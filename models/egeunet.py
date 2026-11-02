@@ -1006,6 +1006,79 @@ class EGAThreeCueLocalFusion(EGAThreeCueFusion):
         return x + self.alpha * residual_value
 
 
+class EGAThreeCuePWDecoderLocalFusionSigmoidResidual(EGAThreeCueFusion):
+    """Three-cue EGA with a pointwise decoder gate and bounded residual.
+
+    The decoder cue is intentionally only ``PWConv -> sigmoid``. Local
+    processing happens after the three encoder-conditioned cues have been
+    concatenated and channel-normalized:
+    ``LN(3C) -> DWConv3x3 -> GELU -> PWConv(3C, C) -> sigmoid``. The
+    resulting C-channel gate is scaled by the zero-initialized, channel-wise
+    residual alpha, preserving the input skip at initialization.
+    """
+
+    def __init__(self, channels, eps=1e-6, channelwise_alpha=False):
+        super().__init__(
+            channels, eps=eps, channelwise_alpha=channelwise_alpha
+        )
+        # This variant has no decoder-side spatial filter: spatial refinement
+        # is performed only after the three cues have been combined.
+        del self.decoder_dwconv
+        fusion_channels = 3 * channels
+        self.fusion_dwconv = nn.Conv2d(
+            fusion_channels, fusion_channels, kernel_size=3, padding=1,
+            groups=fusion_channels,
+        )
+
+    def _decoder_mask(self, decoder_feature):
+        return torch.sigmoid(self.decoder_project(decoder_feature))
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        residual_input = self._three_cue_residual_input(
+            x, edge_feature, pred, decoder_feature
+        )
+        residual_gate = torch.sigmoid(self.fusion_project(F.gelu(
+            self.fusion_dwconv(self.concat_norm(residual_input))
+        )))
+        return x + self.alpha * residual_gate
+
+
+class EGAThreeCuePWReduceLNDepthwiseSigmoidResidual(EGAThreeCueFusion):
+    """Three-cue EGA that reduces channels before local residual gating.
+
+    The decoder cue remains ``PWConv -> sigmoid``. After the three
+    encoder-conditioned cues are concatenated, they are jointly normalized
+    before a pointwise projection reduces them from 3C to C. The C-channel
+    result is then locally refined:
+    ``LN(3C) -> PW(3C, C) -> GELU -> DWConv3x3 -> sigmoid``.
+    """
+
+    def __init__(self, channels, eps=1e-6, channelwise_alpha=False):
+        super().__init__(
+            channels, eps=eps, channelwise_alpha=channelwise_alpha
+        )
+        # The inherited concat_norm jointly normalizes all three cue groups,
+        # and fusion_project performs the following 3C-to-C reduction.
+        # Decoder-side spatial filtering is intentionally omitted.
+        del self.decoder_dwconv
+        self.reduced_dwconv = nn.Conv2d(
+            channels, channels, kernel_size=3, padding=1, groups=channels
+        )
+
+    def _decoder_mask(self, decoder_feature):
+        return torch.sigmoid(self.decoder_project(decoder_feature))
+
+    def forward(self, x, edge_feature, pred, decoder_feature):
+        residual_input = self._three_cue_residual_input(
+            x, edge_feature, pred, decoder_feature
+        )
+        reduced_feature = self.fusion_project(self.concat_norm(residual_input))
+        residual_gate = torch.sigmoid(self.reduced_dwconv(F.gelu(
+            reduced_feature
+        )))
+        return x + self.alpha * residual_gate
+
+
 class SizeMaskedEGAAgreement(EGAAgreement):
     """EGA v4 with a coarse-prediction mask for predicted small lesions."""
 
@@ -7198,6 +7271,8 @@ class EGEUNet(nn.Module):
                  use_ega_v4_size_mask=False,
                  use_ega_v4_three_cue_fusion=False,
                  use_ega_v4_three_cue_local_fusion=False,
+                 use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual=False,
+                 use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual=False,
                  use_ega_v4_three_cue_pw_gelu_dw_decoder_mask=False,
                  use_ega_v4_dw_gelu_pw_mask=False,
                  use_ega_v4_pw_gelu_dw_mask=False,
@@ -7237,6 +7312,12 @@ class EGEUNet(nn.Module):
         )
         self.use_ega_v4_three_cue_local_fusion = (
             use_ega_v4_three_cue_local_fusion
+        )
+        self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual = (
+            use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+        )
+        self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual = (
+            use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual
         )
         self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask = (
             use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
@@ -7380,6 +7461,93 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_ega_v4_three_cue_local_fusion is a standalone EGA '
                 'v4 replacement'
+            )
+        if (self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual '
+                'requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual '
+                'requires EGA at E1 and E2'
+            )
+        if (self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+                and self.use_ega_v4_e3):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual '
+                'supports E1 and E2 only'
+            )
+        if (self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+                and not self.use_ega_v4_channelwise_alpha):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual '
+                'requires channel-wise alpha'
+            )
+        if (self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+                and (self.use_ega_v4_size_mask
+                     or self.use_ega_v4_three_cue_fusion
+                     or self.use_ega_v4_three_cue_local_fusion
+                     or self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                     or self.use_ega_v4_dw_gelu_pw_mask
+                     or self.use_ega_v4_pw_gelu_dw_mask
+                     or self.use_ega_v4_decoder_dw_gelu_pw_mask_context
+                     or self.use_ega_v4_concat_norm
+                     or self.use_ega_v4_area_adaptive_residual_router
+                     or self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value
+                     or self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix)):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual '
+                'is a standalone EGA v4 replacement'
+            )
+        if (self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual '
+                'requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual '
+                'requires EGA at E1 and E2'
+            )
+        if (self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual
+                and self.use_ega_v4_e3):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual '
+                'supports E1 and E2 only'
+            )
+        if (self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual
+                and not self.use_ega_v4_channelwise_alpha):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual '
+                'requires channel-wise alpha'
+            )
+        if (self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual
+                and (self.use_ega_v4_size_mask
+                     or self.use_ega_v4_three_cue_fusion
+                     or self.use_ega_v4_three_cue_local_fusion
+                     or self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+                     or self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                     or self.use_ega_v4_dw_gelu_pw_mask
+                     or self.use_ega_v4_pw_gelu_dw_mask
+                     or self.use_ega_v4_decoder_dw_gelu_pw_mask_context
+                     or self.use_ega_v4_concat_norm
+                     or self.use_ega_v4_area_adaptive_residual_router
+                     or self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value
+                     or self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix)):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual is '
+                'a standalone EGA v4 replacement'
             )
         if (self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
                 and not self.use_ega_v4):
@@ -9796,6 +9964,24 @@ class EGEUNet(nn.Module):
                         c_list[1],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
                     )
+                elif self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual:
+                    self.ega_lite1 = EGAThreeCuePWReduceLNDepthwiseSigmoidResidual(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGAThreeCuePWReduceLNDepthwiseSigmoidResidual(
+                        c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                elif self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual:
+                    self.ega_lite1 = EGAThreeCuePWDecoderLocalFusionSigmoidResidual(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGAThreeCuePWDecoderLocalFusionSigmoidResidual(
+                        c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
                 elif self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask:
                     self.ega_lite1 = EGAThreeCuePWGELUDWDecoderMask(
                         c_list[0],
@@ -9958,6 +10144,16 @@ class EGEUNet(nn.Module):
                 print('PWConv-GELU-DW EGA mask was used at E1 and E2')
             if self.use_ega_v4_three_cue_local_fusion:
                 print('Three-cue local-fusion EGA was used at E1 and E2')
+            if self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual:
+                print(
+                    'Three-cue PW-decoder local-fusion sigmoid-residual EGA '
+                    'was used at E1 and E2'
+                )
+            if self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual:
+                print(
+                    'Three-cue PW-reduce LN-DW sigmoid-residual EGA was used '
+                    'at E1 and E2'
+                )
             if self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask:
                 print('Three-cue PWConv-GELU-DW decoder mask was used at E1 and E2')
             if self.use_ega_v4_decoder_dw_gelu_pw_mask_context:
