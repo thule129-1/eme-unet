@@ -453,6 +453,7 @@ class EGAAgreement(nn.Module):
         if hidden_channels <= 0:
             raise ValueError('EGAAgreement hidden_channels must be positive')
 
+        self.channels = channels
         self.eps = eps
         self.direct_decoder_context = direct_decoder_context
         self.direct_skip_value = direct_skip_value
@@ -482,6 +483,15 @@ class EGAAgreement(nn.Module):
         # learns an independent residual scale for every encoder channel.
         alpha_shape = (1, channels, 1, 1) if channelwise_alpha else ()
         self.alpha = nn.Parameter(torch.zeros(alpha_shape))
+        # Kept disabled for the ordinary EGA-v4 path.  It is attached only
+        # by the MEGANet-style post-residual-CBAM ablation, after both E1/E2
+        # EGA modules have been initialized, so their shared EGA weights stay
+        # seed-aligned with the baseline.
+        self.post_residual_cbam = None
+
+    def add_post_residual_cbam(self):
+        """Attach the pure CBAM used after the EGA residual sum in MEGANet."""
+        self.post_residual_cbam = SafeCBAM(self.channels)
 
     def _normalize_spatial(self, x):
         x_min = x.amin(dim=(2, 3), keepdim=True)
@@ -539,7 +549,10 @@ class EGAAgreement(nn.Module):
         agreement_mask, residual_value = self._agreement_mask_and_value(
             x, edge_feature, pred, decoder_feature
         )
-        return x + self.alpha * agreement_mask * residual_value
+        output = x + self.alpha * agreement_mask * residual_value
+        if self.post_residual_cbam is not None:
+            output = self.post_residual_cbam(output)
+        return output
 
 
 class EGAConcatNorm(EGAAgreement):
@@ -7267,6 +7280,7 @@ class EGEUNet(nn.Module):
                  use_ega_v4_e2_only=False,
                  use_ega_v4_e3=False,
                  use_ega_v4_channelwise_alpha=False,
+                 use_ega_v4_post_residual_cbam=False,
                  use_ega_v4_area_adaptive_residual_router=False,
                  use_ega_v4_size_mask=False,
                  use_ega_v4_three_cue_fusion=False,
@@ -7301,6 +7315,7 @@ class EGEUNet(nn.Module):
         self.use_ega_v4_e2_only = use_ega_v4_e2_only
         self.use_ega_v4_e3 = use_ega_v4_e3
         self.use_ega_v4_channelwise_alpha = use_ega_v4_channelwise_alpha
+        self.use_ega_v4_post_residual_cbam = use_ega_v4_post_residual_cbam
         self.use_ega_v4_area_adaptive_residual_router = (
             use_ega_v4_area_adaptive_residual_router
         )
@@ -7785,6 +7800,32 @@ class EGEUNet(nn.Module):
         if self.use_ega_v4_channelwise_alpha and not self.use_ega_v4:
             raise ValueError(
                 'use_ega_v4_channelwise_alpha=True requires use_ega_v4=True'
+            )
+        if self.use_ega_v4_post_residual_cbam and not self.use_ega_v4:
+            raise ValueError(
+                'use_ega_v4_post_residual_cbam=True requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_post_residual_cbam
+                and (self.use_ega_v4_e2_only or self.use_ega_v4_e3
+                     or self.use_ega_v4_area_adaptive_residual_router
+                     or self.use_ega_v4_size_mask
+                     or self.use_ega_v4_three_cue_fusion
+                     or self.use_ega_v4_three_cue_local_fusion
+                     or self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+                     or self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual
+                     or self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                     or self.use_ega_v4_dw_gelu_pw_mask
+                     or self.use_ega_v4_pw_gelu_dw_mask
+                     or self.use_ega_v4_decoder_dw_gelu_pw_mask_context
+                     or self.use_ega_v4_concat_norm
+                     or self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value
+                     or self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix
+                     or self.use_ega_v4_two_group_mask_c2)):
+            raise ValueError(
+                'use_ega_v4_post_residual_cbam supports only standard EGA v4 '
+                'at E1 and E2'
             )
         if (self.use_ega_v4_direct_decoder_context
                 and not self.use_ega_v4):
@@ -10124,6 +10165,14 @@ class EGEUNet(nn.Module):
                             ),
                             direct_skip_value=self.use_ega_v4_direct_skip_value,
                         )
+                if self.use_ega_v4_post_residual_cbam:
+                    # MEGANet applies pure CBAM directly after
+                    # ``fusion_feature + residual``.  Here that is EGA-v4's
+                    # ``x + alpha * mask * value``.  Attach it after both
+                    # base EGA blocks are initialized to preserve their
+                    # seed-alignment with the no-CBAM baseline.
+                    self.ega_lite1.add_post_residual_cbam()
+                    self.ega_lite2.add_post_residual_cbam()
                 if self.use_ega_v4_area_adaptive_residual_router:
                     # Construct this after all EGA modules so their seeded
                     # initialization stays identical to the STAR baseline.
@@ -10160,6 +10209,8 @@ class EGEUNet(nn.Module):
                 print('Decoder DWConv-GELU-PW mask context was used at E1 and E2')
             if self.use_ega_v4_concat_norm:
                 print('Post-concat LayerNorm EGA v4 was used at E1 and E2')
+            if self.use_ega_v4_post_residual_cbam:
+                print('MEGANet-style pure post-residual CBAM was used at E1 and E2')
         elif self.use_ega_decoder_multidilation_fusion:
             # Preserve the random state of the base model and DataLoader,
             # matching the isolation used by the original EGA v4 modules.

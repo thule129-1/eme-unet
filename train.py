@@ -112,6 +112,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # MEGANet-style control: retain the standard EGA-v4 agreement residual,
+    # then apply pure CBAM (channel gate followed by spatial gate) before the
+    # unchanged GAB at E1 and E2.  It intentionally is not a residual CBAM.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-post-cbam': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_post_residual_cbam': True,
+    },
     # Keep STAR's four residual EMA groups and EGA v4 unchanged, but add a
     # zero-initialized E1 residual branch. A detached coarse E2 prediction
     # estimates lesion coverage and softly opens this branch only for small
