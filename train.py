@@ -183,6 +183,29 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_pw_gelu_dw_mask': True,
     },
+    # Preserve EGA v4's concat -> PW -> GELU -> dense Conv3x3 scalar-mask
+    # fusion exactly. Only its projected decoder context is refined before
+    # concat: PW(C, Hc) -> DWConv3x3(Hc) -> GELU -> PW(Hc, Hc) -> sigmoid.
+    # STAR, the projected encoder residual, and zero-initialized channel-wise
+    # alpha are unchanged.
+    'star-ega-decoder-dw-gelu-pw-mask-context-e1-e2-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_decoder_dw_gelu_pw_mask_context': True,
+    },
+    # Minimal EGA v4 control: normalize the complete concatenated cue tensor
+    # Z=[A_edge, A_boundary, D'] with channel-first LN before the unchanged
+    # PWConv -> GELU -> dense Conv3x3 scalar-mask head. STAR, projected
+    # residual value, and zero-initialized channel-wise alpha are unchanged.
+    'star-ega-v4-concat-ln-e1-e2-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_concat_norm': True,
+    },
     # STAR adds the already-computed EMA local spatial feature through a
     # channel-wise beta initialized to zero:
     # Yi = Xi + alpha_i * Xi * Mi + beta_i * Hi,
