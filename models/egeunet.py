@@ -939,9 +939,7 @@ class EGAThreeCueFusion(nn.Module):
         prediction_mask = self._normalize_spatial(
             torch.abs(prediction_laplacian)
         )
-        decoder_mask = torch.sigmoid(self.decoder_project(F.gelu(
-            self.decoder_dwconv(decoder_feature)
-        )))
+        decoder_mask = self._decoder_mask(decoder_feature)
 
         return torch.cat((
             x * input_mask,
@@ -949,12 +947,33 @@ class EGAThreeCueFusion(nn.Module):
             x * decoder_mask,
         ), dim=1)
 
+    def _decoder_mask(self, decoder_feature):
+        return torch.sigmoid(self.decoder_project(F.gelu(
+            self.decoder_dwconv(decoder_feature)
+        )))
+
     def forward(self, x, edge_feature, pred, decoder_feature):
         residual_input = self._three_cue_residual_input(
             x, edge_feature, pred, decoder_feature
         )
         residual_value = self.fusion_project(self.concat_norm(residual_input))
         return x + self.alpha * residual_value
+
+
+class EGAThreeCuePWGELUDWDecoderMask(EGAThreeCueFusion):
+    """Three-cue EGA with PW -> GELU -> DW decoder semantic mask.
+
+    This is an order-only control for :class:`EGAThreeCueFusion`: the
+    decoder cue changes from DWConv -> GELU -> PWConv -> sigmoid to
+    PWConv -> GELU -> DWConv -> sigmoid. The Laplacian cues, three-way
+    encoder modulation, concat LN, 3C-to-C fusion, and residual alpha are
+    inherited without change.
+    """
+
+    def _decoder_mask(self, decoder_feature):
+        return torch.sigmoid(self.decoder_dwconv(F.gelu(
+            self.decoder_project(decoder_feature)
+        )))
 
 
 class EGAThreeCueLocalFusion(EGAThreeCueFusion):
@@ -7179,6 +7198,7 @@ class EGEUNet(nn.Module):
                  use_ega_v4_size_mask=False,
                  use_ega_v4_three_cue_fusion=False,
                  use_ega_v4_three_cue_local_fusion=False,
+                 use_ega_v4_three_cue_pw_gelu_dw_decoder_mask=False,
                  use_ega_v4_dw_gelu_pw_mask=False,
                  use_ega_v4_pw_gelu_dw_mask=False,
                  use_ega_v4_decoder_dw_gelu_pw_mask_context=False,
@@ -7217,6 +7237,9 @@ class EGEUNet(nn.Module):
         )
         self.use_ega_v4_three_cue_local_fusion = (
             use_ega_v4_three_cue_local_fusion
+        )
+        self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask = (
+            use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
         )
         self.use_ega_v4_dw_gelu_pw_mask = use_ega_v4_dw_gelu_pw_mask
         self.use_ega_v4_pw_gelu_dw_mask = use_ega_v4_pw_gelu_dw_mask
@@ -7357,6 +7380,48 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_ega_v4_three_cue_local_fusion is a standalone EGA '
                 'v4 replacement'
+            )
+        if (self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_gelu_dw_decoder_mask requires '
+                'use_ega_v4=True'
+            )
+        if (self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_gelu_dw_decoder_mask requires '
+                'EGA at E1 and E2'
+            )
+        if (self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                and self.use_ega_v4_e3):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_gelu_dw_decoder_mask supports '
+                'E1 and E2 only'
+            )
+        if (self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                and not self.use_ega_v4_channelwise_alpha):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_gelu_dw_decoder_mask requires '
+                'channel-wise alpha'
+            )
+        if (self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                and (self.use_ega_v4_size_mask
+                     or self.use_ega_v4_three_cue_fusion
+                     or self.use_ega_v4_three_cue_local_fusion
+                     or self.use_ega_v4_dw_gelu_pw_mask
+                     or self.use_ega_v4_pw_gelu_dw_mask
+                     or self.use_ega_v4_decoder_dw_gelu_pw_mask_context
+                     or self.use_ega_v4_concat_norm
+                     or self.use_ega_v4_area_adaptive_residual_router
+                     or self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value
+                     or self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix)):
+            raise ValueError(
+                'use_ega_v4_three_cue_pw_gelu_dw_decoder_mask is a '
+                'standalone EGA v4 replacement'
             )
         if (self.use_ega_v4_dw_gelu_pw_mask
                 and not self.use_ega_v4):
@@ -9731,6 +9796,15 @@ class EGEUNet(nn.Module):
                         c_list[1],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
                     )
+                elif self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask:
+                    self.ega_lite1 = EGAThreeCuePWGELUDWDecoderMask(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGAThreeCuePWGELUDWDecoderMask(
+                        c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
                 elif self.use_ega_v4_three_cue_local_fusion:
                     self.ega_lite1 = EGAThreeCueLocalFusion(
                         c_list[0],
@@ -9884,6 +9958,8 @@ class EGEUNet(nn.Module):
                 print('PWConv-GELU-DW EGA mask was used at E1 and E2')
             if self.use_ega_v4_three_cue_local_fusion:
                 print('Three-cue local-fusion EGA was used at E1 and E2')
+            if self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask:
+                print('Three-cue PWConv-GELU-DW decoder mask was used at E1 and E2')
             if self.use_ega_v4_decoder_dw_gelu_pw_mask_context:
                 print('Decoder DWConv-GELU-PW mask context was used at E1 and E2')
             if self.use_ega_v4_concat_norm:

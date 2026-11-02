@@ -147,6 +147,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_three_cue_fusion': True,
     },
+    # Three-cue EGA order control: only the C-channel decoder cue changes
+    # from DWConv -> GELU -> PWConv -> sigmoid to
+    # PWConv -> GELU -> DWConv -> sigmoid. Both Laplacian cues, the three
+    # encoder-conditioned products, concat LN, 3C-to-C fusion, STAR, and
+    # zero-initialized channel-wise residual alpha remain unchanged.
+    'star-three-cue-pw-gelu-dw-decoder-ega-e1-e2-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_three_cue_pw_gelu_dw_decoder_mask': True,
+    },
     # Three-cue EGA retains its three encoder-conditioned residual inputs and
     # post-concat channel-first LN, then adds local refinement before the
     # final pointwise fusion: LN(3C) -> DWConv3x3(3C) -> GELU -> PW(3C, C).
