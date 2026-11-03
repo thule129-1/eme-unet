@@ -1969,6 +1969,7 @@ def configure_run(config, args):
         )
     tversky_loss_flags = (
         args.area_adaptive_tversky_loss,
+        args.continuous_size_tversky_loss,
         args.size_aware_tversky_loss,
         args.four_group_tversky_loss,
         args.four_group_extreme_tversky_loss,
@@ -2013,7 +2014,21 @@ def configure_run(config, args):
     boundary_weight = (
         args.boundary_loss_weight if args.boundary_supervision else 0.0
     )
-    if args.area_adaptive_tversky_loss:
+    if args.continuous_size_tversky_loss:
+        config.criterion = GT_BceContinuousSizeTverskyLoss(
+            wb=1.0,
+            wo=1.0,
+            alpha_small=0.6,
+            alpha_large=0.5,
+            area_median=(
+                args.continuous_size_tversky_area_median
+                if args.continuous_size_tversky_area_median is not None
+                else 0.1
+            ),
+            tau=args.continuous_size_tversky_tau,
+            boundary_weight=boundary_weight,
+        )
+    elif args.area_adaptive_tversky_loss:
         config.criterion = GT_BceDiceAreaAdaptiveTverskyLoss(
             wb=1.0,
             wd=1.0,
@@ -2191,6 +2206,19 @@ def main(config):
             'alpha_small=0.60, alpha_large=0.45, tversky_weight=0.10, '
             'eta=0.25, tau=0.50, weight_range=[0.001, 3.00]',
             area_median,
+        )
+    elif args.continuous_size_tversky_loss:
+        area_median = (
+            args.continuous_size_tversky_area_median
+            if args.continuous_size_tversky_area_median is not None
+            else train_mask_area_median(train_dataset)
+        )
+        config.criterion.set_area_median(area_median)
+        logger.info(
+            'continuous_size_tversky: train_mask_area_median=%.8f, '
+            'alpha_small=0.60, alpha_large=0.50, tau=%.3f',
+            area_median,
+            args.continuous_size_tversky_tau,
         )
     train_loader = DataLoader(train_dataset,
                                 batch_size=config.batch_size,
@@ -2460,6 +2488,30 @@ if __name__ == '__main__':
         help=(
             'Optional fixed median lesion coverage in (0, 1] for '
             '--area-adaptive-tversky-loss. By default it is measured from '
+            'the raw training masks once before training.'
+        ),
+    )
+    parser.add_argument(
+        '--continuous-size-tversky-loss', action='store_true',
+        help=(
+            'Use BCE plus a continuous Dice/Tversky blend for every image. '
+            'The blend and Tversky alpha depend smoothly on lesion coverage '
+            'relative to the training-set median, with no hard threshold. '
+            'alpha ranges from 0.60 for small lesions to 0.50 for large ones.'
+        ),
+    )
+    parser.add_argument(
+        '--continuous-size-tversky-tau', type=float, default=0.25,
+        help=(
+            'Temperature for --continuous-size-tversky-loss. Smaller values '
+            'make the Dice/Tversky transition sharper; defaults to 0.25.'
+        ),
+    )
+    parser.add_argument(
+        '--continuous-size-tversky-area-median', type=float, default=None,
+        help=(
+            'Optional fixed median lesion coverage in (0, 1] for '
+            '--continuous-size-tversky-loss. By default it is measured from '
             'the raw training masks once before training.'
         ),
     )

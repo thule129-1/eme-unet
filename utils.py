@@ -490,6 +490,79 @@ class BceDiceAreaAdaptiveTverskyLoss(nn.Module):
         return (image_weight * per_image_loss).sum() / image_weight.sum().clamp_min(eps)
 
 
+class BceContinuousSizeTverskyLoss(nn.Module):
+    """Continuously blend Dice and size-adaptive Tversky without a threshold.
+
+    All images share ``BCE + (1-s) * Dice + s * Tversky``. ``s`` is a smooth
+    function of lesion coverage relative to the fixed training-set median;
+    therefore no image is routed through a hard size threshold. Tversky's
+    false-positive coefficient also changes continuously from ``alpha_large``
+    to ``alpha_small``.
+    """
+    def __init__(
+            self, wb=1.0, wo=1.0, alpha_small=0.6, alpha_large=0.5,
+            area_median=0.1, tau=0.25, smooth=1.0):
+        super().__init__()
+        if not 0.0 <= alpha_small <= 1.0:
+            raise ValueError('alpha_small must be in [0, 1]')
+        if not 0.0 <= alpha_large <= 1.0:
+            raise ValueError('alpha_large must be in [0, 1]')
+        if not 0.0 < area_median <= 1.0:
+            raise ValueError('area_median must be in (0, 1]')
+        if tau <= 0.0:
+            raise ValueError('tau must be positive')
+        if smooth <= 0.0:
+            raise ValueError('smooth must be positive')
+        self.wb = wb
+        self.wo = wo
+        self.alpha_small = alpha_small
+        self.alpha_large = alpha_large
+        self.area_median = float(area_median)
+        self.tau = tau
+        self.smooth = smooth
+
+    def set_area_median(self, area_median):
+        if not 0.0 < area_median <= 1.0:
+            raise ValueError('area_median must be in (0, 1]')
+        self.area_median = float(area_median)
+
+    def forward(self, pred, target):
+        if pred.shape != target.shape:
+            raise ValueError(
+                'BceContinuousSizeTverskyLoss requires matching shapes'
+            )
+        if pred.ndim < 2:
+            raise ValueError(
+                'BceContinuousSizeTverskyLoss requires batched predictions'
+            )
+        pred_ = pred.flatten(start_dim=1)
+        target_ = target.flatten(start_dim=1)
+        bce_loss = F.binary_cross_entropy(pred_, target_, reduction='none').mean(1)
+        true_positive = (pred_ * target_).sum(dim=1)
+        false_positive = (pred_ * (1 - target_)).sum(dim=1)
+        false_negative = ((1 - pred_) * target_).sum(dim=1)
+        dice_loss = 1.0 - (2.0 * true_positive + self.smooth) / (
+            pred_.sum(dim=1) + target_.sum(dim=1) + self.smooth
+        )
+        area = (target_ >= 0.5).to(pred_.dtype).mean(dim=1)
+        median = pred_.new_tensor(self.area_median)
+        eps = torch.finfo(pred_.dtype).eps
+        smallness = torch.sigmoid(
+            (torch.log(median + eps) - torch.log(area.clamp_min(eps)))
+            / self.tau
+        )
+        alpha = self.alpha_large + smallness * (
+            self.alpha_small - self.alpha_large
+        )
+        beta = 1.0 - alpha
+        tversky_loss = 1.0 - (true_positive + self.smooth) / (
+            true_positive + alpha * false_positive + beta * false_negative
+            + self.smooth
+        )
+        overlap_loss = (1.0 - smallness) * dice_loss + smallness * tversky_loss
+        return (self.wb * bce_loss + self.wo * overlap_loss).mean()
+
+
 class BceSizeAwareTverskyLoss(nn.Module):
     """Apply group-balanced BCE plus size-aware Tversky loss."""
     def __init__(
@@ -938,6 +1011,57 @@ class GT_BceDiceAreaAdaptiveTverskyLoss(nn.Module):
         loss = self.bce_dice_area_adaptive_tversky(out, target)
         for weight, prediction in zip(self.deep_supervision_weights, gt_pre):
             loss = loss + weight * self.bce_dice_area_adaptive_tversky(
+                prediction, target
+            )
+        if self.boundary_weight:
+            gt_pre2, gt_pre1 = gt_pre[-2:]
+            target_boundary = soft_mask_boundary(target, self.boundary_radius)
+            boundary_loss = (
+                0.6 * self.boundary_bcedice(
+                    soft_mask_boundary(gt_pre1, self.boundary_radius), target_boundary
+                )
+                + 0.4 * self.boundary_bcedice(
+                    soft_mask_boundary(gt_pre2, self.boundary_radius), target_boundary
+                )
+            )
+            loss = loss + self.boundary_weight * boundary_loss
+        return loss
+
+
+class GT_BceContinuousSizeTverskyLoss(nn.Module):
+    """Apply continuous-size BCE + Dice/Tversky to output and DS heads."""
+    def __init__(
+            self, wb=1.0, wo=1.0, alpha_small=0.6, alpha_large=0.5,
+            area_median=0.1, tau=0.25, boundary_weight=0.0,
+            boundary_radius=1):
+        super().__init__()
+        if boundary_weight < 0:
+            raise ValueError('boundary_weight must be non-negative')
+        self.bce_continuous_size_tversky = BceContinuousSizeTverskyLoss(
+            wb=wb,
+            wo=wo,
+            alpha_small=alpha_small,
+            alpha_large=alpha_large,
+            area_median=area_median,
+            tau=tau,
+        )
+        self.boundary_bcedice = BceDiceLoss(wb=1, wd=1)
+        self.boundary_weight = boundary_weight
+        self.boundary_radius = boundary_radius
+        self.deep_supervision_weights = (0.1, 0.2, 0.3, 0.4, 0.5)
+
+    def set_area_median(self, area_median):
+        self.bce_continuous_size_tversky.set_area_median(area_median)
+
+    def forward(self, gt_pre, out, target):
+        if len(gt_pre) != len(self.deep_supervision_weights):
+            raise ValueError(
+                'GT_BceContinuousSizeTverskyLoss expects five '
+                'deep-supervision heads'
+            )
+        loss = self.bce_continuous_size_tversky(out, target)
+        for weight, prediction in zip(self.deep_supervision_weights, gt_pre):
+            loss = loss + weight * self.bce_continuous_size_tversky(
                 prediction, target
             )
         if self.boundary_weight:
