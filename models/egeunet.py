@@ -471,6 +471,34 @@ class group_aggregation_bridge(nn.Module):
         return x
 
 
+class SimpleXhXlFusion(nn.Module):
+    """Mask-free decoder skip fusion used to ablate the complete GAB."""
+
+    def __init__(self, dim_xh, dim_xl):
+        super().__init__()
+        self.pre_project = nn.Conv2d(dim_xh, dim_xl, kernel_size=1)
+        self.norm = LayerNorm(
+            normalized_shape=dim_xl * 2, data_format='channels_first'
+        )
+        self.dw = nn.Conv2d(
+            dim_xl * 2, dim_xl * 2, kernel_size=3, stride=1,
+            padding=1, groups=dim_xl * 2,
+        )
+        self.act = nn.GELU()
+        self.out_project = nn.Conv2d(dim_xl * 2, dim_xl, kernel_size=1)
+
+    def forward(self, xh, xl, mask=None):
+        # Accepted solely so the existing decoder calls need not change.
+        # This ablation deliberately does not use prediction-mask guidance.
+        del mask
+        xh = self.pre_project(xh)
+        xh = F.interpolate(
+            xh, size=xl.shape[-2:], mode='bilinear', align_corners=True
+        )
+        x = torch.cat((xh, xl), dim=1)
+        return self.out_project(self.act(self.dw(self.norm(x))))
+
+
 class EGAAgreement(nn.Module):
     """Decoder-conditioned edge/boundary agreement gate used by EGA v4."""
 
@@ -7466,6 +7494,7 @@ class EGEUNet(nn.Module):
                  use_ega_decoder_multidilation_fusion=False,
                  use_ega_split_sequential_context=False,
                  use_ega_split_post_cbam_dilation=False,
+                 use_simple_xh_xl_fusion=False,
                  ghpa_feature_kernel_sizes=None,
                  x1_spatial_fixed_pool_mode='max',
                  encoder_dilated_mixer_rates=None,
@@ -7540,6 +7569,7 @@ class EGEUNet(nn.Module):
         self.use_ega_split_post_cbam_dilation = (
             use_ega_split_post_cbam_dilation
         )
+        self.use_simple_xh_xl_fusion = use_simple_xh_xl_fusion
         self.use_ega_split_replacement = (
             self.use_ega_split_sequential_context
             or self.use_ega_split_post_cbam_dilation
@@ -7955,9 +7985,10 @@ class EGEUNet(nn.Module):
             self.use_ega_decoder_multidilation_fusion,
             self.use_ega_split_sequential_context,
             self.use_ega_split_post_cbam_dilation,
+            self.use_simple_xh_xl_fusion,
         ))
         if ega_replacement_count > 1:
-            raise ValueError('Select at most one decoder EGA replacement variant')
+            raise ValueError('Select at most one decoder fusion replacement variant')
         if self.use_ega_split_replacement and (self.use_ega_v2 or self.use_ega_v4):
             raise ValueError(
                 'Channel-split EGA replacements cannot be combined with EGA v2/v4'
@@ -10017,7 +10048,34 @@ class EGEUNet(nn.Module):
                 gabs.append(gab)
             return gabs
 
-        if (bridge and not self.use_ega_decoder_multidilation_fusion
+        def make_simple_xh_xl_fusions():
+            fusions = []
+            for index in range(5):
+                # Consume the ordinary GAB initializer sequence on the main
+                # RNG stream while initializing this different-shaped module
+                # in a fork. Later shared tensors remain seed-aligned.
+                reference_shadow = group_aggregation_bridge(
+                    c_list[index + 1], c_list[index],
+                    d_list=self.gab_dilation_lists[index],
+                    pooled_pyramid=(
+                        (index + 1) in self.gab_pooled_pyramid_stages
+                    ),
+                    gab_mode='independent',
+                )
+                with torch.random.fork_rng(devices=[]):
+                    fusion = SimpleXhXlFusion(
+                        c_list[index + 1], c_list[index]
+                    )
+                gab_rng_shadows[id(fusion)] = reference_shadow
+                fusions.append(fusion)
+            return fusions
+
+        if bridge and self.use_simple_xh_xl_fusion:
+            self.GAB1, self.GAB2, self.GAB3, self.GAB4, self.GAB5 = (
+                make_simple_xh_xl_fusions()
+            )
+            print('mask-free simple Xh/Xl decoder fusion was used')
+        elif (bridge and not self.use_ega_decoder_multidilation_fusion
                 and not self.use_ega_split_replacement):
             self.GAB1, self.GAB2, self.GAB3, self.GAB4, self.GAB5 = make_gabs()
             print('group_aggregation_bridge was used')
@@ -10659,7 +10717,15 @@ class EGEUNet(nn.Module):
 
         def apply_recursively(module):
             for child in module.children():
-                if (isinstance(child, group_aggregation_bridge)
+                if isinstance(child, SimpleXhXlFusion):
+                    shadow = gab_shadows[id(child)]
+                    with torch.random.fork_rng(devices=[]):
+                        child.apply(self._init_weights)
+                    shadow.apply(self._init_weights)
+                    child.pre_project.load_state_dict(
+                        shadow.pre_project.state_dict()
+                    )
+                elif (isinstance(child, group_aggregation_bridge)
                         and child.gab_mode == 'sequential_concat'):
                     shadow = gab_shadows[id(child)]
                     # The fork begins at the reference GAB's pre-init state,
