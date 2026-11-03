@@ -1,7 +1,7 @@
 import torch
 from torch.utils.data import DataLoader
 import timm
-from datasets.dataset import NPY_datasets
+from datasets.dataset import NPY_datasets, train_mask_area_median
 from tensorboardX import SummaryWriter
 from models.egeunet import EGEUNet
 
@@ -1957,6 +1957,7 @@ def configure_run(config, args):
             '--size-aware-tversky-loss'
         )
     tversky_loss_flags = (
+        args.area_adaptive_tversky_loss,
         args.size_aware_tversky_loss,
         args.four_group_tversky_loss,
         args.four_group_extreme_tversky_loss,
@@ -2001,7 +2002,24 @@ def configure_run(config, args):
     boundary_weight = (
         args.boundary_loss_weight if args.boundary_supervision else 0.0
     )
-    if args.small_lesion_tversky_blend:
+    if args.area_adaptive_tversky_loss:
+        config.criterion = GT_BceDiceAreaAdaptiveTverskyLoss(
+            wb=1.0,
+            wd=1.0,
+            tversky_weight=0.1,
+            alpha_small=0.6,
+            alpha_large=0.45,
+            area_median=(
+                args.area_adaptive_tversky_area_median
+                if args.area_adaptive_tversky_area_median is not None else 0.1
+            ),
+            eta=0.25,
+            tau=0.5,
+            min_weight=0.001,
+            max_weight=3.0,
+            boundary_weight=boundary_weight,
+        )
+    elif args.small_lesion_tversky_blend:
         config.criterion = GT_BceBlendedSmallTverskyLoss(
             wb=1,
             wo=1,
@@ -2150,6 +2168,19 @@ def main(config):
     train_dataset = NPY_datasets(
         config.data_path, config, split=config.train_split
     )
+    if args.area_adaptive_tversky_loss:
+        area_median = (
+            args.area_adaptive_tversky_area_median
+            if args.area_adaptive_tversky_area_median is not None
+            else train_mask_area_median(train_dataset)
+        )
+        config.criterion.set_area_median(area_median)
+        logger.info(
+            'area_adaptive_tversky: train_mask_area_median=%.8f, '
+            'alpha_small=0.60, alpha_large=0.45, tversky_weight=0.10, '
+            'eta=0.25, tau=0.50, weight_range=[0.001, 3.00]',
+            area_median,
+        )
     train_loader = DataLoader(train_dataset,
                                 batch_size=config.batch_size,
                                 shuffle=True,
@@ -2402,6 +2433,23 @@ if __name__ == '__main__':
             'alpha_FP=0.7 and beta_FN=0.3; other images use the original '
             'BCE + Dice formula. Applied to the output and all five deep-'
             'supervision heads.'
+        ),
+    )
+    parser.add_argument(
+        '--area-adaptive-tversky-loss', action='store_true',
+        help=(
+            'Use one area-adaptive BCE + Dice + Tversky loss for every '
+            'image and deep-supervision head. Lesion area continuously '
+            'sets the image weight and Tversky alpha; defaults are '
+            'alpha_small=0.60, alpha_large=0.45, and Tversky weight=0.10.'
+        ),
+    )
+    parser.add_argument(
+        '--area-adaptive-tversky-area-median', type=float, default=None,
+        help=(
+            'Optional fixed median lesion coverage in (0, 1] for '
+            '--area-adaptive-tversky-loss. By default it is measured from '
+            'the raw training masks once before training.'
         ),
     )
     parser.add_argument(

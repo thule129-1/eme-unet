@@ -63,5 +63,19 @@ class NPY_datasets(Dataset):
 
     def __len__(self):
         return len(self.data)
+
+
+def train_mask_area_median(dataset):
+    """Return the median binary lesion coverage from a dataset's raw masks."""
+    if not dataset.data:
+        raise ValueError('Cannot estimate lesion area from an empty dataset')
+    coverages = []
+    for _, mask_path, _ in dataset.data:
+        mask = np.array(Image.open(mask_path).convert('L'))
+        coverages.append(float((mask >= 128).mean()))
+    median = float(np.median(coverages))
+    if median <= 0.0:
+        raise ValueError('Training-mask median lesion coverage must be positive')
+    return median
         
     
