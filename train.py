@@ -123,6 +123,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_simple_xh_xl_fusion': True,
     },
+    # Replace GAB's one-channel prediction mask with a projected decoder
+    # feature. Xh and the decoder feature are each projected to Cxl, resized,
+    # and split with Xl into four corresponding channel groups. GAB5 uses its
+    # own out5 decoder feature; GAB1--GAB4 use the next deeper decoder stage.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-decoder-context-gab': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_decoder_context_gab': True,
+    },
     # Keep the residual four-group EMA GHPA and EGA-v4 channel-wise-alpha
     # baseline intact. Only GAB changes: y1 uses PW -> GELU -> DW(r=1), and
     # later groups concatenate the preceding output with their raw group
