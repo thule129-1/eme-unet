@@ -112,6 +112,27 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep the residual four-group EMA and every EGA-v4 cue/value path, but
+    # condition the E1/E2 mask on the next deeper raw encoder feature instead
+    # of the same-resolution decoder feature: E2 <- t3 and E1 <- t2.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-high-encoder-mask': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_high_encoder_mask_context': True,
+    },
+    # Four-cue EGA mask: retain the ordinary projected decoder cue and add a
+    # projected/resized next-deeper raw encoder cue.  Thus E2 receives t3 and
+    # E1 receives t2 in addition to image edge, prediction boundary, and the
+    # original PW(decoder) context.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-high-encoder-plus-decoder-mask': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_high_encoder_decoder_mask_context': True,
+    },
     # Remove all five GABs and their prediction-mask input. Each decoder
     # bridge becomes project(Xh) -> resize -> concat(Xl) -> LN -> DWConv3x3
     # -> GELU -> Conv1x1. The residual four-group EMA GHPA and EGA-v4
