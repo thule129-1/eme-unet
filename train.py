@@ -112,9 +112,11 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
-    # Keep the residual four-group EMA and every EGA-v4 cue/value path, but
-    # condition the E1/E2 mask on the next deeper raw encoder feature instead
-    # of the same-resolution decoder feature: E2 <- t3 and E1 <- t2.
+    # E1/E2 use the next deeper raw encoder feature (E2 <- t3, E1 <- t2)
+    # instead of decoder context.  Its native-width cue is mixed, resized,
+    # and combined with the two Laplacian cues by DWConv -> GELU -> PWConv.
+    # The PWConv emits a channel-wise skip mask; the residual is initialized
+    # as identity by its zero-initialized channel-wise alpha.
     'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-high-encoder-mask': {
         'use_four_group_ema_ghpa': True,
         'use_four_group_ema_ghpa_residual_gates': True,

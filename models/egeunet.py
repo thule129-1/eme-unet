@@ -981,6 +981,116 @@ class EGADepthwiseMask(nn.Module):
         return x + self.alpha * agreement_mask * self.value_project(x)
 
 
+class EGAHighEncoderDepthwiseChannelMask(nn.Module):
+    """Raw-high-encoder EGA with a channel-wise DW-GELU-PW mask residual.
+
+    The high encoder keeps its native channel width through a 1x1 channel
+    mixer, resize, concatenation with the two Laplacian cues, and depthwise
+    spatial refinement.  The final pointwise projection emits one mask per
+    shallow skip channel.  Its zero-initialized channel-wise alpha preserves
+    the identity residual at initialization.
+    """
+
+    def __init__(self, channels, high_encoder_channels, eps=1e-6):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask channels must be positive'
+            )
+        if high_encoder_channels <= 0:
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask high_encoder_channels '
+                'must be positive'
+            )
+        if eps <= 0:
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask eps must be positive')
+
+        self.channels = channels
+        self.high_encoder_channels = high_encoder_channels
+        self.eps = eps
+        self.high_encoder_mix = nn.Conv2d(
+            high_encoder_channels, high_encoder_channels, kernel_size=1
+        )
+        mask_channels = high_encoder_channels + 2
+        self.mask_dwconv = nn.Conv2d(
+            mask_channels, mask_channels, kernel_size=3, padding=1,
+            groups=mask_channels,
+        )
+        self.mask_project = nn.Conv2d(mask_channels, channels, kernel_size=1)
+        self.alpha = nn.Parameter(torch.zeros(1, channels, 1, 1))
+
+    def _normalize_spatial(self, x):
+        x_min = x.amin(dim=(2, 3), keepdim=True)
+        x_max = x.amax(dim=(2, 3), keepdim=True)
+        return (x - x_min) / (x_max - x_min + self.eps)
+
+    def forward(self, x, edge_feature, pred, high_encoder_feature):
+        tensors = {
+            'x': x,
+            'edge_feature': edge_feature,
+            'pred': pred,
+            'high_encoder_feature': high_encoder_feature,
+        }
+        if any(tensor.ndim != 4 for tensor in tensors.values()):
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask expects '
+                'four-dimensional tensors'
+            )
+        if x.shape[1] != self.channels:
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask x has the wrong channel '
+                'count'
+            )
+        if (high_encoder_feature.shape[0] != x.shape[0]
+                or high_encoder_feature.shape[1] != self.high_encoder_channels):
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask high_encoder_feature has '
+                'the wrong batch or channel count'
+            )
+        if edge_feature.shape[0] != x.shape[0] or pred.shape[0] != x.shape[0]:
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask inputs must share a batch '
+                'size'
+            )
+        if edge_feature.shape[1] != 1 or pred.shape[1] != 1:
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask expects one-channel edge '
+                'and prediction tensors'
+            )
+        if pred.shape[2:] != x.shape[2:]:
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask prediction must match '
+                'encoder feature size'
+            )
+        if any(tensor.device != x.device for tensor in tensors.values()):
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask inputs must share a device'
+            )
+        if any(tensor.dtype != x.dtype for tensor in tensors.values()):
+            raise ValueError(
+                'EGAHighEncoderDepthwiseChannelMask inputs must share a dtype'
+            )
+
+        edge_map = F.interpolate(
+            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=False
+        )
+        boundary_map = make_laplace(torch.sigmoid(pred.detach()), 1)
+        edge_attention = self._normalize_spatial(torch.abs(edge_map))
+        boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
+        high_encoder_context = F.interpolate(
+            self.high_encoder_mix(high_encoder_feature), size=x.shape[2:],
+            mode='bilinear', align_corners=False
+        )
+        mask_input = torch.cat(
+            [edge_attention, boundary_attention, high_encoder_context], dim=1
+        )
+        channel_mask = torch.sigmoid(self.mask_project(F.gelu(
+            self.mask_dwconv(mask_input)
+        )))
+        return x + self.alpha * channel_mask * x
+
+
 class EGAPointwiseMask(nn.Module):
     """EGA v4 with a PWConv -> GELU -> DWConv scalar-mask head.
 
@@ -10611,6 +10721,13 @@ class EGEUNet(nn.Module):
                         c_list[1],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
                     )
+                elif self.use_ega_v4_high_encoder_mask_context:
+                    self.ega_lite1 = EGAHighEncoderDepthwiseChannelMask(
+                        c_list[0], high_encoder_channels=c_list[1]
+                    )
+                    self.ega_lite2 = EGAHighEncoderDepthwiseChannelMask(
+                        c_list[1], high_encoder_channels=c_list[2]
+                    )
                 elif self.use_ega_v4_high_encoder_decoder_mask_context:
                     # Retain the ordinary EGA decoder projection and add a
                     # second projected cue for the resized high encoder.
@@ -10679,8 +10796,7 @@ class EGEUNet(nn.Module):
                     self.area_adaptive_e1_router = AreaAdaptiveResidualRouter(
                         c_list[0]
                     )
-                if (self.use_ega_v4_high_encoder_mask_context
-                        or self.use_ega_v4_high_encoder_decoder_mask_context):
+                if self.use_ega_v4_high_encoder_decoder_mask_context:
                     # Create these only after the EGA modules so adapter
                     # initialization cannot perturb their initialization.
                     # E2 consumes raw t3 and E1 consumes raw t2; each adapter
@@ -10722,7 +10838,7 @@ class EGEUNet(nn.Module):
             if self.use_ega_v4_concat_norm:
                 print('Post-concat LayerNorm EGA v4 was used at E1 and E2')
             if self.use_ega_v4_high_encoder_mask_context:
-                print('High-encoder mask context was used at E1 and E2')
+                print('High-encoder DW-GELU-PW channel-mask EGA was used at E1/E2')
             if self.use_ega_v4_high_encoder_decoder_mask_context:
                 print(
                     'High-encoder-plus-decoder mask context was used at E1 '
@@ -11258,13 +11374,11 @@ class EGEUNet(nn.Module):
                     t2, edge_pyramid[2], gt_pre2, out2, gt_pre2
                 )
             elif self.use_ega_v4:
-                ega_mask_context2 = out2
                 if self.use_ega_v4_high_encoder_mask_context:
-                    ega_mask_context2 = self._resize_high_encoder_mask_context(
-                        t3_encoder, self.ega_high_encoder_project_e2,
-                        t2.shape[2:]
+                    t2 = self.ega_lite2(
+                        t2, edge_pyramid[2], gt_pre2, t3_encoder
                     )
-                if self.use_ega_v4_high_encoder_decoder_mask_context:
+                elif self.use_ega_v4_high_encoder_decoder_mask_context:
                     high_encoder_context2 = (
                         self._resize_high_encoder_mask_context(
                             t3_encoder, self.ega_high_encoder_project_e2,
@@ -11272,12 +11386,12 @@ class EGEUNet(nn.Module):
                         )
                     )
                     t2 = self.ega_lite2(
-                        t2, edge_pyramid[2], gt_pre2, ega_mask_context2,
+                        t2, edge_pyramid[2], gt_pre2, out2,
                         high_encoder_context2
                     )
                 else:
                     t2 = self.ega_lite2(
-                        t2, edge_pyramid[2], gt_pre2, ega_mask_context2
+                        t2, edge_pyramid[2], gt_pre2, out2
                     )
             t2 = self.GAB2(
                 t3, t2, out3 if self.use_decoder_context_gab else gt_pre2
@@ -11327,13 +11441,11 @@ class EGEUNet(nn.Module):
                     t1, edge_pyramid[1], gt_pre1, out1, coarse_router_logits
                 )
             elif self.use_ega_v4 and not self.use_ega_v4_e2_only:
-                ega_mask_context1 = out1
                 if self.use_ega_v4_high_encoder_mask_context:
-                    ega_mask_context1 = self._resize_high_encoder_mask_context(
-                        t2_encoder, self.ega_high_encoder_project_e1,
-                        t1.shape[2:]
+                    t1 = self.ega_lite1(
+                        t1, edge_pyramid[1], gt_pre1, t2_encoder
                     )
-                if self.use_ega_v4_high_encoder_decoder_mask_context:
+                elif self.use_ega_v4_high_encoder_decoder_mask_context:
                     high_encoder_context1 = (
                         self._resize_high_encoder_mask_context(
                             t2_encoder, self.ega_high_encoder_project_e1,
@@ -11341,12 +11453,12 @@ class EGEUNet(nn.Module):
                         )
                     )
                     t1 = self.ega_lite1(
-                        t1, edge_pyramid[1], gt_pre1, ega_mask_context1,
+                        t1, edge_pyramid[1], gt_pre1, out1,
                         high_encoder_context1
                     )
                 else:
                     t1 = self.ega_lite1(
-                        t1, edge_pyramid[1], gt_pre1, ega_mask_context1
+                        t1, edge_pyramid[1], gt_pre1, out1
                     )
             t1 = self.GAB1(
                 t2, t1, out2 if self.use_decoder_context_gab else gt_pre1
