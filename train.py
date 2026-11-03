@@ -112,11 +112,31 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
-    # E1/E2 use the next deeper raw encoder feature (E2 <- t3, E1 <- t2)
-    # instead of decoder context.  Its native-width cue is mixed, resized,
-    # and combined with the two Laplacian cues by DWConv -> GELU -> PWConv.
-    # The PWConv emits a channel-wise skip mask; the residual is initialized
-    # as identity by its zero-initialized channel-wise alpha.
+    # Keep STAR's three EGA-v4 mask cues and residual/value paths, but retain
+    # their full concatenated width in the mask head: PW(C_concat -> C_concat)
+    # -> GELU -> Conv3x3(C_concat -> 1) -> sigmoid.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-full-width-mask': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_full_width_mask': True,
+    },
+    # Variant C: replace STAR's projected decoder mask cue with the next
+    # deeper encoder cue (E2 <- t3, E1 <- t2), project it to half the current
+    # skip width, then upsample. The mask head keeps the full concat width:
+    # PW(C_concat -> C_concat) -> GELU -> Conv3x3(C_concat -> 1) -> sigmoid.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-high-encoder-full-width-mask': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_high_encoder_full_width_mask': True,
+    },
+    # E1/E2 replace the same-resolution decoder cue with the next deeper raw
+    # encoder cue (E2 <- t3, E1 <- t2).  A 1x1 projection first maps it to
+    # the ordinary EGA-v4 hidden width, then bilinear resize aligns it with
+    # the skip.  The remaining scalar-mask/value/alpha logic is unchanged.
     'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-high-encoder-mask': {
         'use_four_group_ema_ghpa': True,
         'use_four_group_ema_ghpa_residual_gates': True,
