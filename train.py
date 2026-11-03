@@ -112,6 +112,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Keep the residual four-group EMA GHPA and EGA-v4 channel-wise-alpha
+    # baseline intact. Only GAB changes: y1 uses PW -> GELU -> DW(r=1), and
+    # later groups concatenate the preceding output with their raw group
+    # before LN -> PW -> GELU -> dilated DW. The original GAB tail remains.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-seqconcat-gab': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'gab_mode': 'sequential_concat',
+    },
     # Keep residual four-group EMA + EGA-v4 unchanged, then add one
     # identity-initialized channel-only residual at t6 (H/32). GAP/GMP share
     # a 64 -> 4 -> 64 MLP; no spatial gate is used.

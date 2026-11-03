@@ -325,16 +325,18 @@ class group_aggregation_bridge(nn.Module):
     def __init__(self, dim_xh, dim_xl, k_size=3, d_list=[1,2,5,7],
                  pooled_pyramid=False, gab_mode='independent'):
         super().__init__()
-        if gab_mode not in ('independent', 'gridding_gab'):
+        if gab_mode not in ('independent', 'gridding_gab', 'sequential_concat'):
             raise ValueError(
-                "gab_mode must be 'independent' or 'gridding_gab', "
+                "gab_mode must be 'independent', 'gridding_gab', or "
+                "'sequential_concat', "
                 f"got {gab_mode!r}"
             )
         if len(d_list) != 4:
             raise ValueError(f"d_list must contain four dilations, got {d_list}")
-        if pooled_pyramid and gab_mode == 'gridding_gab':
+        if pooled_pyramid and gab_mode != 'independent':
             raise ValueError(
-                'pooled_pyramid and gridding_gab are distinct GAB ablations '
+                'pooled_pyramid and non-independent GAB modes are distinct '
+                'GAB ablations '
                 'and cannot be enabled together'
             )
         self.pooled_pyramid = pooled_pyramid
@@ -343,30 +345,57 @@ class group_aggregation_bridge(nn.Module):
         dilations = (1, 1, 1, 1) if pooled_pyramid else d_list
         self.pre_project = nn.Conv2d(dim_xh, dim_xl, 1)
         group_size = dim_xl // 2
-        self.g0 = nn.Sequential(
-            LayerNorm(normalized_shape=group_size+1, data_format='channels_first'),
-            nn.Conv2d(group_size + 1, group_size + 1, kernel_size=3, stride=1, 
-                      padding=(k_size+(k_size-1)*(dilations[0]-1))//2,
-                      dilation=dilations[0], groups=group_size + 1)
-        )
-        self.g1 = nn.Sequential(
-            LayerNorm(normalized_shape=group_size+1, data_format='channels_first'),
-            nn.Conv2d(group_size + 1, group_size + 1, kernel_size=3, stride=1, 
-                      padding=(k_size+(k_size-1)*(dilations[1]-1))//2,
-                      dilation=dilations[1], groups=group_size + 1)
-        )
-        self.g2 = nn.Sequential(
-            LayerNorm(normalized_shape=group_size+1, data_format='channels_first'),
-            nn.Conv2d(group_size + 1, group_size + 1, kernel_size=3, stride=1, 
-                      padding=(k_size+(k_size-1)*(dilations[2]-1))//2,
-                      dilation=dilations[2], groups=group_size + 1)
-        )
-        self.g3 = nn.Sequential(
-            LayerNorm(normalized_shape=group_size+1, data_format='channels_first'),
-            nn.Conv2d(group_size + 1, group_size + 1, kernel_size=3, stride=1, 
-                      padding=(k_size+(k_size-1)*(dilations[3]-1))//2,
-                      dilation=dilations[3], groups=group_size + 1)
-        )
+        branch_channels = group_size + 1
+        if self.gab_mode == 'sequential_concat':
+            # y1 = DW_1(GELU(PW(u1))). Every later block receives the
+            # accumulated preceding output and one new raw group, normalizes
+            # their complete concatenation, preserves its width through the
+            # pointwise mixer, then applies the scheduled DW dilation.
+            # y4 therefore has 2 * dim_xl + 4 channels, exactly the input
+            # width expected by the original tail_conv.
+            self.sequential_concat_blocks = nn.ModuleList()
+            for index, dilation in enumerate(dilations):
+                channels = branch_channels * (index + 1)
+                layers = []
+                if index:
+                    layers.append(LayerNorm(
+                        normalized_shape=channels, data_format='channels_first'
+                    ))
+                layers.extend((
+                    nn.Conv2d(channels, channels, kernel_size=1),
+                    nn.GELU(),
+                    nn.Conv2d(
+                        channels, channels, kernel_size=3, stride=1,
+                        padding=(k_size + (k_size - 1) * (dilation - 1)) // 2,
+                        dilation=dilation, groups=channels,
+                    ),
+                ))
+                self.sequential_concat_blocks.append(nn.Sequential(*layers))
+        else:
+            self.g0 = nn.Sequential(
+                LayerNorm(normalized_shape=branch_channels, data_format='channels_first'),
+                nn.Conv2d(branch_channels, branch_channels, kernel_size=3, stride=1,
+                          padding=(k_size+(k_size-1)*(dilations[0]-1))//2,
+                          dilation=dilations[0], groups=branch_channels)
+            )
+            self.g1 = nn.Sequential(
+                LayerNorm(normalized_shape=branch_channels, data_format='channels_first'),
+                nn.Conv2d(branch_channels, branch_channels, kernel_size=3, stride=1,
+                          padding=(k_size+(k_size-1)*(dilations[1]-1))//2,
+                          dilation=dilations[1], groups=branch_channels)
+            )
+            self.g2 = nn.Sequential(
+                LayerNorm(normalized_shape=branch_channels, data_format='channels_first'),
+                nn.Conv2d(branch_channels, branch_channels, kernel_size=3, stride=1,
+                          padding=(k_size+(k_size-1)*(dilations[2]-1))//2,
+                          dilation=dilations[2], groups=branch_channels)
+            )
+            self.g3 = nn.Sequential(
+                LayerNorm(normalized_shape=branch_channels, data_format='channels_first'),
+                nn.Conv2d(branch_channels, branch_channels, kernel_size=3, stride=1,
+                          padding=(k_size+(k_size-1)*(dilations[3]-1))//2,
+                          dilation=dilations[3], groups=branch_channels)
+            )
         if self.gab_mode == 'gridding_gab':
             # Normalize the sum before each later receptive-field branch.
             # The first LayerNorm in g0..g3 normalizes its raw group input.
@@ -425,13 +454,19 @@ class group_aggregation_bridge(nn.Module):
             x1 = self.g1[1](self.fuse_norm1(z1 + x0))
             x2 = self.g2[1](self.fuse_norm2(z2 + x1))
             x3 = self.g3[1](self.fuse_norm3(z3 + x2))
+        elif self.gab_mode == 'sequential_concat':
+            x = self.sequential_concat_blocks[0](group_inputs[0])
+            for block, group_input in zip(
+                    self.sequential_concat_blocks[1:], group_inputs[1:]):
+                x = block(torch.cat((x, group_input), dim=1))
         else:
             x0, x1, x2, x3 = (
                 branch(group_input)
                 for branch, group_input in zip(
                     (self.g0, self.g1, self.g2, self.g3), group_inputs)
             )
-        x = torch.cat((x0,x1,x2,x3), dim=1)
+        if self.gab_mode != 'sequential_concat':
+            x = torch.cat((x0,x1,x2,x3), dim=1)
         x = self.tail_conv(x)
         return x
 
@@ -8108,9 +8143,10 @@ class EGEUNet(nn.Module):
                 'Channel-split EGA replacements require c_list[0:4] to be '
                 'divisible by 4'
             )
-        if gab_mode not in ('independent', 'gridding_gab'):
+        if gab_mode not in ('independent', 'gridding_gab', 'sequential_concat'):
             raise ValueError(
-                "gab_mode must be 'independent' or 'gridding_gab', "
+                "gab_mode must be 'independent', 'gridding_gab', or "
+                "'sequential_concat', "
                 f"got {gab_mode!r}"
             )
         if len(gab_dilation_lists) != 5 or any(
@@ -8301,9 +8337,9 @@ class EGEUNet(nn.Module):
                 f"{sorted(invalid_gab_stages)}"
             )
         self.gab_pooled_pyramid_stages = frozenset(gab_pooled_pyramid_stages)
-        if self.gab_mode == 'gridding_gab' and self.gab_pooled_pyramid_stages:
+        if self.gab_mode != 'independent' and self.gab_pooled_pyramid_stages:
             raise ValueError(
-                'gab_mode=gridding_gab cannot be combined with '
+                'non-independent gab_mode cannot be combined with '
                 'gab_pooled_pyramid_stages'
             )
         if sum((
@@ -9303,6 +9339,10 @@ class EGEUNet(nn.Module):
         # These unregistered GHPA shadows preserve the reference RNG stream so
         # common encoder/decoder/GAB/EGA parameters remain seed-aligned.
         ema_rng_shadows = {}
+        # Sequential-concat GAB has a wider pointwise layout than the paper
+        # GAB. Its independent-GAB shadows consume the reference RNG stream
+        # so every non-GAB tensor remains seed-aligned with Star.
+        gab_rng_shadows = {}
 
         def ghpa(dim_in, dim_out, feature_kernel_sizes=(3, 3, 3),
                  use_x1_dual_resolution_pool=False,
@@ -9946,15 +9986,36 @@ class EGEUNet(nn.Module):
             )
 
         def make_gabs():
-            return [
-                group_aggregation_bridge(
-                    c_list[index + 1], c_list[index],
-                    d_list=self.gab_dilation_lists[index],
-                    pooled_pyramid=(index + 1) in self.gab_pooled_pyramid_stages,
-                    gab_mode=self.gab_mode,
-                )
-                for index in range(5)
-            ]
+            gabs = []
+            for index in range(5):
+                kwargs = {
+                    'd_list': self.gab_dilation_lists[index],
+                    'pooled_pyramid': (
+                        (index + 1) in self.gab_pooled_pyramid_stages
+                    ),
+                }
+                if self.gab_mode == 'sequential_concat':
+                    # Construct the paper GAB on the parent RNG stream,
+                    # exactly as an independent baseline does. Construct the
+                    # changed GAB in a fork so its extra Conv initializers do
+                    # not perturb the common model construction stream.
+                    reference_shadow = group_aggregation_bridge(
+                        c_list[index + 1], c_list[index],
+                        gab_mode='independent', **kwargs,
+                    )
+                    with torch.random.fork_rng(devices=[]):
+                        gab = group_aggregation_bridge(
+                            c_list[index + 1], c_list[index],
+                            gab_mode='sequential_concat', **kwargs,
+                        )
+                    gab_rng_shadows[id(gab)] = reference_shadow
+                else:
+                    gab = group_aggregation_bridge(
+                        c_list[index + 1], c_list[index],
+                        gab_mode=self.gab_mode, **kwargs,
+                    )
+                gabs.append(gab)
+            return gabs
 
         if (bridge and not self.use_ega_decoder_multidilation_fusion
                 and not self.use_ega_split_replacement):
@@ -10079,7 +10140,9 @@ class EGEUNet(nn.Module):
                     shared_pxy_rng_shadows
                 )
             elif use_four_group_ema_ghpa:
-                self._initialize_weights_with_ema_rng_shadows(ema_rng_shadows)
+                self._initialize_weights_with_ema_rng_shadows(
+                    ema_rng_shadows, gab_rng_shadows
+                )
             else:
                 self.apply(self._init_weights)
         else:
@@ -10103,6 +10166,7 @@ class EGEUNet(nn.Module):
         # copied into the retained shared branches.
         shared_pxy_rng_shadows.clear()
         ema_rng_shadows.clear()
+        gab_rng_shadows.clear()
         # EGA is initialized after the base network.  Forking the RNG keeps
         # every shared parameter and subsequent DataLoader shuffle identical
         # to a baseline run with the same seed.
@@ -10544,7 +10608,7 @@ class EGEUNet(nn.Module):
 
         apply_recursively(self)
 
-    def _initialize_weights_with_ema_rng_shadows(self, shadows):
+    def _initialize_weights_with_ema_rng_shadows(self, shadows, gab_shadows):
         """Keep non-EMA initialization identical to original GHPA baseline.
 
         A FourGroupEMAGHPA block replaces all four GHPA branches and therefore
@@ -10595,7 +10659,21 @@ class EGEUNet(nn.Module):
 
         def apply_recursively(module):
             for child in module.children():
-                if isinstance(child, StarPostFusionTriDilatedDualPoolRawResidualGHPA):
+                if (isinstance(child, group_aggregation_bridge)
+                        and child.gab_mode == 'sequential_concat'):
+                    shadow = gab_shadows[id(child)]
+                    # The fork begins at the reference GAB's pre-init state,
+                    # so unchanged pre_project weights can be seed-aligned.
+                    # Then consume the paper GAB initializer sequence on the
+                    # parent RNG for every later common tensor.
+                    with torch.random.fork_rng(devices=[]):
+                        child.apply(self._init_weights)
+                    shadow.apply(self._init_weights)
+                    child.pre_project.load_state_dict(
+                        shadow.pre_project.state_dict()
+                    )
+                    child.tail_conv.load_state_dict(shadow.tail_conv.state_dict())
+                elif isinstance(child, StarPostFusionTriDilatedDualPoolRawResidualGHPA):
                     shadow = shadows[id(child.star)]
                     shadow.apply(self._init_weights)
                     # Keep every shared Star/GAB/EGA tensor on the same RNG
