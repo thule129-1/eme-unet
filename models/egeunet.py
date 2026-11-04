@@ -7971,6 +7971,7 @@ class EGEUNet(nn.Module):
                  use_four_group_mca=False,
                  use_four_group_ema_ghpa=False,
                  use_four_group_ema_ghpa_deepest_two_encoder_stages_only=False,
+                 use_four_group_ema_ghpa_deepest_two_symmetric_stages=False,
                  use_eight_group_ema_ghpa=False,
                  use_eight_group_ema_ghpa_highest_channel_stage=False,
                  use_two_group_ema_ghpa_low_channel_stages=False,
@@ -9364,6 +9365,24 @@ class EGEUNet(nn.Module):
                 'use_four_group_ema_ghpa_deepest_two_encoder_stages_only '
                 'requires use_four_group_ema_ghpa_residual_gates=True'
             )
+        if (use_four_group_ema_ghpa_deepest_two_symmetric_stages
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_deepest_two_symmetric_stages '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_deepest_two_symmetric_stages
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_deepest_two_symmetric_stages '
+                'requires use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_deepest_two_encoder_stages_only
+                and use_four_group_ema_ghpa_deepest_two_symmetric_stages):
+            raise ValueError(
+                'Select either encoder-only or symmetric deepest-two EMA '
+                'stage routing, not both'
+            )
         if (use_four_group_ema_ghpa_post_fusion_tridilated_dualpool_raw_residual
                 and not use_four_group_ema_ghpa):
             raise ValueError(
@@ -10297,6 +10316,15 @@ class EGEUNet(nn.Module):
                     # Retain paper GHPA everywhere except the two deepest
                     # encoder stages. In particular encoder4, directly above
                     # E5/E6, remains the original GHPA block.
+                    return Grouped_multi_axis_Hadamard_Product_Attention(
+                        dim_in, dim_out
+                    )
+                if (use_four_group_ema_ghpa_deepest_two_symmetric_stages
+                        and stage_name not in (
+                            'encoder5', 'encoder6', 'decoder1', 'decoder2'
+                        )):
+                    # Preserve depth symmetry: E4/D3 stay paper GHPA, while
+                    # the paired deep transitions E5/D2 and E6/D1 use EMA.
                     return Grouped_multi_axis_Hadamard_Product_Attention(
                         dim_in, dim_out
                     )
