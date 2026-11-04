@@ -545,6 +545,38 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # Groups 1--3 retain STAR's residual EMA. Group 4 keeps the paper local
+    # PW -> GELU -> DW value Z and receives a zero-initialized channel-wise
+    # residual from concatenated MaxPool2d/AvgPool2d context:
+    # Z + alpha * X4 * sigmoid(upsample(DW(GELU(PW(LN([max; avg])))))).
+    'star-three-ema-x4-local-dualpool-sigmoid-residual': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_x4_local_dualpool_residual': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Extend x4's max/average dual-pool mask with a learned third cue:
+    # PW(X4) -> GELU -> DWConv3x3(stride=2). The three half-resolution maps
+    # are concatenated, normalized, and reduced before mask generation; x4
+    # still outputs Z + alpha * X4 * sigmoid(M).
+    'star-three-ema-x4-local-dualpool-downsample-sigmoid-residual': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
+    # Groups 1--3 retain residual EMA. Group 4 applies four parallel 3x3
+    # depth-wise filters (dilation 1/2/5/7), concatenates their outputs, then
+    # uses channel-first LN and a 1x1 projection to return to group width.
+    'star-three-ema-x4-multidilated-concat': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_four_group_ema_ghpa_x4_multidilated_concat_branch': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+    },
     # Preserve all four residual EMA groups from Star. A fourth-group pooled
     # context branch is added in parallel: AvgPool2d -> PWConv -> GELU ->
     # DWConv -> upsample -> sigmoid. Its channel-wise beta starts at zero,

@@ -2933,6 +2933,9 @@ class FourGroupEMAGHPA(nn.Module):
                  direct_shared_pxy_last_three_groups=False,
                  pooled_residual_last_group=False,
                  pooled_residual_last_group_sigmoid=False,
+                 x4_local_dualpool_residual=False,
+                 x4_local_dualpool_downsample_residual=False,
+                 x4_multidilated_concat_branch=False,
                  pooled_residual_parallel_last_group=False,
                  paired_ema_pxy_fusion=False,
                  centered_residual_gates=False,
@@ -3201,6 +3204,33 @@ class FourGroupEMAGHPA(nn.Module):
                 'pooled_residual_last_group_sigmoid requires '
                 'pooled_residual_last_group=True'
             )
+        if x4_local_dualpool_residual and num_groups != 4:
+            raise ValueError(
+                'x4_local_dualpool_residual requires num_groups=4'
+            )
+        if x4_local_dualpool_residual and not residual_gates:
+            raise ValueError(
+                'x4_local_dualpool_residual requires residual_gates=True '
+                'for EMA groups 1--3'
+            )
+        if x4_local_dualpool_downsample_residual and num_groups != 4:
+            raise ValueError(
+                'x4_local_dualpool_downsample_residual requires num_groups=4'
+            )
+        if x4_local_dualpool_downsample_residual and not residual_gates:
+            raise ValueError(
+                'x4_local_dualpool_downsample_residual requires '
+                'residual_gates=True for EMA groups 1--3'
+            )
+        if x4_multidilated_concat_branch and num_groups != 4:
+            raise ValueError(
+                'x4_multidilated_concat_branch requires num_groups=4'
+            )
+        if x4_multidilated_concat_branch and not residual_gates:
+            raise ValueError(
+                'x4_multidilated_concat_branch requires residual_gates=True '
+                'for EMA groups 1--3'
+            )
         if pooled_residual_parallel_last_group and num_groups != 4:
             raise ValueError(
                 'pooled_residual_parallel_last_group requires num_groups=4'
@@ -3220,6 +3250,16 @@ class FourGroupEMAGHPA(nn.Module):
                 'select either the replacement or parallel pooled residual '
                 'last-group variant'
             )
+        if (x4_local_dualpool_residual
+                or x4_local_dualpool_downsample_residual
+                or x4_multidilated_concat_branch) and any((
+                pooled_residual_last_group,
+                pooled_residual_parallel_last_group,
+        )):
+            raise ValueError(
+                'x4_local_dualpool_residual cannot be combined with another '
+                'pooled last-group variant'
+            )
         if sum((
                 original_x4_local_branch,
                 residual_pxy_last_group,
@@ -3229,6 +3269,9 @@ class FourGroupEMAGHPA(nn.Module):
                 direct_shared_pxy_last_two_groups_shared_projector,
                 direct_shared_pxy_last_three_groups,
                 pooled_residual_last_group,
+                x4_local_dualpool_residual,
+                x4_local_dualpool_downsample_residual,
+                x4_multidilated_concat_branch,
         )) > 1:
             raise ValueError(
                 'only one x4/Pxy/pooled hybrid branch can be enabled at once'
@@ -3563,6 +3606,11 @@ class FourGroupEMAGHPA(nn.Module):
         self.pooled_residual_last_group_sigmoid = (
             pooled_residual_last_group_sigmoid
         )
+        self.x4_local_dualpool_residual = x4_local_dualpool_residual
+        self.x4_local_dualpool_downsample_residual = (
+            x4_local_dualpool_downsample_residual
+        )
+        self.x4_multidilated_concat_branch = x4_multidilated_concat_branch
         self.pooled_residual_parallel_last_group = (
             pooled_residual_parallel_last_group
         )
@@ -3647,7 +3695,12 @@ class FourGroupEMAGHPA(nn.Module):
         self.num_ema_groups = (
             num_groups - 1 if original_x4_local_branch
             else num_groups - self.num_pxy_groups
-            - int(pooled_residual_last_group)
+            - int(
+                pooled_residual_last_group
+                or x4_local_dualpool_residual
+                or x4_local_dualpool_downsample_residual
+                or x4_multidilated_concat_branch
+            )
         )
         if local_dilation_rates is None:
             local_dilation_rates = (1,) * self.num_ema_groups
@@ -3810,6 +3863,82 @@ class FourGroupEMAGHPA(nn.Module):
             )
             self.pooled_last_group_beta = nn.Parameter(
                 torch.zeros(group_channels, 1, 1)
+            )
+        if self.x4_local_dualpool_residual:
+            # Groups 1--3 retain residual EMA. Group 4 instead forms the
+            # paper-style local value Z, then obtains a channel-wise spatial
+            # residual from parallel max/average pooled context.
+            self.x4_local_value = nn.Sequential(
+                nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3,
+                    padding=1, groups=group_channels,
+                ),
+            )
+            self.x4_dualpool_norm = LayerNorm(
+                2 * group_channels, eps=1e-6, data_format='channels_first'
+            )
+            self.x4_dualpool_projection = nn.Conv2d(
+                2 * group_channels, group_channels, kernel_size=1
+            )
+            self.x4_dualpool_dw = nn.Conv2d(
+                group_channels, group_channels, kernel_size=3, padding=1,
+                groups=group_channels,
+            )
+            # alpha=0 makes this branch exactly the three-EMA plus x4-local
+            # baseline, while allowing every x4 channel to learn its own
+            # dual-pool residual strength.
+            self.x4_dualpool_alpha = nn.Parameter(
+                torch.zeros(group_channels, 1, 1)
+            )
+        if self.x4_local_dualpool_downsample_residual:
+            # Add a learned third half-resolution mask cue alongside the
+            # fixed max- and average-pooled views of x4.
+            self.x4_local_value = nn.Sequential(
+                nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3,
+                    padding=1, groups=group_channels,
+                ),
+            )
+            self.x4_dualpool_downsample = nn.Sequential(
+                nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3, stride=2,
+                    padding=1, groups=group_channels,
+                ),
+            )
+            self.x4_dualpool_norm = LayerNorm(
+                3 * group_channels, eps=1e-6, data_format='channels_first'
+            )
+            self.x4_dualpool_projection = nn.Conv2d(
+                3 * group_channels, group_channels, kernel_size=1
+            )
+            self.x4_dualpool_dw = nn.Conv2d(
+                group_channels, group_channels, kernel_size=3, padding=1,
+                groups=group_channels,
+            )
+            self.x4_dualpool_alpha = nn.Parameter(
+                torch.zeros(group_channels, 1, 1)
+            )
+        if self.x4_multidilated_concat_branch:
+            # Preserve each receptive field until channel mixing, so the
+            # pointwise projection can learn a distinct use for r=1/2/5/7.
+            self.x4_multidilated_convs = nn.ModuleList([
+                nn.Conv2d(
+                    group_channels, group_channels, kernel_size=3,
+                    padding=dilation, dilation=dilation, groups=group_channels,
+                )
+                for dilation in (1, 2, 5, 7)
+            ])
+            self.x4_multidilated_norm = LayerNorm(
+                4 * group_channels, eps=1e-6, data_format='channels_first'
+            )
+            self.x4_multidilated_projection = nn.Conv2d(
+                4 * group_channels, group_channels, kernel_size=1
             )
         if self.residual_gates:
             # alpha[i] is dedicated to EMA group i and begins at the exact
@@ -4519,6 +4648,56 @@ class FourGroupEMAGHPA(nn.Module):
                 reweighted_groups.append(
                     group + self.pooled_last_group_beta * group * pooled_modulation
                 )
+                continue
+            if (self.x4_local_dualpool_residual
+                    and group_index == self.num_groups - 1):
+                z = self.x4_local_value(group)
+                pooled = torch.cat((
+                    F.max_pool2d(group, kernel_size=2, stride=2),
+                    F.avg_pool2d(group, kernel_size=2, stride=2),
+                ), dim=1)
+                mask_logits = self.x4_dualpool_dw(F.gelu(
+                    self.x4_dualpool_projection(self.x4_dualpool_norm(pooled))
+                ))
+                mask = torch.sigmoid(F.interpolate(
+                    mask_logits, size=group.shape[-2:], mode='bilinear',
+                    align_corners=False,
+                ))
+                reweighted_groups.append(
+                    z + self.x4_dualpool_alpha * group * mask
+                )
+                continue
+            if (self.x4_local_dualpool_downsample_residual
+                    and group_index == self.num_groups - 1):
+                z = self.x4_local_value(group)
+                pooled = torch.cat((
+                    F.max_pool2d(
+                        group, kernel_size=2, stride=2, ceil_mode=True
+                    ),
+                    F.avg_pool2d(
+                        group, kernel_size=2, stride=2, ceil_mode=True
+                    ),
+                    self.x4_dualpool_downsample(group),
+                ), dim=1)
+                mask_logits = self.x4_dualpool_dw(F.gelu(
+                    self.x4_dualpool_projection(self.x4_dualpool_norm(pooled))
+                ))
+                mask = torch.sigmoid(F.interpolate(
+                    mask_logits, size=group.shape[-2:], mode='bilinear',
+                    align_corners=False,
+                ))
+                reweighted_groups.append(
+                    z + self.x4_dualpool_alpha * group * mask
+                )
+                continue
+            if (self.x4_multidilated_concat_branch
+                    and group_index == self.num_groups - 1):
+                dilated_features = [
+                    conv(group) for conv in self.x4_multidilated_convs
+                ]
+                reweighted_groups.append(self.x4_multidilated_projection(
+                    self.x4_multidilated_norm(torch.cat(dilated_features, dim=1))
+                ))
                 continue
             coordinate_conv = self.coordinate_convs[group_index]
             local_conv = self.local_convs[group_index]
@@ -8205,6 +8384,9 @@ class EGEUNet(nn.Module):
                  use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups=False,
                  use_four_group_ema_ghpa_pooled_residual_last_group=False,
                  use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid=False,
+                 use_four_group_ema_ghpa_x4_local_dualpool_residual=False,
+                 use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual=False,
+                 use_four_group_ema_ghpa_x4_multidilated_concat_branch=False,
                  use_four_group_ema_ghpa_pooled_residual_parallel_last_group=False,
                  use_four_group_ema_ghpa_paired_ema_pxy_fusion=False,
                  use_four_group_ema_ghpa_post_fusion_dilated_1257=False,
@@ -9864,6 +10046,7 @@ class EGEUNet(nn.Module):
                 use_four_group_ema_ghpa_pre_group_pw_gelu_dw_projection,
                 use_four_group_ema_ghpa_centered_residual_gates,
                 use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_x4_local_dualpool_residual,
                 use_four_group_ema_ghpa_residual_pxy_last_group,
                 use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
                 use_four_group_ema_ghpa_paired_ema_pxy_fusion,
@@ -9901,6 +10084,7 @@ class EGEUNet(nn.Module):
                 use_eight_group_ema_ghpa_highest_channel_stage,
                 use_four_group_ema_ghpa_pairwise_group_projection,
                 use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_x4_local_dualpool_residual,
                 use_four_group_ema_ghpa_residual_pxy_last_group,
                 use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
                 use_four_group_ema_ghpa_paired_ema_pxy_fusion,
@@ -9951,6 +10135,93 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_four_group_ema_ghpa_original_x4_local_branch requires '
                 'use_four_group_ema_ghpa_residual_gates=True'
+            )
+        if (use_four_group_ema_ghpa_x4_local_dualpool_residual
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_x4_local_dualpool_residual '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_x4_local_dualpool_residual
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_x4_local_dualpool_residual '
+                'requires use_four_group_ema_ghpa_residual_gates=True '
+                'for EMA groups 1--3'
+            )
+        if (use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual '
+                'requires use_four_group_ema_ghpa_residual_gates=True '
+                'for EMA groups 1--3'
+            )
+        if (use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual and any((
+                use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_x4_local_dualpool_residual,
+                use_four_group_ema_ghpa_residual_pxy_last_group,
+                use_four_group_ema_ghpa_direct_pxy_last_group,
+                use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups,
+                use_four_group_ema_ghpa_pooled_residual_last_group,
+                use_four_group_ema_ghpa_pooled_residual_parallel_last_group,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual '
+                'cannot be combined with another x4/Pxy/pooled hybrid branch'
+            )
+        if (use_four_group_ema_ghpa_x4_multidilated_concat_branch
+                and not use_four_group_ema_ghpa):
+            raise ValueError(
+                'use_four_group_ema_ghpa_x4_multidilated_concat_branch '
+                'requires use_four_group_ema_ghpa=True'
+            )
+        if (use_four_group_ema_ghpa_x4_multidilated_concat_branch
+                and not use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_x4_multidilated_concat_branch '
+                'requires use_four_group_ema_ghpa_residual_gates=True '
+                'for EMA groups 1--3'
+            )
+        if (use_four_group_ema_ghpa_x4_multidilated_concat_branch and any((
+                use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_x4_local_dualpool_residual,
+                use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual,
+                use_four_group_ema_ghpa_residual_pxy_last_group,
+                use_four_group_ema_ghpa_direct_pxy_last_group,
+                use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups,
+                use_four_group_ema_ghpa_pooled_residual_last_group,
+                use_four_group_ema_ghpa_pooled_residual_parallel_last_group,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_x4_multidilated_concat_branch '
+                'cannot be combined with another x4/Pxy/pooled hybrid branch'
+            )
+        if (use_four_group_ema_ghpa_x4_local_dualpool_residual and any((
+                use_four_group_ema_ghpa_original_x4_local_branch,
+                use_four_group_ema_ghpa_residual_pxy_last_group,
+                use_four_group_ema_ghpa_direct_pxy_last_group,
+                use_four_group_ema_ghpa_residual_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_two_groups_shared_projector,
+                use_four_group_ema_ghpa_direct_shared_pxy_last_three_groups,
+                use_four_group_ema_ghpa_pooled_residual_last_group,
+                use_four_group_ema_ghpa_pooled_residual_parallel_last_group,
+        ))):
+            raise ValueError(
+                'use_four_group_ema_ghpa_x4_local_dualpool_residual cannot '
+                'be combined with another x4/Pxy/pooled hybrid branch'
             )
         if (use_four_group_ema_ghpa_residual_pxy_last_group
                 and not use_four_group_ema_ghpa):
@@ -10819,6 +11090,15 @@ class EGEUNet(nn.Module):
                         ),
                         pooled_residual_last_group_sigmoid=(
                             use_four_group_ema_ghpa_pooled_residual_last_group_sigmoid
+                        ),
+                        x4_local_dualpool_residual=(
+                            use_four_group_ema_ghpa_x4_local_dualpool_residual
+                        ),
+                        x4_local_dualpool_downsample_residual=(
+                            use_four_group_ema_ghpa_x4_local_dualpool_downsample_residual
+                        ),
+                        x4_multidilated_concat_branch=(
+                            use_four_group_ema_ghpa_x4_multidilated_concat_branch
                         ),
                         pooled_residual_parallel_last_group=(
                             use_four_group_ema_ghpa_pooled_residual_parallel_last_group
@@ -12123,15 +12403,23 @@ class EGEUNet(nn.Module):
                     with torch.random.fork_rng(devices=[]):
                         initialize_ema_replacement(child)
                     child.reset_dynamic_channel_residual_amplitudes()
-                    if child.original_x4_local_branch:
-                        # The hybrid retains these paper-GHPA computations.
-                        # Copy the matching initialized state so the only
-                        # initial difference from the original-GHPA baseline
-                        # is the EMA residual replacement of x1/x2/x3.
+                    if (child.original_x4_local_branch
+                            or child.x4_local_dualpool_residual
+                            or child.x4_local_dualpool_downsample_residual
+                            or child.x4_multidilated_concat_branch):
+                        # Every x4 hybrid retains paper GHPA's normalization
+                        # and post-concat fusion. The local-value hybrids also
+                        # copy GHPA's x4 value; multi-dilated x4 is novel.
                         child.norm1.load_state_dict(shadow.norm1.state_dict())
                         child.norm2.load_state_dict(shadow.norm2.state_dict())
                         child.ldw.load_state_dict(shadow.ldw.state_dict())
-                        child.x4_dw.load_state_dict(shadow.dw.state_dict())
+                        if child.original_x4_local_branch:
+                            child.x4_dw.load_state_dict(shadow.dw.state_dict())
+                        elif (child.x4_local_dualpool_residual
+                              or child.x4_local_dualpool_downsample_residual):
+                            child.x4_local_value.load_state_dict(
+                                shadow.dw.state_dict()
+                            )
                 else:
                     apply_recursively(child)
             self._init_weights(module)
