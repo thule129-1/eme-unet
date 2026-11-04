@@ -319,6 +319,50 @@ class LayerNorm(nn.Module):
             x = (x - u) / torch.sqrt(s + self.eps)
             x = self.weight[:, None, None] * x + self.bias[:, None, None]
             return x
+
+
+class DualPoolResidualDownsampling(nn.Module):
+    """Identity-initialized dual-pool replacement for encoder MaxPool + GELU.
+
+    The ordinary downsampling path remains ``GELU(MaxPool2d(x))``.  In
+    parallel, average- and max-pooled features are concatenated, normalized,
+    locally refined, and pointwise reduced back to the original width.  A
+    zero-initialized channel-wise residual scale lets the model start exactly
+    from the original EGE-UNet downsampling behavior.
+    """
+
+    def __init__(self, channels):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('DualPoolResidualDownsampling requires channels > 0')
+        self.channels = channels
+        fused_channels = 2 * channels
+        self.fusion_norm = LayerNorm(
+            fused_channels, eps=1e-6, data_format='channels_first'
+        )
+        self.fusion_depthwise = nn.Conv2d(
+            fused_channels, fused_channels, kernel_size=3, padding=1,
+            groups=fused_channels,
+        )
+        self.fusion_project = nn.Conv2d(
+            fused_channels, channels, kernel_size=1,
+        )
+        self.alpha = nn.Parameter(torch.zeros(1, channels, 1, 1))
+
+    def forward(self, x):
+        if x.ndim != 4 or x.shape[1] != self.channels:
+            raise ValueError(
+                'DualPoolResidualDownsampling expected '
+                f'[B, {self.channels}, H, W], got {tuple(x.shape)}'
+            )
+        average = F.avg_pool2d(x, kernel_size=2, stride=2)
+        maximum = F.max_pool2d(x, kernel_size=2, stride=2)
+        baseline = F.gelu(maximum)
+        dual_pool_feature = torch.cat((average, maximum), dim=1)
+        residual = self.fusion_project(F.gelu(
+            self.fusion_depthwise(self.fusion_norm(dual_pool_feature))
+        ))
+        return baseline + self.alpha * residual
     
 
 class group_aggregation_bridge(nn.Module):
@@ -8142,7 +8186,8 @@ class EGEUNet(nn.Module):
                  x1_spatial_fixed_pool_mode='max',
                  encoder_dilated_mixer_rates=None,
                  use_hwd_first_two_maxpool=False,
-                 use_lip_first_two_maxpool=False):
+                 use_lip_first_two_maxpool=False,
+                 use_dual_pool_residual_downsample=False):
         super().__init__()
 
         self.bridge = bridge
@@ -8866,10 +8911,16 @@ class EGEUNet(nn.Module):
             )
         self.use_hwd_first_two_maxpool = use_hwd_first_two_maxpool
         self.use_lip_first_two_maxpool = use_lip_first_two_maxpool
-        if self.use_hwd_first_two_maxpool and self.use_lip_first_two_maxpool:
+        self.use_dual_pool_residual_downsample = (
+            use_dual_pool_residual_downsample
+        )
+        if sum((
+                self.use_hwd_first_two_maxpool,
+                self.use_lip_first_two_maxpool,
+                self.use_dual_pool_residual_downsample,
+        )) > 1:
             raise ValueError(
-                'use_hwd_first_two_maxpool and use_lip_first_two_maxpool '
-                'cannot be enabled together'
+                'Select only one encoder downsampling replacement'
             )
         if encoder_dilated_mixer_rates is not None:
             try:
@@ -11690,6 +11741,17 @@ class EGEUNet(nn.Module):
                 self.lip_downsample1 = LocalImportancePooling2d(c_list[0])
                 self.lip_downsample2 = LocalImportancePooling2d(c_list[1])
             print('LIP replaced the first two encoder MaxPool2d operations')
+        elif self.use_dual_pool_residual_downsample:
+            # Build every added pooling branch after the baseline has been
+            # initialized.  The fork keeps all shared STAR/EGA weights on the
+            # same seeded initialization stream as the MaxPool baseline.
+            with torch.random.fork_rng(devices=[]):
+                self.dual_pool_downsamples = nn.ModuleList([
+                    DualPoolResidualDownsampling(channels)
+                    for channels in c_list[:5]
+                ])
+                self.dual_pool_downsamples.apply(self._init_weights)
+            print('Dual-pool residual downsampling replaced all encoder MaxPool2d operations')
 
         if self.use_bottleneck_residual_channel_attention:
             # Build after every baseline module and in a forked RNG stream so
@@ -12004,6 +12066,8 @@ class EGEUNet(nn.Module):
             out = self.hwd_downsample1(out)
         elif self.use_lip_first_two_maxpool:
             out = F.gelu(self.lip_downsample1(out))
+        elif self.use_dual_pool_residual_downsample:
+            out = self.dual_pool_downsamples[0](out)
         else:
             out = F.gelu(F.max_pool2d(out, 2, 2))
         t1 = out # b, c0, H/2, W/2
@@ -12014,6 +12078,8 @@ class EGEUNet(nn.Module):
             out = self.hwd_downsample2(out)
         elif self.use_lip_first_two_maxpool:
             out = F.gelu(self.lip_downsample2(out))
+        elif self.use_dual_pool_residual_downsample:
+            out = self.dual_pool_downsamples[1](out)
         else:
             out = F.gelu(F.max_pool2d(out, 2, 2))
         t2 = out # b, c1, H/4, W/4 
@@ -12022,20 +12088,28 @@ class EGEUNet(nn.Module):
         # source tensor for E1.
         t2_encoder = t2
 
-        out = F.gelu(F.max_pool2d(self.ebn3(self.encoder3(out)),2,2))
+        out = self.ebn3(self.encoder3(out))
+        if self.use_dual_pool_residual_downsample:
+            out = self.dual_pool_downsamples[2](out)
+        else:
+            out = F.gelu(F.max_pool2d(out, 2, 2))
         t3 = out # b, c2, H/8, W/8
         # Cache before an optional MCA bridge can update the decoder-facing
         # t3; high-encoder mask context is deliberately encoder-only.
         t3_encoder = t3
         
-        out = F.gelu(F.max_pool2d(
-            self.ebn4(self.encoder4_dilated_mixer(self.encoder4(out))), 2, 2
-        ))
+        out = self.ebn4(self.encoder4_dilated_mixer(self.encoder4(out)))
+        if self.use_dual_pool_residual_downsample:
+            out = self.dual_pool_downsamples[3](out)
+        else:
+            out = F.gelu(F.max_pool2d(out, 2, 2))
         t4 = out # b, c3, H/16, W/16
         
-        out = F.gelu(F.max_pool2d(
-            self.ebn5(self.encoder5_dilated_mixer(self.encoder5(out))), 2, 2
-        ))
+        out = self.ebn5(self.encoder5_dilated_mixer(self.encoder5(out)))
+        if self.use_dual_pool_residual_downsample:
+            out = self.dual_pool_downsamples[4](out)
+        else:
+            out = F.gelu(F.max_pool2d(out, 2, 2))
         t5 = out # b, c4, H/32, W/32
         
         out = F.gelu(self.encoder6_dilated_mixer(
