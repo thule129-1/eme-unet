@@ -175,6 +175,18 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_high_encoder_decoder_mask_context': True,
     },
+    # Joint high-encoder/decoder EGA context: first map the next-deeper raw
+    # encoder feature to the shallow width and resize it, then concat it with
+    # the decoder feature. Channel-first LN -> DWConv3x3 -> GELU -> PWConv
+    # mixes 2C into C before the two Laplacian cues enter a full-width
+    # C+2 -> C -> 1 scalar-mask head.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-high-encoder-decoder-ln-dw-full-width-mask': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_high_encoder_decoder_ln_dw_mask_context': True,
+    },
     # Remove all five GABs and their prediction-mask input. Each decoder
     # bridge becomes project(Xh) -> resize -> concat(Xl) -> LN -> DWConv3x3
     # -> GELU -> Conv1x1. The residual four-group EMA GHPA and EGA-v4
