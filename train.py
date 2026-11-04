@@ -559,7 +559,8 @@ ABLATION_OPTIONS = {
     # Extend x4's max/average dual-pool mask with a learned third cue:
     # PW(X4) -> GELU -> DWConv3x3(stride=2). The three half-resolution maps
     # are concatenated, normalized, and reduced before mask generation; x4
-    # still outputs Z + alpha * X4 * sigmoid(M).
+    # still outputs Z + alpha * X4 * sigmoid(M). Experimental note: this
+    # variant showed high training loss and is currently not recommended.
     'star-three-ema-x4-local-dualpool-downsample-sigmoid-residual': {
         'use_four_group_ema_ghpa': True,
         'use_four_group_ema_ghpa_residual_gates': True,
@@ -2145,6 +2146,17 @@ ABLATION_OPTIONS['gsab-cross-3x3-local-shared'] = (
 
 def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
+    if not 0.0 <= args.small_lesion_zoom_prob <= 1.0:
+        raise ValueError('small_lesion_zoom_prob must be in [0, 1]')
+    if not 0.0 < args.small_lesion_zoom_threshold <= 1.0:
+        raise ValueError('small_lesion_zoom_threshold must be in (0, 1]')
+    if not (0.0 < args.small_lesion_zoom_min_coverage
+            <= args.small_lesion_zoom_max_coverage <= 1.0):
+        raise ValueError(
+            'small lesion zoom coverage must satisfy 0 < min <= max <= 1'
+        )
+    if args.small_lesion_zoom_context_px < 0:
+        raise ValueError('small_lesion_zoom_context_px must be non-negative')
     if not 0.0 <= args.small_lesion_alpha <= 1.0:
         raise ValueError('small_lesion_alpha must be in [0, 1]')
     if not 0.0 <= args.bce_tversky_alpha <= 1.0:
@@ -2331,19 +2343,34 @@ def configure_run(config, args):
             'isic17': './data/isic2017/',
             'isic18': './data/isic2018/',
         }[args.dataset]
+
+    if args.dataset is not None or args.small_lesion_zoom:
         # myRandomRotation samples its fixed angle at construction time.  Seed
         # before rebuilding transforms so sequential ablations share that angle.
         random.seed(config.seed)
-        config.train_transformer = transforms.Compose([
-            myNormalize(args.dataset, train=True),
+        train_transforms = [
+            myNormalize(config.datasets, train=True),
             myToTensor(),
             myRandomHorizontalFlip(p=0.5),
             myRandomVerticalFlip(p=0.5),
             myRandomRotation(p=0.5, degree=[0, 360]),
-            myResize(config.input_size_h, config.input_size_w),
-        ])
+        ]
+        if args.small_lesion_zoom:
+            train_transforms.append(mySmallLesionZoom(
+                p=args.small_lesion_zoom_prob,
+                small_threshold=args.small_lesion_zoom_threshold,
+                target_coverage=(
+                    args.small_lesion_zoom_min_coverage,
+                    args.small_lesion_zoom_max_coverage,
+                ),
+                context_px=args.small_lesion_zoom_context_px,
+            ))
+        train_transforms.append(
+            myResize(config.input_size_h, config.input_size_w)
+        )
+        config.train_transformer = transforms.Compose(train_transforms)
         config.test_transformer = transforms.Compose([
-            myNormalize(args.dataset, train=False),
+            myNormalize(config.datasets, train=False),
             myToTensor(),
             myResize(config.input_size_h, config.input_size_w),
         ])
@@ -2658,6 +2685,51 @@ if __name__ == '__main__':
         help=(
             'Ablate EGA v4 with one identity-initialized residual alpha per '
             'encoder channel at E1 and E2. This implies --ega-v4.'
+        ),
+    )
+    parser.add_argument(
+        '--small-lesion-zoom', action='store_true',
+        help=(
+            'During training only, probabilistically crop around complete '
+            'ground-truth lesions smaller than five percent, then resize them '
+            'back to the usual network input size. Validation and test retain '
+            'the original full image.'
+        ),
+    )
+    parser.add_argument(
+        '--small-lesion-zoom-prob', type=float, default=0.5,
+        help=(
+            'Probability of applying lesion-aware zoom to an eligible small '
+            'training image. Defaults to 0.5, retaining its full-image view '
+            'for the other half of visits.'
+        ),
+    )
+    parser.add_argument(
+        '--small-lesion-zoom-threshold', type=float, default=0.05,
+        help=(
+            'Maximum ground-truth lesion coverage eligible for lesion-aware '
+            'zoom. Defaults to 0.05 (five percent).'
+        ),
+    )
+    parser.add_argument(
+        '--small-lesion-zoom-min-coverage', type=float, default=0.08,
+        help=(
+            'Minimum target coverage for a lesion after the zoom crop. '
+            'Defaults to 0.08.'
+        ),
+    )
+    parser.add_argument(
+        '--small-lesion-zoom-max-coverage', type=float, default=0.18,
+        help=(
+            'Maximum target coverage for a lesion after the zoom crop. '
+            'Defaults to 0.18.'
+        ),
+    )
+    parser.add_argument(
+        '--small-lesion-zoom-context-px', type=int, default=12,
+        help=(
+            'Minimum unscaled context margin around a lesion-aware crop. '
+            'Defaults to 12 pixels.'
         ),
     )
     parser.add_argument(

@@ -1276,6 +1276,83 @@ class myResize:
         return TF.resize(image, [self.size_h, self.size_w]), TF.resize(mask, [self.size_h, self.size_w])
        
 
+class mySmallLesionZoom:
+    """Randomly crop around a small ground-truth lesion during training.
+
+    The crop always contains the complete lesion bounding box.  Its side is
+    chosen so the lesion occupies a sampled fraction of the crop, then the
+    following ``myResize`` transform restores the regular network input size.
+    This transform is intended for training only; validation and test must use
+    the original full image.
+    """
+    def __init__(
+            self, p=0.5, small_threshold=0.05,
+            target_coverage=(0.08, 0.18), context_px=12):
+        if not 0.0 <= p <= 1.0:
+            raise ValueError('mySmallLesionZoom p must be in [0, 1]')
+        if not 0.0 < small_threshold <= 1.0:
+            raise ValueError(
+                'mySmallLesionZoom small_threshold must be in (0, 1]'
+            )
+        min_coverage, max_coverage = target_coverage
+        if not 0.0 < min_coverage <= max_coverage <= 1.0:
+            raise ValueError(
+                'mySmallLesionZoom target_coverage must satisfy '
+                '0 < min <= max <= 1'
+            )
+        if context_px < 0:
+            raise ValueError('mySmallLesionZoom context_px must be non-negative')
+
+        self.p = p
+        self.small_threshold = small_threshold
+        self.target_coverage = target_coverage
+        self.context_px = context_px
+
+    def __call__(self, data):
+        image, mask = data
+        if image.ndim != 3 or mask.ndim != 3 or mask.shape[0] != 1:
+            raise ValueError(
+                'mySmallLesionZoom expects image [C,H,W] and mask [1,H,W]'
+            )
+
+        binary_mask = mask[0] >= 0.5
+        lesion_ratio = binary_mask.float().mean().item()
+        if lesion_ratio >= self.small_threshold or random.random() >= self.p:
+            return image, mask
+
+        ys, xs = torch.where(binary_mask)
+        if ys.numel() == 0:
+            return image, mask
+
+        height, width = binary_mask.shape
+        y0, y1 = ys.min().item(), ys.max().item()
+        x0, x1 = xs.min().item(), xs.max().item()
+        bbox_height = y1 - y0 + 1
+        bbox_width = x1 - x0 + 1
+
+        target_coverage = random.uniform(*self.target_coverage)
+        lesion_pixels = binary_mask.sum().item()
+        crop_side = math.ceil(math.sqrt(lesion_pixels / target_coverage))
+
+        # Preserve a border of surrounding skin; never crop through the lesion.
+        min_crop_side = max(bbox_height, bbox_width) + 2 * self.context_px
+        crop_side = max(crop_side, min_crop_side)
+        crop_side = min(crop_side, height, width)
+
+        # Sample a valid crop location that includes the entire bounding box.
+        top_min = max(0, y1 - crop_side + 1)
+        top_max = min(y0, height - crop_side)
+        left_min = max(0, x1 - crop_side + 1)
+        left_max = min(x0, width - crop_side)
+        top = random.randint(top_min, top_max)
+        left = random.randint(left_min, left_max)
+
+        return (
+            image[:, top:top + crop_side, left:left + crop_side],
+            mask[:, top:top + crop_side, left:left + crop_side],
+        )
+
+
 class myRandomHorizontalFlip:
     def __init__(self, p=0.5):
         self.p = p
