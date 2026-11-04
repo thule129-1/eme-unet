@@ -379,6 +379,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_decoder_dw_gelu_pw_mask_context': True,
     },
+    # Keep EGA-v4's scalar-mask/value/residual paths unchanged. Only refine
+    # the full-width decoder feature before reducing it into the ordinary
+    # C/2 decoder cue: DWConv3x3(C) -> GELU -> PWConv(C, C/2).
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-full-decoder-dw-gelu-pw-mask-context': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_full_decoder_dw_gelu_pw_mask_context': True,
+    },
     # Minimal EGA v4 control: normalize the complete concatenated cue tensor
     # Z=[A_edge, A_boundary, D'] with channel-first LN before the unchanged
     # PWConv -> GELU -> dense Conv3x3 scalar-mask head. STAR, projected
