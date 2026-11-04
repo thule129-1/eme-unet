@@ -239,6 +239,15 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_bottleneck_residual_cbam3_attention': True,
     },
+    # Compress t6 from C channels to one pointwise spatial logit, sigmoid it,
+    # then use the resulting shared spatial gate in a channel-wise residual.
+    'star-bottleneck-pointwise-spatial-gate': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_bottleneck_residual_pointwise_spatial_gate': True,
+    },
     # Apply the same coordinate/local mask construction as EMA to the whole
     # 64-channel t6 bottleneck at once.  This is deliberately a residual
     # attention branch, not FourGroupEMAGHPA(num_groups=1): it omits GHPA's
@@ -249,6 +258,33 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
         'use_bottleneck_residual_full_width_ema': True,
+    },
+    # Keep only the one-group EMA coordinate gates at t6.  The local branch,
+    # GroupNorm output, and cross-spatial mask construction are omitted.
+    'star-bottleneck-ema-one-group-coordinate-only': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_bottleneck_residual_full_width_ema_coordinate_attention': True,
+    },
+    # Use channel-first LayerNorm only to construct the one-group EMA mask;
+    # its residual output remains x + alpha * x * mask.
+    'star-bottleneck-ema-one-group-pre-ln': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_bottleneck_residual_full_width_ema_pre_ln': True,
+    },
+    # Make the pre-LN EMA output x + alpha * mask, then pass that entire
+    # tensor through DWConv3x3 -> GELU -> Conv1x1 at the H/32 bottleneck.
+    'star-bottleneck-ema-one-group-pre-ln-post-dw': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_bottleneck_residual_full_width_ema_pre_ln_post_dw': True,
     },
     # AULUNet-style Residual Global Fusion at t6: GAP -> full CxC 1x1
     # projection -> tanh, fused as x + x * gate. The projection starts at
