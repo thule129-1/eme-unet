@@ -153,6 +153,44 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_high_encoder_full_width_mask': True,
     },
+    # Generate STAR's decoder-conditioned mask and Variant C's high-encoder
+    # full-width mask independently, then mix them channel-wise before EGA's
+    # shared residual value path. The route starts 80% decoder / 20% encoder.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-dual-context-mask-mixer': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_dual_context_mask_mixer': True,
+    },
+    # B: dynamically route each image/channel between STAR's decoder mask
+    # and Variant C's high-encoder mask with GAP -> PW(C -> C) -> sigmoid.
+    # The zero-weight route head starts at 20% Variant C / 80% STAR.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-dynamic-dual-context-mask-mixer': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_dynamic_dual_context_mask_mixer': True,
+    },
+    # C: B's dynamic route, but combine STAR and Variant-C mask logits rather
+    # than their sigmoid probabilities before one final sigmoid.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-dynamic-logit-dual-context-mask-mixer': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_dynamic_logit_dual_context_mask_mixer': True,
+    },
+    # D: B's dynamic route with one PW value projection for STAR's decoder
+    # mask and a separate PW value projection for Variant C's encoder mask.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-separate-value-dual-context-mask-mixer': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_separate_value_dual_context_mask_mixer': True,
+    },
     # E1/E2 replace the same-resolution decoder cue with the next deeper raw
     # encoder cue (E2 <- t3, E1 <- t2).  A 1x1 projection first maps it to
     # the ordinary EGA-v4 hidden width, then bilinear resize aligns it with
@@ -340,6 +378,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_three_cue_fusion': True,
+    },
+    # Add a fourth semantic mask from the next deeper raw encoder feature:
+    # PW(C_deep -> C) -> bilinear resize -> DWConv3x3 -> GELU -> PWConv1x1
+    # -> sigmoid. Its encoder-conditioned product is fused with the image,
+    # prediction, and decoder cue products through LN(4C) -> PW(4C, C).
+    'star-four-cue-laplacian-decoder-high-encoder-ega-e1-e2-channelwise-alpha': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_four_cue_high_encoder_fusion': True,
     },
     # Three-cue EGA order control: only the C-channel decoder cue changes
     # from DWConv -> GELU -> PWConv -> sigmoid to
@@ -2146,17 +2195,6 @@ ABLATION_OPTIONS['gsab-cross-3x3-local-shared'] = (
 
 def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
-    if not 0.0 <= args.small_lesion_zoom_prob <= 1.0:
-        raise ValueError('small_lesion_zoom_prob must be in [0, 1]')
-    if not 0.0 < args.small_lesion_zoom_threshold <= 1.0:
-        raise ValueError('small_lesion_zoom_threshold must be in (0, 1]')
-    if not (0.0 < args.small_lesion_zoom_min_coverage
-            <= args.small_lesion_zoom_max_coverage <= 1.0):
-        raise ValueError(
-            'small lesion zoom coverage must satisfy 0 < min <= max <= 1'
-        )
-    if args.small_lesion_zoom_context_px < 0:
-        raise ValueError('small_lesion_zoom_context_px must be non-negative')
     if not 0.0 <= args.small_lesion_alpha <= 1.0:
         raise ValueError('small_lesion_alpha must be in [0, 1]')
     if not 0.0 <= args.bce_tversky_alpha <= 1.0:
@@ -2344,33 +2382,20 @@ def configure_run(config, args):
             'isic18': './data/isic2018/',
         }[args.dataset]
 
-    if args.dataset is not None or args.small_lesion_zoom:
+    if args.dataset is not None:
         # myRandomRotation samples its fixed angle at construction time.  Seed
         # before rebuilding transforms so sequential ablations share that angle.
         random.seed(config.seed)
-        train_transforms = [
-            myNormalize(config.datasets, train=True),
+        config.train_transformer = transforms.Compose([
+            myNormalize(args.dataset, train=True),
             myToTensor(),
             myRandomHorizontalFlip(p=0.5),
             myRandomVerticalFlip(p=0.5),
             myRandomRotation(p=0.5, degree=[0, 360]),
-        ]
-        if args.small_lesion_zoom:
-            train_transforms.append(mySmallLesionZoom(
-                p=args.small_lesion_zoom_prob,
-                small_threshold=args.small_lesion_zoom_threshold,
-                target_coverage=(
-                    args.small_lesion_zoom_min_coverage,
-                    args.small_lesion_zoom_max_coverage,
-                ),
-                context_px=args.small_lesion_zoom_context_px,
-            ))
-        train_transforms.append(
-            myResize(config.input_size_h, config.input_size_w)
-        )
-        config.train_transformer = transforms.Compose(train_transforms)
+            myResize(config.input_size_h, config.input_size_w),
+        ])
         config.test_transformer = transforms.Compose([
-            myNormalize(config.datasets, train=False),
+            myNormalize(args.dataset, train=False),
             myToTensor(),
             myResize(config.input_size_h, config.input_size_w),
         ])
@@ -2685,51 +2710,6 @@ if __name__ == '__main__':
         help=(
             'Ablate EGA v4 with one identity-initialized residual alpha per '
             'encoder channel at E1 and E2. This implies --ega-v4.'
-        ),
-    )
-    parser.add_argument(
-        '--small-lesion-zoom', action='store_true',
-        help=(
-            'During training only, probabilistically crop around complete '
-            'ground-truth lesions smaller than five percent, then resize them '
-            'back to the usual network input size. Validation and test retain '
-            'the original full image.'
-        ),
-    )
-    parser.add_argument(
-        '--small-lesion-zoom-prob', type=float, default=0.5,
-        help=(
-            'Probability of applying lesion-aware zoom to an eligible small '
-            'training image. Defaults to 0.5, retaining its full-image view '
-            'for the other half of visits.'
-        ),
-    )
-    parser.add_argument(
-        '--small-lesion-zoom-threshold', type=float, default=0.05,
-        help=(
-            'Maximum ground-truth lesion coverage eligible for lesion-aware '
-            'zoom. Defaults to 0.05 (five percent).'
-        ),
-    )
-    parser.add_argument(
-        '--small-lesion-zoom-min-coverage', type=float, default=0.08,
-        help=(
-            'Minimum target coverage for a lesion after the zoom crop. '
-            'Defaults to 0.08.'
-        ),
-    )
-    parser.add_argument(
-        '--small-lesion-zoom-max-coverage', type=float, default=0.18,
-        help=(
-            'Maximum target coverage for a lesion after the zoom crop. '
-            'Defaults to 0.18.'
-        ),
-    )
-    parser.add_argument(
-        '--small-lesion-zoom-context-px', type=int, default=12,
-        help=(
-            'Minimum unscaled context margin around a lesion-aware crop. '
-            'Defaults to 12 pixels.'
         ),
     )
     parser.add_argument(

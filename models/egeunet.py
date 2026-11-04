@@ -1465,6 +1465,247 @@ class EGAHighEncoderFullWidthMaskAgreement(EGAFullWidthMaskAgreement):
         return x + self.alpha * agreement_mask * self.value_project(x)
 
 
+class EGADualContextMaskMixer(EGAAgreement):
+    """Mix STAR's decoder mask with Variant C's high-encoder mask.
+
+    The ordinary EGA-v4 decoder path is retained exactly for ``decoder_mask``.
+    A second, full-width mask head receives the next-deeper encoder feature as
+    in Variant C. The scalar masks are mixed independently for each skip
+    channel before modulating EGA's shared value projection.
+    """
+
+    def __init__(self, channels, high_encoder_channels, hidden_channels=None,
+                 eps=1e-6, channelwise_alpha=False, decoder_route_init=0.8):
+        if not channelwise_alpha:
+            raise ValueError(
+                'EGADualContextMaskMixer requires channelwise_alpha=True'
+            )
+        if high_encoder_channels <= 0:
+            raise ValueError('high_encoder_channels must be positive')
+        if not 0.0 < decoder_route_init < 1.0:
+            raise ValueError('decoder_route_init must be in (0, 1)')
+        super().__init__(
+            channels,
+            hidden_channels=hidden_channels,
+            eps=eps,
+            channelwise_alpha=True,
+        )
+        self.high_encoder_channels = high_encoder_channels
+        hidden_channels = self.decoder_project.out_channels
+        high_mask_channels = hidden_channels + 2
+        # The additional Variant-C path must not perturb STAR's seeded EGA
+        # decoder/value initialization or the subsequent E2 initialization.
+        with torch.random.fork_rng(devices=[]):
+            self.high_encoder_project = nn.Conv2d(
+                high_encoder_channels, hidden_channels, kernel_size=1
+            )
+            self.high_encoder_mask_fusion = nn.Conv2d(
+                high_mask_channels, high_mask_channels, kernel_size=1
+            )
+            self.high_encoder_mask_refine = nn.Conv2d(
+                high_mask_channels, 1, kernel_size=3, padding=1
+            )
+        initial_logit = math.log(decoder_route_init / (1.0 - decoder_route_init))
+        self.route_logits = nn.Parameter(torch.full(
+            (1, channels, 1, 1), initial_logit
+        ))
+
+    def _high_encoder_mask(self, x, edge_feature, pred, high_encoder_feature):
+        """Build Variant C's full-width mask from the deeper encoder cue."""
+        if high_encoder_feature.ndim != 4:
+            raise ValueError(
+                'EGADualContextMaskMixer high_encoder_feature must be '
+                'four-dimensional'
+            )
+        if (high_encoder_feature.shape[0] != x.shape[0]
+                or high_encoder_feature.shape[1] != self.high_encoder_channels):
+            raise ValueError(
+                'EGADualContextMaskMixer high_encoder_feature has the wrong '
+                'batch or channel count'
+            )
+        if (high_encoder_feature.device != x.device
+                or high_encoder_feature.dtype != x.dtype):
+            raise ValueError(
+                'EGADualContextMaskMixer high_encoder_feature must share x '
+                'device and dtype'
+            )
+
+        edge_map = F.interpolate(
+            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=False
+        )
+        edge_attention = self._normalize_spatial(torch.abs(edge_map))
+        boundary_attention = self._normalize_spatial(torch.abs(make_laplace(
+            torch.sigmoid(pred.detach()), 1
+        )))
+        high_encoder_context = F.interpolate(
+            self.high_encoder_project(high_encoder_feature), size=x.shape[2:],
+            mode='bilinear', align_corners=False,
+        )
+        high_encoder_mask = torch.sigmoid(self.high_encoder_mask_refine(F.gelu(
+            self.high_encoder_mask_fusion(torch.cat(
+                [edge_attention, boundary_attention, high_encoder_context], dim=1
+            ))
+        )))
+        return high_encoder_mask
+
+    def forward(self, x, edge_feature, pred, decoder_feature,
+                high_encoder_feature):
+        decoder_mask, residual_value = self._agreement_mask_and_value(
+            x, edge_feature, pred, decoder_feature
+        )
+        high_encoder_mask = self._high_encoder_mask(
+            x, edge_feature, pred, high_encoder_feature
+        )
+        decoder_route = torch.sigmoid(self.route_logits)
+        mixed_mask = (
+            decoder_route * decoder_mask
+            + (1.0 - decoder_route) * high_encoder_mask
+        )
+        return x + self.alpha * mixed_mask * residual_value
+
+
+class EGADynamicDualContextMaskMixer(EGADualContextMaskMixer):
+    """Input-adaptive version of :class:`EGADualContextMaskMixer`.
+
+    Each image supplies its own channel-wise high-encoder route through
+    ``GAP(x) -> Conv1x1(C -> C) -> sigmoid``.  The route is initialized to
+    0.2 so the masked residual starts with 80% STAR decoder context and 20%
+    Variant-C context, while inherited ``alpha`` remains zero-initialized.
+    """
+
+    def __init__(self, channels, high_encoder_channels, hidden_channels=None,
+                 eps=1e-6, channelwise_alpha=False,
+                 high_encoder_route_init=0.2):
+        if not 0.0 < high_encoder_route_init < 1.0:
+            raise ValueError('high_encoder_route_init must be in (0, 1)')
+        super().__init__(
+            channels,
+            high_encoder_channels=high_encoder_channels,
+            hidden_channels=hidden_channels,
+            eps=eps,
+            channelwise_alpha=channelwise_alpha,
+        )
+        # B replaces A's static route.  Keep construction in a fork so this
+        # additional layer cannot perturb STAR's seeded EGA initialization.
+        with torch.random.fork_rng(devices=[]):
+            dynamic_route = nn.Conv2d(channels, channels, kernel_size=1)
+        with torch.no_grad():
+            dynamic_route.weight.zero_()
+            dynamic_route.bias.fill_(math.log(
+                high_encoder_route_init / (1.0 - high_encoder_route_init)
+            ))
+        self.dynamic_route = dynamic_route
+        del self.route_logits
+
+    def forward(self, x, edge_feature, pred, decoder_feature,
+                high_encoder_feature):
+        decoder_mask, residual_value = self._agreement_mask_and_value(
+            x, edge_feature, pred, decoder_feature
+        )
+        high_encoder_mask = self._high_encoder_mask(
+            x, edge_feature, pred, high_encoder_feature
+        )
+        high_encoder_route = torch.sigmoid(self.dynamic_route(
+            F.adaptive_avg_pool2d(x, output_size=1)
+        ))
+        mixed_mask = (
+            (1.0 - high_encoder_route) * decoder_mask
+            + high_encoder_route * high_encoder_mask
+        )
+        return x + self.alpha * mixed_mask * residual_value
+
+
+class EGADynamicLogitDualContextMaskMixer(EGADynamicDualContextMaskMixer):
+    """C: input-adaptive dual-context fusion in mask-logit space.
+
+    Unlike B's arithmetic probability mixture, this class mixes the evidence
+    logits of STAR's and Variant C's masks before one final sigmoid.  It keeps
+    B's image/channel-adaptive high-encoder route and shared value path.
+    """
+
+    def forward(self, x, edge_feature, pred, decoder_feature,
+                high_encoder_feature):
+        decoder_mask, residual_value = self._agreement_mask_and_value(
+            x, edge_feature, pred, decoder_feature
+        )
+        high_encoder_mask = self._high_encoder_mask(
+            x, edge_feature, pred, high_encoder_feature
+        )
+        high_encoder_route = torch.sigmoid(self.dynamic_route(
+            F.adaptive_avg_pool2d(x, output_size=1)
+        ))
+        mixed_mask = torch.sigmoid(
+            (1.0 - high_encoder_route) * torch.logit(
+                decoder_mask, eps=self.eps
+            )
+            + high_encoder_route * torch.logit(
+                high_encoder_mask, eps=self.eps
+            )
+        )
+        return x + self.alpha * mixed_mask * residual_value
+
+
+class EGASeparateValueDualContextMixer(EGADynamicDualContextMaskMixer):
+    """D: dynamic dual-context masks with one value expert per context.
+
+    STAR's decoder mask modulates the inherited EGA value projection, while
+    Variant C's high-encoder mask modulates an independent value projection.
+    The dynamic high-encoder route combines those two residual corrections.
+    """
+
+    def __init__(self, channels, high_encoder_channels, hidden_channels=None,
+                 eps=1e-6, channelwise_alpha=False,
+                 high_encoder_route_init=0.2):
+        super().__init__(
+            channels,
+            high_encoder_channels=high_encoder_channels,
+            hidden_channels=hidden_channels,
+            eps=eps,
+            channelwise_alpha=channelwise_alpha,
+            high_encoder_route_init=high_encoder_route_init,
+        )
+        # Keep STAR's inherited decoder value projection seed-aligned. The
+        # second expert starts as its exact copy, so D initially reproduces
+        # B's shared-value residual and only later learns a distinct value
+        # transform for the high-encoder mask.
+        with torch.random.fork_rng(devices=[]):
+            self.high_encoder_value_project = nn.Conv2d(
+                channels, channels, kernel_size=1
+            )
+        with torch.no_grad():
+            self.high_encoder_value_project.weight.copy_(
+                self.value_project.weight
+            )
+            self.high_encoder_value_project.bias.copy_(self.value_project.bias)
+
+    def forward(self, x, edge_feature, pred, decoder_feature,
+                high_encoder_feature):
+        decoder_mask, decoder_value = self._agreement_mask_and_value(
+            x, edge_feature, pred, decoder_feature
+        )
+        high_encoder_mask = self._high_encoder_mask(
+            x, edge_feature, pred, high_encoder_feature
+        )
+        high_encoder_route = torch.sigmoid(self.dynamic_route(
+            F.adaptive_avg_pool2d(x, output_size=1)
+        ))
+        high_encoder_value = self.high_encoder_value_project(x)
+        # Express D as B's shared-value residual plus only the extra value
+        # correction. With the copied initialization above, that correction
+        # is exactly zero, so D reproduces B before its two experts diverge.
+        shared_mask = (
+            (1.0 - high_encoder_route) * decoder_mask
+            + high_encoder_route * high_encoder_mask
+        )
+        value_correction = high_encoder_route * high_encoder_mask * (
+            high_encoder_value - decoder_value
+        )
+        return (
+            x + self.alpha * shared_mask * decoder_value
+            + self.alpha * value_correction
+        )
+
+
 class EGAPointwiseMask(nn.Module):
     """EGA v4 with a PWConv -> GELU -> DWConv scalar-mask head.
 
@@ -1644,6 +1885,103 @@ class EGAThreeCueFusion(nn.Module):
     def forward(self, x, edge_feature, pred, decoder_feature):
         residual_input = self._three_cue_residual_input(
             x, edge_feature, pred, decoder_feature
+        )
+        residual_value = self.fusion_project(self.concat_norm(residual_input))
+        return x + self.alpha * residual_value
+
+
+class EGAFourCueHighEncoderFusion(EGAThreeCueFusion):
+    """Three-cue EGA plus a next-deeper encoder semantic cue.
+
+    The image-Laplacian, detached prediction-Laplacian, and decoder cues are
+    inherited from :class:`EGAThreeCueFusion`. A raw next-deeper encoder
+    feature is projected to the current skip width, bilinearly resized, then
+    converted into a C-channel sigmoid mask by
+    ``DWConv3x3 -> GELU -> PWConv1x1``. All four encoder-conditioned products
+    are concatenated and fused from ``4C`` back to ``C``.
+    """
+
+    def __init__(self, channels, high_encoder_channels, eps=1e-6,
+                 channelwise_alpha=False):
+        super().__init__(
+            channels, eps=eps, channelwise_alpha=channelwise_alpha
+        )
+        if high_encoder_channels <= 0:
+            raise ValueError(
+                'EGAFourCueHighEncoderFusion high_encoder_channels must be '
+                'positive'
+            )
+        self.high_encoder_channels = high_encoder_channels
+        self.high_encoder_project = nn.Conv2d(
+            high_encoder_channels, channels, kernel_size=1
+        )
+        self.high_encoder_dwconv = nn.Conv2d(
+            channels, channels, kernel_size=3, padding=1, groups=channels
+        )
+        self.high_encoder_mask_project = nn.Conv2d(
+            channels, channels, kernel_size=1
+        )
+        # Replace the inherited three-cue fusion with a four-cue fusion.
+        self.concat_norm = LayerNorm(
+            4 * channels, eps=eps, data_format='channels_first'
+        )
+        self.fusion_project = nn.Conv2d(4 * channels, channels, kernel_size=1)
+
+    def _high_encoder_mask(self, high_encoder_feature, target_size):
+        if high_encoder_feature.ndim != 4:
+            raise ValueError(
+                'EGAFourCueHighEncoderFusion high_encoder_feature must be '
+                'four-dimensional'
+            )
+        if high_encoder_feature.shape[1] != self.high_encoder_channels:
+            raise ValueError(
+                'EGAFourCueHighEncoderFusion high_encoder_feature has the '
+                'wrong channel count'
+            )
+        high_encoder_feature = self.high_encoder_project(high_encoder_feature)
+        high_encoder_feature = F.interpolate(
+            high_encoder_feature, size=target_size, mode='bilinear',
+            align_corners=False
+        )
+        return torch.sigmoid(self.high_encoder_mask_project(F.gelu(
+            self.high_encoder_dwconv(high_encoder_feature)
+        )))
+
+    def forward(self, x, edge_feature, pred, decoder_feature,
+                high_encoder_feature):
+        tensors = {
+            'x': x,
+            'edge_feature': edge_feature,
+            'pred': pred,
+            'decoder_feature': decoder_feature,
+            'high_encoder_feature': high_encoder_feature,
+        }
+        if any(tensor.ndim != 4 for tensor in tensors.values()):
+            raise ValueError(
+                'EGAFourCueHighEncoderFusion expects four-dimensional tensors'
+            )
+        if high_encoder_feature.shape[0] != x.shape[0]:
+            raise ValueError(
+                'EGAFourCueHighEncoderFusion inputs must have the same '
+                'batch size'
+            )
+        if any(tensor.device != x.device for tensor in tensors.values()):
+            raise ValueError(
+                'EGAFourCueHighEncoderFusion inputs must share one device'
+            )
+        if any(tensor.dtype != x.dtype for tensor in tensors.values()):
+            raise ValueError(
+                'EGAFourCueHighEncoderFusion inputs must share one dtype'
+            )
+
+        three_cue_input = self._three_cue_residual_input(
+            x, edge_feature, pred, decoder_feature
+        )
+        high_encoder_mask = self._high_encoder_mask(
+            high_encoder_feature, x.shape[2:]
+        )
+        residual_input = torch.cat(
+            (three_cue_input, x * high_encoder_mask), dim=1
         )
         residual_value = self.fusion_project(self.concat_norm(residual_input))
         return x + self.alpha * residual_value
@@ -8433,6 +8771,7 @@ class EGEUNet(nn.Module):
                  use_ega_v4_area_adaptive_residual_router=False,
                  use_ega_v4_size_mask=False,
                  use_ega_v4_three_cue_fusion=False,
+                 use_ega_v4_four_cue_high_encoder_fusion=False,
                  use_ega_v4_three_cue_local_fusion=False,
                  use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual=False,
                  use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual=False,
@@ -8449,6 +8788,10 @@ class EGEUNet(nn.Module):
                  use_ega_v4_direct_skip_value=False,
                  use_ega_v4_high_encoder_mask_context=False,
                  use_ega_v4_high_encoder_full_width_mask=False,
+                 use_ega_v4_dual_context_mask_mixer=False,
+                 use_ega_v4_dynamic_dual_context_mask_mixer=False,
+                 use_ega_v4_dynamic_logit_dual_context_mask_mixer=False,
+                 use_ega_v4_separate_value_dual_context_mask_mixer=False,
                  use_ega_v4_high_encoder_decoder_mask_context=False,
                  use_ega_v4_high_encoder_decoder_ln_dw_mask_context=False,
                  use_ega_v4_two_group_mask_q4=False,
@@ -8509,6 +8852,9 @@ class EGEUNet(nn.Module):
         self.use_ega_v4_three_cue_fusion = (
             use_ega_v4_three_cue_fusion
         )
+        self.use_ega_v4_four_cue_high_encoder_fusion = (
+            use_ega_v4_four_cue_high_encoder_fusion
+        )
         self.use_ega_v4_three_cue_local_fusion = (
             use_ega_v4_three_cue_local_fusion
         )
@@ -8546,6 +8892,24 @@ class EGEUNet(nn.Module):
         )
         self.use_ega_v4_high_encoder_full_width_mask = (
             use_ega_v4_high_encoder_full_width_mask
+        )
+        self.use_ega_v4_dual_context_mask_mixer = (
+            use_ega_v4_dual_context_mask_mixer
+        )
+        self.use_ega_v4_dynamic_dual_context_mask_mixer = (
+            use_ega_v4_dynamic_dual_context_mask_mixer
+        )
+        self.use_ega_v4_dynamic_logit_dual_context_mask_mixer = (
+            use_ega_v4_dynamic_logit_dual_context_mask_mixer
+        )
+        self.use_ega_v4_separate_value_dual_context_mask_mixer = (
+            use_ega_v4_separate_value_dual_context_mask_mixer
+        )
+        self.use_ega_v4_any_dual_context_mask_mixer = (
+            self.use_ega_v4_dual_context_mask_mixer
+            or self.use_ega_v4_dynamic_dual_context_mask_mixer
+            or self.use_ega_v4_dynamic_logit_dual_context_mask_mixer
+            or self.use_ega_v4_separate_value_dual_context_mask_mixer
         )
         self.use_ega_v4_high_encoder_decoder_mask_context = (
             use_ega_v4_high_encoder_decoder_mask_context
@@ -8795,6 +9159,59 @@ class EGEUNet(nn.Module):
                 'use_ega_v4_high_encoder_full_width_mask is a standalone '
                 'EGA v4 replacement'
             )
+        if sum((
+                self.use_ega_v4_dual_context_mask_mixer,
+                self.use_ega_v4_dynamic_dual_context_mask_mixer,
+                self.use_ega_v4_dynamic_logit_dual_context_mask_mixer,
+                self.use_ega_v4_separate_value_dual_context_mask_mixer,
+        )) > 1:
+            raise ValueError(
+                'Select only one dual-context mask mixer variant'
+            )
+        if (self.use_ega_v4_any_dual_context_mask_mixer
+                and not self.use_ega_v4):
+            raise ValueError(
+                'Dual-context mask mixer requires use_ega_v4=True'
+            )
+        if (self.use_ega_v4_any_dual_context_mask_mixer
+                and (self.use_ega_v4_e2_only or self.use_ega_v4_e3)):
+            raise ValueError(
+                'Dual-context mask mixer supports E1 and E2 only'
+            )
+        if (self.use_ega_v4_any_dual_context_mask_mixer
+                and not self.use_ega_v4_channelwise_alpha):
+            raise ValueError(
+                'Dual-context mask mixer requires channel-wise alpha'
+            )
+        if (self.use_ega_v4_any_dual_context_mask_mixer
+                and (self.use_ega_v4_post_residual_cbam
+                     or self.use_ega_v4_area_adaptive_residual_router
+                     or self.use_ega_v4_size_mask
+                     or self.use_ega_v4_three_cue_fusion
+                     or self.use_ega_v4_three_cue_local_fusion
+                     or self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+                     or self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual
+                     or self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                     or self.use_ega_v4_dw_gelu_pw_mask
+                     or self.use_ega_v4_pw_gelu_dw_mask
+                     or self.use_ega_v4_full_width_mask
+                     or self.use_ega_v4_full_decoder_cue_mask
+                     or self.use_ega_v4_full_decoder_cue_encoder_width_mask
+                     or self.use_ega_v4_decoder_dw_gelu_pw_mask_context
+                     or self.use_ega_v4_full_decoder_dw_gelu_pw_mask_context
+                     or self.use_ega_v4_concat_norm
+                     or self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value
+                     or self.use_ega_v4_high_encoder_mask_context
+                     or self.use_ega_v4_high_encoder_full_width_mask
+                     or self.use_ega_v4_high_encoder_decoder_mask_context
+                     or self.use_ega_v4_high_encoder_decoder_ln_dw_mask_context
+                     or self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix)):
+            raise ValueError(
+                'Dual-context mask mixer is a standalone EGA v4 replacement'
+            )
         if (self.use_ega_v4_size_mask
                 and not self.use_ega_v4):
             raise ValueError(
@@ -8852,6 +9269,63 @@ class EGEUNet(nn.Module):
                      or self.use_ega_v4_two_group_encoder_decoder_postmix)):
             raise ValueError(
                 'use_ega_v4_three_cue_fusion is a standalone EGA v4 replacement'
+            )
+        if (self.use_ega_v4_four_cue_high_encoder_fusion
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_four_cue_high_encoder_fusion requires '
+                'use_ega_v4=True'
+            )
+        if (self.use_ega_v4_four_cue_high_encoder_fusion
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_four_cue_high_encoder_fusion requires EGA at '
+                'E1 and E2'
+            )
+        if (self.use_ega_v4_four_cue_high_encoder_fusion
+                and self.use_ega_v4_e3):
+            raise ValueError(
+                'use_ega_v4_four_cue_high_encoder_fusion supports E1 and '
+                'E2 only'
+            )
+        if (self.use_ega_v4_four_cue_high_encoder_fusion
+                and not self.use_ega_v4_channelwise_alpha):
+            raise ValueError(
+                'use_ega_v4_four_cue_high_encoder_fusion requires '
+                'channel-wise alpha'
+            )
+        if (self.use_ega_v4_four_cue_high_encoder_fusion
+                and any((
+                    self.use_ega_v4_post_residual_cbam,
+                    self.use_ega_v4_area_adaptive_residual_router,
+                    self.use_ega_v4_size_mask,
+                    self.use_ega_v4_three_cue_fusion,
+                    self.use_ega_v4_three_cue_local_fusion,
+                    self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual,
+                    self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual,
+                    self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask,
+                    self.use_ega_v4_dw_gelu_pw_mask,
+                    self.use_ega_v4_pw_gelu_dw_mask,
+                    self.use_ega_v4_full_width_mask,
+                    self.use_ega_v4_full_decoder_cue_mask,
+                    self.use_ega_v4_full_decoder_cue_encoder_width_mask,
+                    self.use_ega_v4_decoder_dw_gelu_pw_mask_context,
+                    self.use_ega_v4_full_decoder_dw_gelu_pw_mask_context,
+                    self.use_ega_v4_concat_norm,
+                    self.use_ega_v4_direct_decoder_context,
+                    self.use_ega_v4_direct_skip_value,
+                    self.use_ega_v4_high_encoder_mask_context,
+                    self.use_ega_v4_high_encoder_full_width_mask,
+                    self.use_ega_v4_any_dual_context_mask_mixer,
+                    self.use_ega_v4_high_encoder_decoder_mask_context,
+                    self.use_ega_v4_high_encoder_decoder_ln_dw_mask_context,
+                    self.use_ega_v4_two_group_mask_q4,
+                    self.use_ega_v4_two_group_mask_c2,
+                    self.use_ega_v4_two_group_encoder_decoder_postmix,
+                ))):
+            raise ValueError(
+                'use_ega_v4_four_cue_high_encoder_fusion is a standalone '
+                'EGA v4 replacement'
             )
         if (self.use_ega_v4_three_cue_local_fusion
                 and not self.use_ega_v4):
@@ -9314,6 +9788,7 @@ class EGEUNet(nn.Module):
                 'use_ega_v4_direct_skip_value=True requires use_ega_v4=True'
             )
         if ((self.use_ega_v4_high_encoder_mask_context
+             or self.use_ega_v4_any_dual_context_mask_mixer
              or self.use_ega_v4_high_encoder_decoder_mask_context
              or self.use_ega_v4_high_encoder_decoder_ln_dw_mask_context)
                 and not self.use_ega_v4):
@@ -9323,6 +9798,7 @@ class EGEUNet(nn.Module):
             )
         if sum((
                 self.use_ega_v4_high_encoder_mask_context,
+                self.use_ega_v4_any_dual_context_mask_mixer,
                 self.use_ega_v4_high_encoder_decoder_mask_context,
                 self.use_ega_v4_high_encoder_decoder_ln_dw_mask_context,
         )) > 1:
@@ -9339,6 +9815,7 @@ class EGEUNet(nn.Module):
                 'standalone EGA v4 replacement'
             )
         if ((self.use_ega_v4_high_encoder_mask_context
+             or self.use_ega_v4_any_dual_context_mask_mixer
              or self.use_ega_v4_high_encoder_decoder_mask_context
              or self.use_ega_v4_high_encoder_decoder_ln_dw_mask_context)
                 and (self.use_ega_v4_e2_only
@@ -11829,6 +12306,15 @@ class EGEUNet(nn.Module):
                         c_list[1],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
                     )
+                elif self.use_ega_v4_four_cue_high_encoder_fusion:
+                    self.ega_lite1 = EGAFourCueHighEncoderFusion(
+                        c_list[0], high_encoder_channels=c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGAFourCueHighEncoderFusion(
+                        c_list[1], high_encoder_channels=c_list[2],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
                 elif self.use_ega_v4_size_mask:
                     # This subclass creates exactly the ordinary EGA v4
                     # parameters plus a zero-initialized beta; therefore its
@@ -11901,6 +12387,50 @@ class EGEUNet(nn.Module):
                         )
                     self.ega_lite2 = EGATwoGroupEncoderDecoderPostMix(
                         c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                elif self.use_ega_v4_separate_value_dual_context_mask_mixer:
+                    self.ega_lite1 = EGASeparateValueDualContextMixer(
+                        c_list[0],
+                        high_encoder_channels=c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGASeparateValueDualContextMixer(
+                        c_list[1],
+                        high_encoder_channels=c_list[2],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                elif self.use_ega_v4_dynamic_logit_dual_context_mask_mixer:
+                    self.ega_lite1 = EGADynamicLogitDualContextMaskMixer(
+                        c_list[0],
+                        high_encoder_channels=c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGADynamicLogitDualContextMaskMixer(
+                        c_list[1],
+                        high_encoder_channels=c_list[2],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                elif self.use_ega_v4_dynamic_dual_context_mask_mixer:
+                    self.ega_lite1 = EGADynamicDualContextMaskMixer(
+                        c_list[0],
+                        high_encoder_channels=c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGADynamicDualContextMaskMixer(
+                        c_list[1],
+                        high_encoder_channels=c_list[2],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                elif self.use_ega_v4_dual_context_mask_mixer:
+                    self.ega_lite1 = EGADualContextMaskMixer(
+                        c_list[0],
+                        high_encoder_channels=c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGADualContextMaskMixer(
+                        c_list[1],
+                        high_encoder_channels=c_list[2],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
                     )
                 elif self.use_ega_v4_high_encoder_full_width_mask:
@@ -12022,6 +12552,8 @@ class EGEUNet(nn.Module):
                 print('Size-masked EGA was used at E1 and E2')
             if self.use_ega_v4_three_cue_fusion:
                 print('Three-cue Laplacian-decoder EGA was used at E1 and E2')
+            if self.use_ega_v4_four_cue_high_encoder_fusion:
+                print('Four-cue Laplacian-decoder-high-encoder EGA was used at E1/E2')
             if self.use_ega_v4_dw_gelu_pw_mask:
                 print('DWConv-GELU-PW EGA mask was used at E1 and E2')
             if self.use_ega_v4_pw_gelu_dw_mask:
@@ -12059,6 +12591,14 @@ class EGEUNet(nn.Module):
                 print('High-encoder cue EGA-v4 was used at E1/E2')
             if self.use_ega_v4_high_encoder_full_width_mask:
                 print('High-encoder full-width-mask EGA was used at E1/E2')
+            if self.use_ega_v4_dual_context_mask_mixer:
+                print('Dual-context decoder/high-encoder EGA mask mixer was used at E1/E2')
+            if self.use_ega_v4_dynamic_dual_context_mask_mixer:
+                print('Dynamic dual-context EGA mask mixer was used at E1/E2')
+            if self.use_ega_v4_dynamic_logit_dual_context_mask_mixer:
+                print('Dynamic logit-fusion dual-context EGA mask mixer was used at E1/E2')
+            if self.use_ega_v4_separate_value_dual_context_mask_mixer:
+                print('Separate-value dual-context EGA mixer was used at E1/E2')
             if self.use_ega_v4_high_encoder_decoder_mask_context:
                 print(
                     'High-encoder-plus-decoder mask context was used at E1 '
@@ -12686,7 +13226,15 @@ class EGEUNet(nn.Module):
                     t2, edge_pyramid[2], gt_pre2, out2, gt_pre2
                 )
             elif self.use_ega_v4:
-                if (self.use_ega_v4_high_encoder_mask_context
+                if self.use_ega_v4_four_cue_high_encoder_fusion:
+                    t2 = self.ega_lite2(
+                        t2, edge_pyramid[2], gt_pre2, out2, t3_encoder
+                    )
+                elif self.use_ega_v4_any_dual_context_mask_mixer:
+                    t2 = self.ega_lite2(
+                        t2, edge_pyramid[2], gt_pre2, out2, t3_encoder
+                    )
+                elif (self.use_ega_v4_high_encoder_mask_context
                         or self.use_ega_v4_high_encoder_full_width_mask):
                     t2 = self.ega_lite2(
                         t2, edge_pyramid[2], gt_pre2, t3_encoder
@@ -12755,7 +13303,15 @@ class EGEUNet(nn.Module):
                     t1, edge_pyramid[1], gt_pre1, out1, coarse_router_logits
                 )
             elif self.use_ega_v4 and not self.use_ega_v4_e2_only:
-                if (self.use_ega_v4_high_encoder_mask_context
+                if self.use_ega_v4_four_cue_high_encoder_fusion:
+                    t1 = self.ega_lite1(
+                        t1, edge_pyramid[1], gt_pre1, out1, t2_encoder
+                    )
+                elif self.use_ega_v4_any_dual_context_mask_mixer:
+                    t1 = self.ega_lite1(
+                        t1, edge_pyramid[1], gt_pre1, out1, t2_encoder
+                    )
+                elif (self.use_ega_v4_high_encoder_mask_context
                         or self.use_ega_v4_high_encoder_full_width_mask):
                     t1 = self.ega_lite1(
                         t1, edge_pyramid[1], gt_pre1, t2_encoder
