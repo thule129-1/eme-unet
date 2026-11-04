@@ -239,6 +239,17 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_bottleneck_residual_cbam3_attention': True,
     },
+    # Apply the same coordinate/local mask construction as EMA to the whole
+    # 64-channel t6 bottleneck at once.  This is deliberately a residual
+    # attention branch, not FourGroupEMAGHPA(num_groups=1): it omits GHPA's
+    # output fusion so alpha=0 preserves the STAR baseline exactly.
+    'star-bottleneck-ema-one-group': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_bottleneck_residual_full_width_ema': True,
+    },
     # AULUNet-style Residual Global Fusion at t6: GAP -> full CxC 1x1
     # projection -> tanh, fused as x + x * gate. The projection starts at
     # zero so initialization is exactly the residual EMA + EGA-v4 base.

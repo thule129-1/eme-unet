@@ -2323,6 +2323,69 @@ class ResidualCBAM3x3Attention(nn.Module):
         return x + self.alpha * x * channel_gate * spatial_gate
 
 
+class ResidualFullWidthEMAAttention(nn.Module):
+    """Identity-initialized one-group EMA residual at the U-Net bottleneck.
+
+    Unlike :class:`FourGroupEMAGHPA`, this block does not split channels or
+    apply GHPA's output fusion.  It makes one EMA spatial mask from the full
+    bottleneck width, then uses it only as a residual modulation:
+    ``y = x + alpha * x * mask``.  Thus zero-initialized ``alpha`` makes this
+    an exact no-op at initialization.
+    """
+
+    def __init__(self, channels):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('ResidualFullWidthEMAAttention requires channels > 0')
+        self.channels = channels
+        self.coordinate_conv = nn.Conv2d(channels, channels, kernel_size=1)
+        self.local_conv = nn.Sequential(
+            nn.Conv2d(channels, channels, kernel_size=1),
+            nn.GELU(),
+            nn.Conv2d(
+                channels, channels, kernel_size=3, padding=1, groups=channels,
+            ),
+        )
+        # This matches the per-channel GroupNorm used by the EMA branches.
+        self.ema_norm = nn.GroupNorm(channels, channels)
+        self.alpha = nn.Parameter(torch.zeros(1, channels, 1, 1))
+
+    def forward(self, x):
+        if x.ndim != 4:
+            raise ValueError(
+                'ResidualFullWidthEMAAttention expects a four-dimensional input'
+            )
+        if x.shape[1] != self.channels:
+            raise ValueError(
+                'ResidualFullWidthEMAAttention received an unexpected channel count'
+            )
+
+        batch, channels, height, width = x.shape
+        # EMA coordinate branch: independent height and width gates are
+        # generated from directional global pooling.
+        x_h = x.mean(dim=3, keepdim=True)
+        x_w = x.mean(dim=2, keepdim=True).transpose(2, 3)
+        coordinate_feature = self.coordinate_conv(torch.cat((x_h, x_w), dim=2))
+        gate_h, gate_w = torch.split(coordinate_feature, (height, width), dim=2)
+        x1 = self.ema_norm(
+            x * gate_h.sigmoid() * gate_w.transpose(2, 3).sigmoid()
+        )
+
+        # Full-width local branch and the bidirectional EMA cross-spatial
+        # interaction.  The result is one input-adaptive spatial mask shared
+        # across channels; alpha remains channel-wise.
+        x2 = self.local_conv(x)
+        x11 = torch.softmax(x1.mean(dim=(2, 3)).unsqueeze(1), dim=-1)
+        x12 = x2.reshape(batch, channels, -1)
+        x21 = torch.softmax(x2.mean(dim=(2, 3)).unsqueeze(1), dim=-1)
+        x22 = x1.reshape(batch, channels, -1)
+        mask = torch.sigmoid(
+            torch.matmul(x11, x12).reshape(batch, 1, height, width)
+            + torch.matmul(x21, x22).reshape(batch, 1, height, width)
+        )
+        return x + self.alpha * x * mask
+
+
 class ResidualGlobalFusion(nn.Module):
     """RGF bottleneck modulation with identity initialization.
 
@@ -8044,6 +8107,7 @@ class EGEUNet(nn.Module):
                  use_ega_v4_post_residual_cbam=False,
                  use_bottleneck_residual_channel_attention=False,
                  use_bottleneck_residual_cbam3_attention=False,
+                 use_bottleneck_residual_full_width_ema=False,
                  use_bottleneck_residual_global_fusion=False,
                  use_ega_v4_area_adaptive_residual_router=False,
                  use_ega_v4_size_mask=False,
@@ -8095,6 +8159,9 @@ class EGEUNet(nn.Module):
         )
         self.use_bottleneck_residual_cbam3_attention = (
             use_bottleneck_residual_cbam3_attention
+        )
+        self.use_bottleneck_residual_full_width_ema = (
+            use_bottleneck_residual_full_width_ema
         )
         self.use_bottleneck_residual_global_fusion = (
             use_bottleneck_residual_global_fusion
@@ -8179,6 +8246,7 @@ class EGEUNet(nn.Module):
         bottleneck_attention_variants = sum((
             self.use_bottleneck_residual_channel_attention,
             self.use_bottleneck_residual_cbam3_attention,
+            self.use_bottleneck_residual_full_width_ema,
             self.use_bottleneck_residual_global_fusion,
         ))
         if bottleneck_attention_variants > 1:
@@ -11643,6 +11711,17 @@ class EGEUNet(nn.Module):
                 )
                 self.bottleneck_cbam3_attention.apply(self._init_weights)
             print('Residual CBAM-3x3 attention was used at the H/32 bottleneck')
+        elif self.use_bottleneck_residual_full_width_ema:
+            # This reuses EMA's coordinate/local mask logic over the entire
+            # bottleneck width, but deliberately omits channel grouping and
+            # GHPA fusion. alpha=0 keeps the initial forward identical to
+            # the STAR baseline.
+            with torch.random.fork_rng(devices=[]):
+                self.bottleneck_full_width_ema = ResidualFullWidthEMAAttention(
+                    c_list[5]
+                )
+                self.bottleneck_full_width_ema.apply(self._init_weights)
+            print('Residual full-width one-group EMA was used at the H/32 bottleneck')
         elif self.use_bottleneck_residual_global_fusion:
             # Preserve the paper's RGF formula, but start from the base-model
             # identity. Unlike alpha=0 residual gates, the zero projection
@@ -11966,6 +12045,8 @@ class EGEUNet(nn.Module):
             out = self.bottleneck_channel_attention(out)
         elif self.use_bottleneck_residual_cbam3_attention:
             out = self.bottleneck_cbam3_attention(out)
+        elif self.use_bottleneck_residual_full_width_ema:
+            out = self.bottleneck_full_width_ema(out)
         elif self.use_bottleneck_residual_global_fusion:
             out = self.bottleneck_rgf(out)
         t6 = out
