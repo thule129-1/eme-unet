@@ -811,6 +811,39 @@ class EGAFullDecoderCueAgreement(EGAAgreement):
         self.mask_fusion = full_decoder_mask_fusion
 
 
+class EGAEncoderWidthDecoderCueAgreement(EGAAgreement):
+    """Full-width decoder cue with an encoder-width scalar-mask head.
+
+    The decoder cue is ``PW(C -> C)``. After it is concatenated with the two
+    Laplacian cues, the mask head reduces ``C + 2`` to the current encoder
+    stage width ``C`` before its Conv3x3 emits the one-channel mask.
+    """
+
+    def __init__(self, channels, hidden_channels=None, eps=1e-6,
+                 channelwise_alpha=False):
+        super().__init__(
+            channels,
+            hidden_channels=hidden_channels,
+            eps=eps,
+            channelwise_alpha=channelwise_alpha,
+        )
+        # Preserve normal EGA-v4 initialization outside this ablation while
+        # replacing only the decoder cue and mask head with E's widths.
+        with torch.random.fork_rng(devices=[]):
+            full_decoder_project = nn.Conv2d(
+                channels, channels, kernel_size=1
+            )
+            encoder_width_mask_fusion = nn.Conv2d(
+                channels + 2, channels, kernel_size=1
+            )
+            encoder_width_mask_refine = nn.Conv2d(
+                channels, 1, kernel_size=3, padding=1
+            )
+        self.decoder_project = full_decoder_project
+        self.mask_fusion = encoder_width_mask_fusion
+        self.mask_refine = encoder_width_mask_refine
+
+
 class EGAConcatNorm(EGAAgreement):
     """EGA v4 with channel-first LN immediately after cue concatenation.
 
@@ -7865,6 +7898,7 @@ class EGEUNet(nn.Module):
                  use_ega_v4_pw_gelu_dw_mask=False,
                  use_ega_v4_full_width_mask=False,
                  use_ega_v4_full_decoder_cue_mask=False,
+                 use_ega_v4_full_decoder_cue_encoder_width_mask=False,
                  use_ega_v4_decoder_dw_gelu_pw_mask_context=False,
                  use_ega_v4_concat_norm=False,
                  use_ega_v4_direct_decoder_context=False,
@@ -7931,6 +7965,9 @@ class EGEUNet(nn.Module):
         self.use_ega_v4_full_width_mask = use_ega_v4_full_width_mask
         self.use_ega_v4_full_decoder_cue_mask = (
             use_ega_v4_full_decoder_cue_mask
+        )
+        self.use_ega_v4_full_decoder_cue_encoder_width_mask = (
+            use_ega_v4_full_decoder_cue_encoder_width_mask
         )
         self.use_ega_v4_decoder_dw_gelu_pw_mask_context = (
             use_ega_v4_decoder_dw_gelu_pw_mask_context
@@ -8085,6 +8122,57 @@ class EGEUNet(nn.Module):
             raise ValueError(
                 'use_ega_v4_full_decoder_cue_mask is a standalone EGA v4 '
                 'replacement'
+            )
+        if (self.use_ega_v4_full_decoder_cue_encoder_width_mask
+                and not self.use_ega_v4):
+            raise ValueError(
+                'use_ega_v4_full_decoder_cue_encoder_width_mask requires '
+                'use_ega_v4=True'
+            )
+        if (self.use_ega_v4_full_decoder_cue_encoder_width_mask
+                and self.use_ega_v4_e2_only):
+            raise ValueError(
+                'use_ega_v4_full_decoder_cue_encoder_width_mask requires '
+                'EGA at E1 and E2'
+            )
+        if (self.use_ega_v4_full_decoder_cue_encoder_width_mask
+                and self.use_ega_v4_e3):
+            raise ValueError(
+                'use_ega_v4_full_decoder_cue_encoder_width_mask supports '
+                'E1 and E2 only'
+            )
+        if (self.use_ega_v4_full_decoder_cue_encoder_width_mask
+                and not self.use_ega_v4_channelwise_alpha):
+            raise ValueError(
+                'use_ega_v4_full_decoder_cue_encoder_width_mask requires '
+                'channel-wise alpha'
+            )
+        if (self.use_ega_v4_full_decoder_cue_encoder_width_mask
+                and (self.use_ega_v4_post_residual_cbam
+                     or self.use_ega_v4_area_adaptive_residual_router
+                     or self.use_ega_v4_size_mask
+                     or self.use_ega_v4_three_cue_fusion
+                     or self.use_ega_v4_three_cue_local_fusion
+                     or self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual
+                     or self.use_ega_v4_three_cue_pw_reduce_ln_dw_sigmoid_residual
+                     or self.use_ega_v4_three_cue_pw_gelu_dw_decoder_mask
+                     or self.use_ega_v4_dw_gelu_pw_mask
+                     or self.use_ega_v4_pw_gelu_dw_mask
+                     or self.use_ega_v4_full_width_mask
+                     or self.use_ega_v4_full_decoder_cue_mask
+                     or self.use_ega_v4_decoder_dw_gelu_pw_mask_context
+                     or self.use_ega_v4_concat_norm
+                     or self.use_ega_v4_direct_decoder_context
+                     or self.use_ega_v4_direct_skip_value
+                     or self.use_ega_v4_high_encoder_mask_context
+                     or self.use_ega_v4_high_encoder_full_width_mask
+                     or self.use_ega_v4_high_encoder_decoder_mask_context
+                     or self.use_ega_v4_two_group_mask_q4
+                     or self.use_ega_v4_two_group_mask_c2
+                     or self.use_ega_v4_two_group_encoder_decoder_postmix)):
+            raise ValueError(
+                'use_ega_v4_full_decoder_cue_encoder_width_mask is a '
+                'standalone EGA v4 replacement'
             )
         if (self.use_ega_v4_high_encoder_full_width_mask
                 and not self.use_ega_v4):
@@ -10854,7 +10942,16 @@ class EGEUNet(nn.Module):
             print('EGA v2 was used')
         elif self.use_ega_v4:
             with torch.random.fork_rng(devices=[]):
-                if self.use_ega_v4_full_decoder_cue_mask:
+                if self.use_ega_v4_full_decoder_cue_encoder_width_mask:
+                    self.ega_lite1 = EGAEncoderWidthDecoderCueAgreement(
+                        c_list[0],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                    self.ega_lite2 = EGAEncoderWidthDecoderCueAgreement(
+                        c_list[1],
+                        channelwise_alpha=self.use_ega_v4_channelwise_alpha,
+                    )
+                elif self.use_ega_v4_full_decoder_cue_mask:
                     self.ega_lite1 = EGAFullDecoderCueAgreement(
                         c_list[0],
                         channelwise_alpha=self.use_ega_v4_channelwise_alpha,
@@ -11144,6 +11241,8 @@ class EGEUNet(nn.Module):
                 print('Full-width PWConv-GELU-Conv3x3 EGA mask was used at E1/E2')
             if self.use_ega_v4_full_decoder_cue_mask:
                 print('Full-width decoder-cue EGA was used at E1/E2')
+            if self.use_ega_v4_full_decoder_cue_encoder_width_mask:
+                print('Encoder-width full-decoder-cue EGA was used at E1/E2')
             if self.use_ega_v4_three_cue_local_fusion:
                 print('Three-cue local-fusion EGA was used at E1 and E2')
             if self.use_ega_v4_three_cue_pw_decoder_local_fusion_sigmoid_residual:

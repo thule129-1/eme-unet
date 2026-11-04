@@ -132,6 +132,16 @@ ABLATION_OPTIONS = {
         'use_ega_v4_channelwise_alpha': True,
         'use_ega_v4_full_decoder_cue_mask': True,
     },
+    # Variant E: retain D's full-width PW(decoder) cue, but reduce the
+    # C + 2 concatenated mask channels only to the current encoder width C:
+    # PW(C + 2 -> C) -> GELU -> Conv3x3(C -> 1) -> sigmoid.
+    'four-group-ema-pw-gelu-dw-residual-ega-v4-channelwise-alpha-full-decoder-cue-encoder-width-mask': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_v4': True,
+        'use_ega_v4_channelwise_alpha': True,
+        'use_ega_v4_full_decoder_cue_encoder_width_mask': True,
+    },
     # Variant C: replace STAR's projected decoder mask cue with the next
     # deeper encoder cue (E2 <- t3, E1 <- t2), project it to half the current
     # skip width, then upsample. The mask head keeps the full concat width:
