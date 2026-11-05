@@ -352,16 +352,29 @@ class HardPixelRankLoss(nn.Module):
     For every image, hard foreground pixels are the K lowest predicted lesion
     probabilities and hard background pixels are the K highest ones.  The
     loss enforces every selected foreground score to exceed every selected
-    background score by ``margin``.
+    background score by ``margin``. Optional threshold terms penalize hard
+    foreground scores below 0.5 and hard background scores above 0.5.
     """
-    def __init__(self, k=30, margin=0.3):
+    def __init__(
+            self, k=30, margin=0.3, foreground_threshold_weight=0.0,
+            background_threshold_weight=0.0):
         super().__init__()
         if k < 1:
             raise ValueError('Rank-loss K must be at least one')
         if margin < 0:
             raise ValueError('Rank-loss margin must be non-negative')
+        if foreground_threshold_weight < 0:
+            raise ValueError(
+                'foreground_threshold_weight must be non-negative'
+            )
+        if background_threshold_weight < 0:
+            raise ValueError(
+                'background_threshold_weight must be non-negative'
+            )
         self.k = int(k)
         self.margin = float(margin)
+        self.foreground_threshold_weight = float(foreground_threshold_weight)
+        self.background_threshold_weight = float(background_threshold_weight)
 
     def forward(self, probability, target):
         if probability.shape != target.shape:
@@ -397,7 +410,19 @@ class HardPixelRankLoss(nn.Module):
                 hard_background[:, None] - hard_foreground[None, :]
                 + self.margin
             )
-            image_losses.append(violations.clamp_min(0).mean())
+            pair_loss = violations.clamp_min(0).mean()
+            # delta_fg = delta_bg = 0: the desired absolute threshold is 0.5.
+            # Unlike the pairwise term, these terms calibrate the selected
+            # scores with respect to the threshold used for binary DSC.
+            foreground_threshold_loss = (0.5 - hard_foreground).clamp_min(0)
+            background_threshold_loss = (hard_background - 0.5).clamp_min(0)
+            image_losses.append(
+                pair_loss
+                + self.foreground_threshold_weight
+                * foreground_threshold_loss.mean()
+                + self.background_threshold_weight
+                * background_threshold_loss.mean()
+            )
 
         if not image_losses:
             return probability.new_zeros(())
@@ -921,7 +946,9 @@ class BceExtremeSizeTverskyLoss(nn.Module):
 class GT_BceDiceLoss(nn.Module):
     def __init__(
             self, wb=1, wd=1, boundary_weight=0.0, boundary_radius=1,
-            rank_weight=0.0, rank_k=30, rank_margin=0.3):
+            rank_weight=0.0, rank_k=30, rank_margin=0.3,
+            rank_foreground_threshold_weight=0.0,
+            rank_background_threshold_weight=0.0):
         super(GT_BceDiceLoss, self).__init__()
         if boundary_weight < 0:
             raise ValueError('boundary_weight must be non-negative')
@@ -931,7 +958,12 @@ class GT_BceDiceLoss(nn.Module):
         self.boundary_weight = boundary_weight
         self.boundary_radius = boundary_radius
         self.rank_weight = rank_weight
-        self.rank_loss = HardPixelRankLoss(k=rank_k, margin=rank_margin)
+        self.rank_loss = HardPixelRankLoss(
+            k=rank_k,
+            margin=rank_margin,
+            foreground_threshold_weight=rank_foreground_threshold_weight,
+            background_threshold_weight=rank_background_threshold_weight,
+        )
 
     def forward(self, gt_pre, out, target):
         bcediceloss = self.bcedice(out, target)

@@ -2217,6 +2217,16 @@ def configure_run(config, args):
         config.rank_loss_margin
         if args.rank_loss_margin is None else args.rank_loss_margin
     )
+    config.rank_foreground_threshold_weight = (
+        config.rank_foreground_threshold_weight
+        if args.rank_foreground_threshold_weight is None
+        else args.rank_foreground_threshold_weight
+    )
+    config.rank_background_threshold_weight = (
+        config.rank_background_threshold_weight
+        if args.rank_background_threshold_weight is None
+        else args.rank_background_threshold_weight
+    )
     if not 0.0 <= args.small_lesion_alpha <= 1.0:
         raise ValueError('small_lesion_alpha must be in [0, 1]')
     if not 0.0 <= args.bce_tversky_alpha <= 1.0:
@@ -2235,6 +2245,14 @@ def configure_run(config, args):
         raise ValueError('rank_loss_k must be at least one')
     if config.rank_loss_margin < 0.0:
         raise ValueError('rank_loss_margin must be non-negative')
+    if config.rank_foreground_threshold_weight < 0.0:
+        raise ValueError(
+            'rank_foreground_threshold_weight must be non-negative'
+        )
+    if config.rank_background_threshold_weight < 0.0:
+        raise ValueError(
+            'rank_background_threshold_weight must be non-negative'
+        )
     if (args.no_size_aware_group_balance
             and not args.size_aware_tversky_loss):
         raise ValueError(
@@ -2398,6 +2416,12 @@ def configure_run(config, args):
             rank_weight=config.rank_loss_weight if args.rank_loss else 0.0,
             rank_k=config.rank_loss_k,
             rank_margin=config.rank_loss_margin,
+            rank_foreground_threshold_weight=(
+                config.rank_foreground_threshold_weight
+            ),
+            rank_background_threshold_weight=(
+                config.rank_background_threshold_weight
+            ),
         )
     if args.ghpa_ablation in GHPA_ONLY_ABLATIONS:
         baseline_mismatches = {
@@ -2938,6 +2962,20 @@ if __name__ == '__main__':
     parser.add_argument(
         '--rank-loss-margin', type=float, default=None,
         help='Override rank_loss_margin in config_setting.py.',
+    )
+    parser.add_argument(
+        '--rank-foreground-threshold-weight', type=float, default=None,
+        help=(
+            'Override rank_foreground_threshold_weight in '
+            'config_setting.py.'
+        ),
+    )
+    parser.add_argument(
+        '--rank-background-threshold-weight', type=float, default=None,
+        help=(
+            'Override rank_background_threshold_weight in '
+            'config_setting.py.'
+        ),
     )
     parser.add_argument(
         '--ega-split-sequential-context', action='store_true',
