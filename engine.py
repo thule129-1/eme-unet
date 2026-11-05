@@ -163,6 +163,7 @@ def val_one_epoch(test_loader,
     model.eval()
     preds = []
     gts = []
+    per_image_dice = []
     loss_list = []
     with torch.no_grad():
         for data in tqdm(test_loader):
@@ -173,17 +174,20 @@ def val_one_epoch(test_loader,
             loss = criterion(gt_pre, out, msk)
 
             loss_list.append(loss.item())
-            gts.append(msk.squeeze(1).cpu().detach().numpy())
+            msk = msk.squeeze(1).cpu().detach().numpy()
+            gts.append(msk)
             if type(out) is tuple:
                 out = out[0]
             out = out.squeeze(1).cpu().detach().numpy()
             preds.append(out) 
+            per_image_dice.extend(
+                binary_segmentation_metrics(
+                    prediction, target, threshold=config.threshold
+                )['dice']
+                for prediction, target in zip(out, msk)
+            )
 
-    pixel_dice_per_image = [
-        binary_segmentation_metrics(prediction, target, threshold=config.threshold)['dice']
-        for prediction, target in zip(preds, gts)
-    ]
-    mean_per_image_dice = float(np.mean(pixel_dice_per_image))
+    mean_per_image_dice = float(np.mean(per_image_dice))
     preds = np.array(preds).reshape(-1)
     gts = np.array(gts).reshape(-1)
 

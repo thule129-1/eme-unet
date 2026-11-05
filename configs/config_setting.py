@@ -30,6 +30,12 @@ class setting_config:
     test_split = 'test'
     test_metrics_filename = 'test_per_image_metrics.csv'
 
+    # Rank-loss hyperparameters.  They are used only when train.py receives
+    # --rank-loss; command-line values, when supplied, override these defaults.
+    rank_loss_weight = 0.05
+    rank_loss_k = 30
+    rank_loss_margin = 0.3
+
     criterion = GT_BceDiceLoss(wb=1, wd=1)
 
     pretrained_path = './pre_trained/'

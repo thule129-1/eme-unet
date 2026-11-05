@@ -346,6 +346,64 @@ class BceDiceLoss(nn.Module):
         return loss
 
 
+class HardPixelRankLoss(nn.Module):
+    """Pairwise ranking loss over the hardest foreground/background pixels.
+
+    For every image, hard foreground pixels are the K lowest predicted lesion
+    probabilities and hard background pixels are the K highest ones.  The
+    loss enforces every selected foreground score to exceed every selected
+    background score by ``margin``.
+    """
+    def __init__(self, k=30, margin=0.3):
+        super().__init__()
+        if k < 1:
+            raise ValueError('Rank-loss K must be at least one')
+        if margin < 0:
+            raise ValueError('Rank-loss margin must be non-negative')
+        self.k = int(k)
+        self.margin = float(margin)
+
+    def forward(self, probability, target):
+        if probability.shape != target.shape:
+            raise ValueError(
+                'HardPixelRankLoss requires matching prediction and target shapes'
+            )
+        if probability.ndim < 2:
+            raise ValueError(
+                'HardPixelRankLoss requires batched predictions'
+            )
+
+        scores = probability.flatten(start_dim=1)
+        labels = target.flatten(start_dim=1) >= 0.5
+        image_losses = []
+        for score, label in zip(scores, labels):
+            foreground_scores = score[label]
+            background_scores = score[~label]
+            current_k = min(
+                self.k, foreground_scores.numel(), background_scores.numel()
+            )
+            # Empty foreground/background masks cannot form foreground-vs-
+            # background ranking pairs, so omit them from the batch average.
+            if current_k == 0:
+                continue
+
+            hard_foreground = torch.topk(
+                foreground_scores, current_k, largest=False
+            ).values
+            hard_background = torch.topk(
+                background_scores, current_k, largest=True
+            ).values
+            violations = (
+                hard_background[:, None] - hard_foreground[None, :]
+                + self.margin
+            )
+            image_losses.append(violations.clamp_min(0).mean())
+
+        if not image_losses:
+            return probability.new_zeros(())
+        return torch.stack(image_losses).mean()
+
+
 def soft_mask_boundary(mask, radius=1):
     """Return a differentiable morphological boundary map for a binary mask.
 
@@ -861,20 +919,31 @@ class BceExtremeSizeTverskyLoss(nn.Module):
 
 
 class GT_BceDiceLoss(nn.Module):
-    def __init__(self, wb=1, wd=1, boundary_weight=0.0, boundary_radius=1):
+    def __init__(
+            self, wb=1, wd=1, boundary_weight=0.0, boundary_radius=1,
+            rank_weight=0.0, rank_k=30, rank_margin=0.3):
         super(GT_BceDiceLoss, self).__init__()
         if boundary_weight < 0:
             raise ValueError('boundary_weight must be non-negative')
+        if rank_weight < 0:
+            raise ValueError('rank_weight must be non-negative')
         self.bcedice = BceDiceLoss(wb, wd)
         self.boundary_weight = boundary_weight
         self.boundary_radius = boundary_radius
+        self.rank_weight = rank_weight
+        self.rank_loss = HardPixelRankLoss(k=rank_k, margin=rank_margin)
 
     def forward(self, gt_pre, out, target):
         bcediceloss = self.bcedice(out, target)
         gt_pre5, gt_pre4, gt_pre3, gt_pre2, gt_pre1 = gt_pre
         gt_loss = self.bcedice(gt_pre5, target) * 0.1 + self.bcedice(gt_pre4, target) * 0.2 + self.bcedice(gt_pre3, target) * 0.3 + self.bcedice(gt_pre2, target) * 0.4 + self.bcedice(gt_pre1, target) * 0.5
+        final_rank_loss = (
+            self.rank_loss(out, target)
+            if self.rank_weight > 0.0 else out.new_zeros(())
+        )
+        main_loss = bcediceloss + gt_loss + self.rank_weight * final_rank_loss
         if self.boundary_weight == 0:
-            return bcediceloss + gt_loss
+            return main_loss
 
         # EGA uses only E1/E2 (the H/2 and H/4 skip levels).  Apply boundary
         # supervision to their matching shallow decoder predictions only:
@@ -888,7 +957,7 @@ class GT_BceDiceLoss(nn.Module):
                 soft_mask_boundary(gt_pre2, self.boundary_radius), target_boundary
             )
         )
-        return bcediceloss + gt_loss + self.boundary_weight * boundary_loss
+        return main_loss + self.boundary_weight * boundary_loss
 
 
 class GT_BceFocalTverskyLoss(nn.Module):
@@ -1295,13 +1364,25 @@ class myRandomVerticalFlip:
 
 
 class myRandomRotation:
-    def __init__(self, p=0.5, degree=[0,360]):
-        self.angle = random.uniform(degree[0], degree[1])
+    """Apply a paired random rotation, sampling a new angle per image."""
+
+    def __init__(self, p=0.5, degree=(0.0, 360.0)):
+        if not 0.0 <= p <= 1.0:
+            raise ValueError('Rotation probability must be in [0, 1]')
+        if len(degree) != 2 or degree[0] > degree[1]:
+            raise ValueError('Rotation degree must be an ordered (min, max) pair')
+        self.degree = (float(degree[0]), float(degree[1]))
         self.p = p
+
     def __call__(self, data):
         image, mask = data
-        if random.random() < self.p: return TF.rotate(image,self.angle), TF.rotate(mask,self.angle)
-        else: return image, mask 
+        if random.random() >= self.p:
+            return image, mask
+
+        # Sampling here, rather than in __init__, gives each augmented image
+        # an independent angle while keeping image and mask aligned.
+        angle = random.uniform(*self.degree)
+        return TF.rotate(image, angle), TF.rotate(mask, angle)
 
 
 class myNormalize:

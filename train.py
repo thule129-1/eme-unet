@@ -2204,6 +2204,19 @@ ABLATION_OPTIONS['gsab-cross-3x3-local-shared'] = (
 
 def configure_run(config, args):
     """Apply command-line run settings before configuration is logged."""
+    # Keep experiment defaults in config_setting.py, but retain optional CLI
+    # overrides for one-off ablations.
+    config.rank_loss_weight = (
+        config.rank_loss_weight
+        if args.rank_loss_weight is None else args.rank_loss_weight
+    )
+    config.rank_loss_k = (
+        config.rank_loss_k if args.rank_loss_k is None else args.rank_loss_k
+    )
+    config.rank_loss_margin = (
+        config.rank_loss_margin
+        if args.rank_loss_margin is None else args.rank_loss_margin
+    )
     if not 0.0 <= args.small_lesion_alpha <= 1.0:
         raise ValueError('small_lesion_alpha must be in [0, 1]')
     if not 0.0 <= args.bce_tversky_alpha <= 1.0:
@@ -2216,6 +2229,12 @@ def configure_run(config, args):
         )
     if not 0.0 <= args.small_lesion_tversky_blend_weight <= 1.0:
         raise ValueError('small_lesion_tversky_blend_weight must be in [0, 1]')
+    if config.rank_loss_weight < 0.0:
+        raise ValueError('rank_loss_weight must be non-negative')
+    if config.rank_loss_k < 1:
+        raise ValueError('rank_loss_k must be at least one')
+    if config.rank_loss_margin < 0.0:
+        raise ValueError('rank_loss_margin must be non-negative')
     if (args.no_size_aware_group_balance
             and not args.size_aware_tversky_loss):
         raise ValueError(
@@ -2237,6 +2256,11 @@ def configure_run(config, args):
     if sum(tversky_loss_flags) > 1:
         raise ValueError(
             'Select only one BCE + Tversky loss variant'
+        )
+    if args.rank_loss and any(tversky_loss_flags):
+        raise ValueError(
+            '--rank-loss is implemented for the default BCE + Dice criterion; '
+            'do not combine it with a Tversky-loss variant'
         )
     if (args.ega_split_sequential_context
             and args.ega_split_post_cbam_dilation):
@@ -2366,11 +2390,14 @@ def configure_run(config, args):
             gamma=4 / 3,
             boundary_weight=boundary_weight,
         )
-    elif args.boundary_supervision:
+    elif args.boundary_supervision or args.rank_loss:
         config.criterion = GT_BceDiceLoss(
             wb=1,
             wd=1,
             boundary_weight=boundary_weight,
+            rank_weight=config.rank_loss_weight if args.rank_loss else 0.0,
+            rank_k=config.rank_loss_k,
+            rank_margin=config.rank_loss_margin,
         )
     if args.ghpa_ablation in GHPA_ONLY_ABLATIONS:
         baseline_mismatches = {
@@ -2392,8 +2419,8 @@ def configure_run(config, args):
         }[args.dataset]
 
     if args.dataset is not None:
-        # myRandomRotation samples its fixed angle at construction time.  Seed
-        # before rebuilding transforms so sequential ablations share that angle.
+        # Seed before rebuilding transforms so sequential ablations start from
+        # the same reproducible augmentation sequence.
         random.seed(config.seed)
         config.train_transformer = transforms.Compose([
             myNormalize(args.dataset, train=True),
@@ -2889,6 +2916,28 @@ if __name__ == '__main__':
             'Global weight for --boundary-supervision; defaults to 0.2. '
             'Set to zero to disable its contribution while retaining the flag.'
         ),
+    )
+    parser.add_argument(
+        '--rank-loss', action='store_true',
+        help=(
+            'Add the hard-pixel ranking loss only to the final segmentation '
+            'output. BCE + Dice deep supervision remains unchanged.'
+        ),
+    )
+    parser.add_argument(
+        '--rank-loss-weight', type=float, default=None,
+        help=(
+            'Override rank_loss_weight in config_setting.py when --rank-loss '
+            'is enabled.'
+        ),
+    )
+    parser.add_argument(
+        '--rank-loss-k', type=int, default=None,
+        help='Override rank_loss_k in config_setting.py.',
+    )
+    parser.add_argument(
+        '--rank-loss-margin', type=float, default=None,
+        help='Override rank_loss_margin in config_setting.py.',
     )
     parser.add_argument(
         '--ega-split-sequential-context', action='store_true',
