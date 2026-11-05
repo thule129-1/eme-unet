@@ -112,6 +112,14 @@ ABLATION_OPTIONS = {
         'use_ega_v4': True,
         'use_ega_v4_channelwise_alpha': True,
     },
+    # STAR EGA bridge: replace every GAB with an independent edge-guided
+    # bridge. Each stage receives its same-resolution decoder logit and the
+    # shared input-image Laplacian feature; no EGA-v4 alpha/mask path remains.
+    'star-four-ema-ega-bridge-e1-e5': {
+        'use_four_group_ema_ghpa': True,
+        'use_four_group_ema_ghpa_residual_gates': True,
+        'use_ega_bridge_all_stages': True,
+    },
     # Keep STAR's three EGA-v4 mask cues and residual/value paths, but retain
     # their full concatenated width in the mask head: PW(C_concat -> C_concat)
     # -> GELU -> Conv3x3(C_concat -> 1) -> sigmoid.

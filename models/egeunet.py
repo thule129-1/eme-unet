@@ -2614,6 +2614,88 @@ class SafeCBAM(nn.Module):
         return x * torch.sigmoid(self.spatial(spatial_input))
 
 
+class EdgeGuidedAttentionBridge(nn.Module):
+    """STAR's all-stage EGA bridge.
+
+    The three guidance branches follow the EGA formulation: reverse
+    prediction attention, prediction-boundary attention, and an input-image
+    Laplacian cue.  The feature and spatial-attention heads are deliberately
+    lightweight STAR adaptations:
+
+    ``PW(3C -> C) -> DW3x3 -> BN -> GELU`` and
+    ``DW3x3 -> GELU -> PW(C -> 1) -> BN -> sigmoid``.
+
+    It returns a refined encoder skip, which replaces a GAB output rather
+    than serving as an additional pre-processing step for GAB.
+    """
+
+    def __init__(self, channels):
+        super().__init__()
+        if channels <= 0:
+            raise ValueError('EdgeGuidedAttentionBridge channels must be positive')
+        self.channels = channels
+        self.feature_fusion = nn.Sequential(
+            nn.Conv2d(channels * 3, channels, kernel_size=1),
+            nn.Conv2d(
+                channels, channels, kernel_size=3, padding=1, groups=channels
+            ),
+            nn.BatchNorm2d(channels),
+            nn.GELU(),
+        )
+        self.attention = nn.Sequential(
+            nn.Conv2d(
+                channels, channels, kernel_size=3, padding=1, groups=channels
+            ),
+            nn.GELU(),
+            nn.Conv2d(channels, 1, kernel_size=1),
+            nn.BatchNorm2d(1),
+            nn.Sigmoid(),
+        )
+        self.cbam = SafeCBAM(channels)
+
+    def forward(self, edge_feature, x, pred):
+        if x.ndim != 4 or edge_feature.ndim != 4 or pred.ndim != 4:
+            raise ValueError(
+                'EdgeGuidedAttentionBridge expects four-dimensional tensors'
+            )
+        if x.shape[1] != self.channels:
+            raise ValueError(
+                f'EdgeGuidedAttentionBridge was configured for '
+                f'{self.channels} channels, but received {x.shape[1]}'
+            )
+        if edge_feature.shape[0] != x.shape[0] or pred.shape[0] != x.shape[0]:
+            raise ValueError(
+                'EdgeGuidedAttentionBridge inputs must have the same batch size'
+            )
+        if edge_feature.shape[1] != 1 or pred.shape[1] != 1:
+            raise ValueError(
+                'EdgeGuidedAttentionBridge expects one-channel edge and prediction'
+            )
+        if pred.shape[2:] != x.shape[2:]:
+            raise ValueError(
+                'EdgeGuidedAttentionBridge prediction must match skip size'
+            )
+        if (edge_feature.device != x.device or pred.device != x.device
+                or edge_feature.dtype != x.dtype or pred.dtype != x.dtype):
+            raise ValueError(
+                'EdgeGuidedAttentionBridge inputs must share x device and dtype'
+            )
+
+        prediction = torch.sigmoid(pred)
+        reverse_feature = x * (1.0 - prediction)
+        boundary_feature = x * make_laplace(prediction, 1)
+        image_edge = F.interpolate(
+            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=True
+        )
+        high_frequency_feature = x * image_edge
+
+        fusion_feature = self.feature_fusion(torch.cat((
+            reverse_feature, boundary_feature, high_frequency_feature,
+        ), dim=1))
+        attention_map = self.attention(fusion_feature)
+        return self.cbam(fusion_feature * attention_map + x)
+
+
 class ResidualChannelAttention(nn.Module):
     """Identity-initialized, CBAM-style channel attention residual.
 
@@ -8760,6 +8842,7 @@ class EGEUNet(nn.Module):
                  use_ega_v4_e3=False,
                  use_ega_v4_channelwise_alpha=False,
                  use_ega_v4_post_residual_cbam=False,
+                 use_ega_bridge_all_stages=False,
                  use_bottleneck_residual_channel_attention=False,
                  use_bottleneck_residual_cbam3_attention=False,
                  use_bottleneck_residual_pointwise_spatial_gate=False,
@@ -8819,6 +8902,7 @@ class EGEUNet(nn.Module):
         self.use_ega_v4_e3 = use_ega_v4_e3
         self.use_ega_v4_channelwise_alpha = use_ega_v4_channelwise_alpha
         self.use_ega_v4_post_residual_cbam = use_ega_v4_post_residual_cbam
+        self.use_ega_bridge_all_stages = use_ega_bridge_all_stages
         self.use_bottleneck_residual_channel_attention = (
             use_bottleneck_residual_channel_attention
         )
@@ -9730,6 +9814,24 @@ class EGEUNet(nn.Module):
             )
         if self.use_ega_v2 and self.use_ega_v4:
             raise ValueError('use_ega_v2 and use_ega_v4 cannot be combined')
+        if (self.use_ega_bridge_all_stages
+                and (self.use_ega_v2 or self.use_ega_v4
+                     or self.use_ega_decoder_multidilation_fusion
+                     or self.use_ega_split_replacement
+                     or self.use_simple_xh_xl_fusion
+                     or self.use_decoder_context_gab)):
+            raise ValueError(
+                'use_ega_bridge_all_stages is a standalone replacement for '
+                'GAB1--GAB5 and cannot be combined with another EGA or GAB '
+                'variant'
+            )
+        if self.use_ega_bridge_all_stages and not bridge:
+            raise ValueError('use_ega_bridge_all_stages=True requires bridge=True')
+        if self.use_ega_bridge_all_stages and not gt_ds:
+            raise ValueError(
+                'use_ega_bridge_all_stages=True requires gt_ds=True for '
+                'same-scale decoder predictions'
+            )
         if (self.use_ega_v2
                 and self.use_ega_decoder_multidilation_fusion):
             raise ValueError(
@@ -12024,6 +12126,12 @@ class EGEUNet(nn.Module):
                 make_decoder_context_gabs()
             )
             print('decoder-context group aggregation bridge was used')
+        elif bridge and self.use_ega_bridge_all_stages:
+            # Preserve the ordinary GAB initialization schedule for the
+            # shared STAR encoder/decoder while retaining none of its
+            # parameters.  EGA replaces every bridge at run time.
+            self._gab_rng_shadow = nn.ModuleList(make_gabs())
+            print('GAB1--GAB5 were replaced by all-stage EGA bridges')
         elif (bridge and not self.use_ega_decoder_multidilation_fusion
                 and not self.use_ega_split_replacement):
             self.GAB1, self.GAB2, self.GAB3, self.GAB4, self.GAB5 = make_gabs()
@@ -12187,6 +12295,17 @@ class EGEUNet(nn.Module):
             # final low-pass level needed to construct the second band.
             self.ega_pyramid_level = 3
             print('EGA v2 was used')
+        elif self.use_ega_bridge_all_stages:
+            # EGA is a bridge at every skip: E5 receives d5/p5, then E4
+            # through E1 receive their corresponding same-scale decoder
+            # predictions.  There is no channel-wise residual alpha here.
+            with torch.random.fork_rng(devices=[]):
+                self.ega_bridge1 = EdgeGuidedAttentionBridge(c_list[0])
+                self.ega_bridge2 = EdgeGuidedAttentionBridge(c_list[1])
+                self.ega_bridge3 = EdgeGuidedAttentionBridge(c_list[2])
+                self.ega_bridge4 = EdgeGuidedAttentionBridge(c_list[3])
+                self.ega_bridge5 = EdgeGuidedAttentionBridge(c_list[4])
+            print('All-stage EGA bridges were used in place of GAB1--GAB5')
         elif self.use_ega_v4:
             with torch.random.fork_rng(devices=[]):
                 if self.use_ega_v4_full_decoder_cue_encoder_width_mask:
@@ -12975,7 +13094,10 @@ class EGEUNet(nn.Module):
                 f'channels, but received {x.shape[1]}'
             )
         height, width = x.shape[2:]
-        min_size = 96 if self.use_ega_decoder_multidilation_fusion else 64
+        min_size = 96 if (
+            self.use_ega_decoder_multidilation_fusion
+            or self.use_ega_bridge_all_stages
+        ) else 64
         if (height < min_size or width < min_size
                 or height % 32 != 0 or width % 32 != 0):
             raise ValueError(
@@ -13024,6 +13146,13 @@ class EGEUNet(nn.Module):
             edge_pyramid = make_laplace_pyramid(
                 rgb_to_grayscale(x), level=self.ega_pyramid_level, channels=1
             )
+        elif self.use_ega_bridge_all_stages:
+            self._validate_ega_v4_input(x)
+            # Follow the MEGANet EGA source: one H/2 image feature is shared
+            # by every EGA block and resized only inside the block.
+            ega_edge_feature = make_laplace_pyramid(
+                rgb_to_grayscale(x), level=2, channels=1
+            )[1]
         elif (self.use_ega_v4
                 or self.use_ega_decoder_multidilation_fusion
                 or self.use_ega_split_replacement):
@@ -13117,6 +13246,12 @@ class EGEUNet(nn.Module):
             )
             out5 = self.dilated_decoder_fusion5(out5)
             gt_pre5 = F.interpolate(gt_pre5, scale_factor=32, mode ='bilinear', align_corners=True)
+        elif self.use_ega_bridge_all_stages:
+            gt_pre5 = self.gt_conv1(out5)
+            t5 = self.ega_bridge5(ega_edge_feature, t5, gt_pre5)
+            gt_pre5 = F.interpolate(
+                gt_pre5, scale_factor=32, mode='bilinear', align_corners=True
+            )
         elif self.use_ega_split_replacement:
             # Preserve the baseline H/32 fusion. Its raw p5 both guides GAB5
             # and seeds the first EGA at H/16.
@@ -13146,6 +13281,12 @@ class EGEUNet(nn.Module):
             )
             out4 = self.dilated_decoder_fusion4(out4)
             gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode ='bilinear', align_corners=True)
+        elif self.use_ega_bridge_all_stages:
+            gt_pre4 = self.gt_conv2(out4)
+            t4 = self.ega_bridge4(ega_edge_feature, t4, gt_pre4)
+            gt_pre4 = F.interpolate(
+                gt_pre4, scale_factor=16, mode='bilinear', align_corners=True
+            )
         elif self.use_ega_split_replacement:
             skip4 = self.ega_split4(t4, edge_pyramid[4], gt_pre5)
             out4 = torch.add(out4, skip4)
@@ -13175,6 +13316,12 @@ class EGEUNet(nn.Module):
             )
             out3 = self.dilated_decoder_fusion3(out3)
             gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode ='bilinear', align_corners=True)
+        elif self.use_ega_bridge_all_stages:
+            gt_pre3 = self.gt_conv3(out3)
+            t3 = self.ega_bridge3(ega_edge_feature, t3, gt_pre3)
+            gt_pre3 = F.interpolate(
+                gt_pre3, scale_factor=8, mode='bilinear', align_corners=True
+            )
         elif self.use_ega_split_replacement:
             skip3 = self.ega_split3(t3, edge_pyramid[3], gt_pre4)
             out3 = torch.add(out3, skip3)
@@ -13206,6 +13353,12 @@ class EGEUNet(nn.Module):
             )
             out2 = self.dilated_decoder_fusion2(out2)
             gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode ='bilinear', align_corners=True)
+        elif self.use_ega_bridge_all_stages:
+            gt_pre2 = self.gt_conv4(out2)
+            t2 = self.ega_bridge2(ega_edge_feature, t2, gt_pre2)
+            gt_pre2 = F.interpolate(
+                gt_pre2, scale_factor=4, mode='bilinear', align_corners=True
+            )
         elif self.use_ega_split_replacement:
             skip2 = self.ega_split2(t2, edge_pyramid[2], gt_pre3)
             out2 = torch.add(out2, skip2)
@@ -13276,6 +13429,12 @@ class EGEUNet(nn.Module):
             )
             out1 = self.dilated_decoder_fusion1(out1)
             gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode ='bilinear', align_corners=True)
+        elif self.use_ega_bridge_all_stages:
+            gt_pre1 = self.gt_conv5(out1)
+            t1 = self.ega_bridge1(ega_edge_feature, t1, gt_pre1)
+            gt_pre1 = F.interpolate(
+                gt_pre1, scale_factor=2, mode='bilinear', align_corners=True
+            )
         elif self.use_ega_split_replacement:
             skip1 = self.ega_split1(t1, edge_pyramid[1], gt_pre2)
             out1 = torch.add(out1, skip1)
