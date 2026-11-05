@@ -62,9 +62,9 @@ run_experiment "star_rank_original_k40_margin03" \
     --rank-foreground-threshold-weight 0 \
     --rank-background-threshold-weight 0
 
-# 5. Threshold hinge: fg=0.10, bg=0.025, K=30, margin=0.1.
-run_experiment "star_threshold_hinge_fg01_bg0025_k30_margin01" \
+# 5. Threshold hinge: fg=0.05, bg=0.05, K=30, margin=0.1.
+run_experiment "star_threshold_hinge_fg005_bg005_k30_margin01" \
     --rank-loss-k 30 \
     --rank-loss-margin 0.1 \
-    --rank-foreground-threshold-weight 0.1 \
-    --rank-background-threshold-weight 0.025
+    --rank-foreground-threshold-weight 0.05 \
+    --rank-background-threshold-weight 0.05
