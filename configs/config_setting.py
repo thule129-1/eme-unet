@@ -35,6 +35,9 @@ class setting_config:
     rank_loss_weight = 0.05
     rank_loss_k = 30
     rank_loss_margin = 0.3
+    # Also supervise rank loss at gt_pre1 (the auxiliary head nearest final
+    # output) when enabled.  Its existing deep-supervision weight is 0.5.
+    rank_loss_pre_final = False
     # These terms use delta_fg = delta_bg = 0, so hard foreground/background
     # scores are respectively encouraged above/below the fixed 0.5 threshold.
     rank_foreground_threshold_weight = 0.10

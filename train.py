@@ -2217,6 +2217,8 @@ def configure_run(config, args):
         config.rank_loss_margin
         if args.rank_loss_margin is None else args.rank_loss_margin
     )
+    if args.rank_loss_pre_final is not None:
+        config.rank_loss_pre_final = args.rank_loss_pre_final
     config.rank_foreground_threshold_weight = (
         config.rank_foreground_threshold_weight
         if args.rank_foreground_threshold_weight is None
@@ -2280,6 +2282,8 @@ def configure_run(config, args):
             '--rank-loss is implemented for the default BCE + Dice criterion; '
             'do not combine it with a Tversky-loss variant'
         )
+    if config.rank_loss_pre_final and not args.rank_loss:
+        raise ValueError('--rank-loss-pre-final requires --rank-loss')
     if (args.ega_split_sequential_context
             and args.ega_split_post_cbam_dilation):
         raise ValueError(
@@ -2416,6 +2420,7 @@ def configure_run(config, args):
             rank_weight=config.rank_loss_weight if args.rank_loss else 0.0,
             rank_k=config.rank_loss_k,
             rank_margin=config.rank_loss_margin,
+            rank_pre_final=config.rank_loss_pre_final,
             rank_foreground_threshold_weight=(
                 config.rank_foreground_threshold_weight
             ),
@@ -2944,8 +2949,16 @@ if __name__ == '__main__':
     parser.add_argument(
         '--rank-loss', action='store_true',
         help=(
-            'Add the hard-pixel ranking loss only to the final segmentation '
-            'output. BCE + Dice deep supervision remains unchanged.'
+            'Add the hard-pixel ranking loss to the final segmentation output. '
+            'Use --rank-loss-pre-final to also supervise gt_pre1.'
+        ),
+    )
+    parser.add_argument(
+        '--rank-loss-pre-final', action='store_true', default=None,
+        help=(
+            'Also apply rank loss to gt_pre1, the auxiliary head immediately '
+            'before final output, with its deep-supervision weight of 0.5. '
+            'Overrides rank_loss_pre_final in config_setting.py.'
         ),
     )
     parser.add_argument(

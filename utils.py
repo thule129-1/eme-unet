@@ -947,6 +947,7 @@ class GT_BceDiceLoss(nn.Module):
     def __init__(
             self, wb=1, wd=1, boundary_weight=0.0, boundary_radius=1,
             rank_weight=0.0, rank_k=30, rank_margin=0.3,
+            rank_pre_final=False,
             rank_foreground_threshold_weight=0.0,
             rank_background_threshold_weight=0.0):
         super(GT_BceDiceLoss, self).__init__()
@@ -958,6 +959,7 @@ class GT_BceDiceLoss(nn.Module):
         self.boundary_weight = boundary_weight
         self.boundary_radius = boundary_radius
         self.rank_weight = rank_weight
+        self.rank_pre_final = rank_pre_final
         self.rank_loss = HardPixelRankLoss(
             k=rank_k,
             margin=rank_margin,
@@ -973,7 +975,15 @@ class GT_BceDiceLoss(nn.Module):
             self.rank_loss(out, target)
             if self.rank_weight > 0.0 else out.new_zeros(())
         )
-        main_loss = bcediceloss + gt_loss + self.rank_weight * final_rank_loss
+        pre_final_rank_loss = (
+            self.rank_loss(gt_pre1, target)
+            if self.rank_weight > 0.0 and self.rank_pre_final
+            else out.new_zeros(())
+        )
+        main_loss = (
+            bcediceloss + gt_loss
+            + self.rank_weight * (final_rank_loss + 0.5 * pre_final_rank_loss)
+        )
         if self.boundary_weight == 0:
             return main_loss
 
