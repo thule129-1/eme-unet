@@ -2,9 +2,8 @@
 This is the official code repository for "EGE-UNet: an Efficient Group Enhanced UNet for skin lesion segmentation", which is accpeted by *26th International Conference on Medical Image Computing and Computer Assisted Intervention (MICCAI2023)* as a regular paper!
 
 **0. Main Environments**
-- python 3.8
-- [pytorch 1.8.0](https://download.pytorch.org/whl/cu111/torch-1.8.0%2Bcu111-cp38-cp38-win_amd64.whl)
-- [torchvision 0.9.0](https://download.pytorch.org/whl/cu111/torchvision-0.9.0%2Bcu111-cp38-cp38-linux_x86_64.whl)
+- python 3 and a CUDA-capable PyTorch (`torch`, `torchvision`) matching your GPU; see [pytorch.org](https://pytorch.org/get-started/locally/)
+- other libraries: `pip install -r requirements.txt`
 
 **1. Prepare the dataset.**
 
@@ -28,9 +27,18 @@ This is the official code repository for "EGE-UNet: an Efficient Group Enhanced 
 ```
 cd EGE-UNet
 ```
+Original EGE-UNet (baseline):
 ```
-python train.py
+python train.py --model baseline --dataset isic18 --work-dir results/baseline
 ```
+STAR with threshold-hinge rank loss (selected model):
+```
+python train.py --dataset isic18 --model star \
+  --rank-loss --rank-loss-weight 0.05 --rank-loss-k 30 --rank-loss-margin 0.3 \
+  --rank-foreground-threshold-weight 0.025 --rank-background-threshold-weight 0.025 \
+  --work-dir results/star
+```
+Use a new `--work-dir` for each run; if it already contains `checkpoints/latest.pth`, training resumes from it.
 
 **3. Obtain the outputs.**
-- After trianing, you could obtain the outputs in './results/'
+- After training, you could obtain the outputs in the `--work-dir` you passed (logs, checkpoints, output masks, `test_per_image_metrics.csv`).

@@ -1,0 +1,18 @@
+# Python dependencies for EGE-UNet / STAR.
+#
+# torch and torchvision are NOT listed: install the build that matches the
+# machine's CUDA (the vast.ai PyTorch image already ships one), e.g.
+#   https://pytorch.org/get-started/locally/
+#
+# Versions are intentionally unpinned because the training environment (vast
+# instance) varies.  After a run that works, record the exact versions there:
+#   pip freeze > requirements-lock.txt
+
+numpy
+pillow
+scipy
+scikit-learn
+matplotlib
+tqdm
+timm
+tensorboardX

@@ -12,3 +12,4 @@ reports/*
 *.zip
 .env
 old-results
+experiments
