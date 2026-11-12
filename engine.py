@@ -9,58 +9,6 @@ from sklearn.metrics import confusion_matrix
 from utils import save_imgs
 
 
-def star_preview_auxiliary_loss(model, target, weight):
-    """Supervise Star preview maps with shallow-to-deep scale weighting.
-
-    Maps sharing a resolution are averaged first, so repeated deep 4x4 maps
-    cannot outweigh one shallow map merely because there are more of them.
-    The three resolutions from shallow to deep receive fixed weights
-    0.5, 0.4, and 0.3, respectively; ``weight`` is applied afterward.
-    """
-    if weight <= 0:
-        return target.new_zeros(())
-    root_model = model.module if hasattr(model, 'module') else model
-    if not hasattr(root_model, 'star_preview_logits'):
-        return target.new_zeros(())
-    logits_per_stage = root_model.star_preview_logits()
-    if not logits_per_stage:
-        return target.new_zeros(())
-
-    losses_by_size = {}
-    for logits in logits_per_stage:
-        target_low = F.interpolate(
-            target, size=logits.shape[-2:], mode='area'
-        )
-        probability = torch.sigmoid(logits)
-        intersection = (probability * target_low).sum(dim=(1, 2, 3))
-        denominator = probability.sum(dim=(1, 2, 3)) + target_low.sum(
-            dim=(1, 2, 3)
-        )
-        dice_loss = 1.0 - ((2.0 * intersection + 1.0) / (denominator + 1.0))
-        stage_loss = (
-            F.binary_cross_entropy_with_logits(logits, target_low)
-            + dice_loss.mean()
-        )
-        losses_by_size.setdefault(tuple(logits.shape[-2:]), []).append(stage_loss)
-
-    scale_losses = [
-        (height * width, torch.stack(losses).mean())
-        for (height, width), losses in losses_by_size.items()
-    ]
-    scale_losses.sort(key=lambda item: item[0], reverse=True)
-    scale_weights = (0.5, 0.4, 0.3)
-    if len(scale_losses) != len(scale_weights):
-        raise ValueError(
-            'Star preview supervision expects exactly three spatial scales, '
-            f'but received {len(scale_losses)}: '
-            f'{[area for area, _ in scale_losses]}'
-        )
-    return weight * sum(
-        scale_weight * scale_loss
-        for scale_weight, (_, scale_loss) in zip(scale_weights, scale_losses)
-    )
-
-
 def binary_segmentation_metrics(prediction, target, threshold=0.5):
     """Calculate metrics for one image or one flattened collection of pixels."""
     predicted = np.asarray(prediction) >= threshold
@@ -131,10 +79,6 @@ def train_one_epoch(train_loader,
 
         gt_pre, out = model(images)
         loss = criterion(gt_pre, out, targets)
-        loss = loss + star_preview_auxiliary_loss(
-            model, targets,
-            config.model_config.get('star_preview_loss_weight', 0.0),
-        )
 
         loss.backward()
         optimizer.step()
