@@ -3,7 +3,7 @@ from torch.utils.data import DataLoader
 import timm
 from datasets.dataset import NPY_datasets
 from tensorboardX import SummaryWriter
-from models.egeunet import EGEUNet
+from models.emeunet import EMEUNet
 
 from engine import *
 import os
@@ -195,8 +195,8 @@ def main(config):
 
     print('#----------Prepareing Model----------#')
     model_cfg = config.model_config
-    if config.network == 'egeunet':
-        model = EGEUNet(**model_cfg)
+    if config.network == 'emeunet':
+        model = EMEUNet(**model_cfg)
     else: raise Exception('network in not right!')
     model = model.cuda()
 

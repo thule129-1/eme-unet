@@ -1,4 +1,4 @@
-# Python dependencies for EGE-UNet / STAR.
+# Python dependencies for EME-UNet / STAR.
 #
 # torch and torchvision are NOT listed: install the build that matches the
 # machine's CUDA (the vast.ai PyTorch image already ships one), e.g.

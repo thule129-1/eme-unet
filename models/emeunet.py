@@ -1,4 +1,4 @@
-"""EGE-UNet and the selected STAR variant.
+"""EME-UNet: the EGE-UNet baseline and the selected STAR variant.
 
 Two configurations are supported:
 
@@ -51,19 +51,26 @@ def conv_gauss(img, kernel):
 
 
 def _laplace_upsample(x, channels):
-    """Upsample by two with the Gaussian reconstruction filter."""
-    doubled_width = torch.cat([x, torch.zeros_like(x)], dim=3)
-    doubled_width = doubled_width.view(
-        x.shape[0], x.shape[1], x.shape[2] * 2, x.shape[3]
-    ).permute(0, 1, 3, 2)
-    doubled_height = torch.cat(
-        [doubled_width, torch.zeros_like(doubled_width)], dim=3
-    )
-    doubled_height = doubled_height.view(
-        x.shape[0], x.shape[1], x.shape[3] * 2, x.shape[2] * 2
-    ).permute(0, 1, 3, 2)
+    """Upsample by two with the Gaussian reconstruction filter.
+
+    (B, C, H, W) -> (B, C, 2H, 2W). Step 1 inserts zeros between pixels, step 2
+    smooths the result with a Gaussian so the zeros become interpolated values.
+
+    Example for one 2x3 channel; step 1 gives a 4x6 map (step 2 then fills the
+    zeros with smooth values, keeping the 4x6 shape):
+        [[1, 2, 3],        [[1, 0, 2, 0, 3, 0],
+         [4, 5, 6]]   ->    [0, 0, 0, 0, 0, 0],
+                            [4, 0, 5, 0, 6, 0],
+                            [0, 0, 0, 0, 0, 0]]
+    """
+    batch, num_channels, height, width = x.shape
+    # Zero insertion: put each input pixel at an even (row, col) position of
+    # a map twice as large; every other position stays 0.
+    upsampled = x.new_zeros(batch, num_channels, height * 2, width * 2)
+    upsampled[:, :, ::2, ::2] = x
+    # The Gaussian fills in the zeros; x4 compensates for the 3/4 zeros.
     return conv_gauss(
-        doubled_height, 4 * gauss_kernel(channels, x.device, x.dtype)
+        upsampled, 4 * gauss_kernel(channels, x.device, x.dtype)
     )
 
 
@@ -385,17 +392,19 @@ class EGAAgreement(nn.Module):
             )
         if pred.shape[2:] != x.shape[2:]:
             raise ValueError('EGAAgreement prediction must match encoder feature size')
+        if edge_feature.shape[2:] != x.shape[2:]:
+            raise ValueError(
+                'EGAAgreement edge_feature must match encoder feature size, '
+                f'got {tuple(edge_feature.shape[2:])} vs {tuple(x.shape[2:])}'
+            )
         if any(tensor.device != x.device for tensor in tensors.values()):
             raise ValueError('EGAAgreement inputs must be on the same device')
         if any(tensor.dtype != x.dtype for tensor in tensors.values()):
             raise ValueError('EGAAgreement inputs must have the same dtype')
 
-        edge_map = F.interpolate(
-            edge_feature, size=x.shape[2:], mode='bilinear', align_corners=False
-        )
         pred_prob = torch.sigmoid(pred.detach())
         boundary_map = make_laplace(pred_prob, 1)
-        edge_attention = self._normalize_spatial(torch.abs(edge_map))
+        edge_attention = self._normalize_spatial(torch.abs(edge_feature))
         boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
         decoder_context = self.decoder_project(decoder_feature)
 
@@ -410,10 +419,10 @@ class EGAAgreement(nn.Module):
 
 
 # --------------------------------------------------------------------------
-# EGE-UNet
+# EME-UNet
 # --------------------------------------------------------------------------
-class EGEUNet(nn.Module):
-    """EGE-UNet (baseline) or the STAR variant, selected by the ``use_*`` flags.
+class EMEUNet(nn.Module):
+    """EME-UNet: EGE-UNet (baseline) or the STAR variant, selected by the ``use_*`` flags.
 
     STAR needs all of ``use_four_group_ema_ghpa``,
     ``use_four_group_ema_ghpa_residual_gates``, ``use_ega_v4`` and
@@ -432,10 +441,10 @@ class EGEUNet(nn.Module):
         super().__init__()
         c_list = list(c_list)
         if not bridge:
-            raise ValueError('EGEUNet requires bridge=True')
+            raise ValueError('EMEUNet requires bridge=True')
         if not gt_ds:
             # The GAB needs the deep-supervision mask as input.
-            raise ValueError('EGEUNet requires gt_ds=True')
+            raise ValueError('EMEUNet requires gt_ds=True')
         if use_four_group_ema_ghpa != use_four_group_ema_ghpa_residual_gates:
             raise ValueError(
                 'use_four_group_ema_ghpa and '
@@ -580,10 +589,10 @@ class EGEUNet(nn.Module):
 
     def _validate_ega_v4_input(self, x):
         if x.ndim != 4:
-            raise ValueError(f'EGEUNet expects a 4D input tensor, got {x.ndim}D')
+            raise ValueError(f'EMEUNet expects a 4D input tensor, got {x.ndim}D')
         if x.shape[1] != self.encoder1[0].in_channels:
             raise ValueError(
-                f'EGEUNet was configured for {self.encoder1[0].in_channels} input '
+                f'EMEUNet was configured for {self.encoder1[0].in_channels} input '
                 f'channels, but received {x.shape[1]}'
             )
         height, width = x.shape[2:]

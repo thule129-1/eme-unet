@@ -1,8 +1,8 @@
-# EGE-UNet repository guide
+# EME-UNet repository guide
 
 ## Purpose
 
-This repository implements **EGE-UNet**, a lightweight PyTorch model for
+This repository implements **EME-UNet**, a lightweight PyTorch model for
 binary skin-lesion segmentation.  The training targets are ISIC 2017 and
 ISIC 2018.
 
@@ -22,7 +22,7 @@ All other ablations were removed from the code (they remain in git history).
 
 | Path | Responsibility |
 | --- | --- |
-| `models/egeunet.py` | Baseline EGE-UNet (GHPA, GAB, deep supervision) and STAR (`FourGroupEMAGHPA`, `EGAAgreement`), selected by the `use_*` flags in `model_config`. |
+| `models/emeunet.py` | Baseline EGE-UNet (GHPA, GAB, deep supervision) and STAR (`FourGroupEMAGHPA`, `EGAAgreement`), selected by the `use_*` flags in `model_config`. |
 | `train.py` | Main train → validation → selected-checkpoint → one-shot test workflow. CLI: `--model`, `--rank-loss*`, `--dataset`, `--work-dir`. |
 | `configs/config_setting.py` | Class-level defaults for model, transforms, optimiser, scheduler, data paths, and runtime. |
 | `datasets/dataset.py` | Validates and loads paired RGB images and binary masks from a split. |
@@ -34,7 +34,7 @@ All other ablations were removed from the code (they remain in git history).
 
 ## Core model and defaults
 
-`EGEUNet` receives 3-channel images and produces a one-channel sigmoid mask.
+`EMEUNet` receives 3-channel images and produces a one-channel sigmoid mask.
 The default channels are `[8, 16, 24, 32, 48, 64]`.  Five group-aggregation
 bridges use deeper decoder predictions to refine encoder skip features; five
 auxiliary predictions provide deep supervision.  The default loss is
@@ -132,7 +132,7 @@ Important generated artifacts:
   it instead of starting over; use a fresh `--work-dir` for a new run.
 - Preserve the three-split data contract.  The training script always loads
   `train`, `val`, and `test` and saves test metrics keyed by image ID.
-- Checkpoint architecture must match `models/egeunet.py` exactly.  For
+- Checkpoint architecture must match `models/emeunet.py` exactly.  For
   checkpoints of removed ablations, check out the commit that still has their
   model code.
 - Result folders under `results*/` (including those of removed ablations)
@@ -142,4 +142,4 @@ Important generated artifacts:
 - Do not overwrite user-generated datasets, runs, or checkpoints.  Both split
   tools default to preview mode and use `--apply` for mutations.
 - Add new experiments as small, clearly named options; do not stack ablation
-  flags back into `EGEUNet.__init__` (that is what the cleanup removed).
+  flags back into `EMEUNet.__init__` (that is what the cleanup removed).

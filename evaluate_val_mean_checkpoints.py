@@ -20,7 +20,7 @@ from torchvision import transforms
 from configs.config_setting import setting_config
 from datasets.dataset import NPY_datasets
 from engine import test_one_epoch
-from models.egeunet import EGEUNet
+from models.emeunet import EMEUNet
 from utils import GT_BceDiceLoss, myNormalize, myResize, myToTensor
 
 
@@ -60,7 +60,7 @@ def parse_run_configuration(run_dir: Path) -> tuple[dict, str, int, int, float]:
             model_config = ast.literal_eval(line.split(prefixes["model_config"], 1)[1])
             # Config logging appends a comma after the dictionary.  Python
             # parses ``{...},`` as a one-item tuple, so normalize it back to
-            # the model-configuration dictionary expected by EGEUNet.
+            # the model-configuration dictionary expected by EMEUNet.
             if (
                 isinstance(model_config, tuple)
                 and len(model_config) == 1
@@ -207,7 +207,7 @@ def evaluate_run(run_dir: Path, output_filename: str,
         num_workers=config.num_workers,
         drop_last=False,
     )
-    model = EGEUNet(**config.model_config).to(device)
+    model = EMEUNet(**config.model_config).to(device)
     state_dict = torch.load(
         selected["checkpoint_path"], map_location="cpu", weights_only=True
     )

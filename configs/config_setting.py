@@ -8,7 +8,7 @@ class setting_config:
     the config of training setting.
     """
 
-    network = 'egeunet'
+    network = 'emeunet'
     model_config = {
         'num_classes': 1, 
         'input_channels': 3, 
