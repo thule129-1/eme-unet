@@ -1,9 +1,24 @@
 # EGE-UNet
 This is the official code repository for "EGE-UNet: an Efficient Group Enhanced UNet for skin lesion segmentation", which is accpeted by *26th International Conference on Medical Image Computing and Computer Assisted Intervention (MICCAI2023)* as a regular paper!
 
-**0. Main Environments**
-- python 3 and a CUDA-capable PyTorch (`torch`, `torchvision`) matching your GPU; see [pytorch.org](https://pytorch.org/get-started/locally/)
-- other libraries: `pip install -r requirements.txt`
+**0. Setup the environment**
+
+Requirements: Python 3.11+ (tested with 3.13) and an NVIDIA GPU with CUDA (training and evaluation move the model to CUDA).
+
+```
+# create and activate a virtual environment (from the repository root)
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+
+# install the libraries
+pip install --upgrade pip
+pip install -r requirements.txt
+
+# check that PyTorch sees the GPU (should print True)
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
+
+If it prints `False`, or your driver needs another CUDA build, install `torch==2.13.0` and `torchvision==0.28.0` first with the command from [pytorch.org](https://pytorch.org/get-started/locally/) (choose your CUDA version), then run `pip install -r requirements.txt` again. Run `deactivate` to leave the environment.
 
 **1. Prepare the dataset.**
 

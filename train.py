@@ -21,15 +21,23 @@ warnings.filterwarnings("ignore")
 
 
 # Model presets.  ``baseline`` is the original EGE-UNet (paper GHPA + GAB);
-# ``star`` is the selected STAR model (four-group EMA-GHPA + EGA v4).
+# ``gma`` swaps GHPA for the four-group EMA block (GMA) only; ``egab`` adds the
+# EGA v4 edge gate (EGAB) before GAB1/GAB2 only; ``star`` is the selected
+# model with both.  The TCR loss is independent: it is switched on with
+# --rank-loss and can be combined with any preset.
+GMA_FLAGS = {
+    'use_four_group_ema_ghpa': True,
+    'use_four_group_ema_ghpa_residual_gates': True,
+}
+EGAB_FLAGS = {
+    'use_ega_v4': True,
+    'use_ega_v4_channelwise_alpha': True,
+}
 MODEL_PRESETS = {
     'baseline': {},
-    'star': {
-        'use_four_group_ema_ghpa': True,
-        'use_four_group_ema_ghpa_residual_gates': True,
-        'use_ega_v4': True,
-        'use_ega_v4_channelwise_alpha': True,
-    },
+    'gma': GMA_FLAGS,
+    'egab': EGAB_FLAGS,
+    'star': {**GMA_FLAGS, **EGAB_FLAGS},
 }
 
 
@@ -377,7 +385,9 @@ if __name__ == '__main__':
         '--model', choices=MODEL_PRESETS, default='star',
         help=(
             "'baseline': original EGE-UNet (paper GHPA + GAB). "
-            "'star': four-group EMA-GHPA + EGA v4 (channel-wise alpha)."
+            "'gma': baseline with GHPA replaced by four-group EMA-GHPA. "
+            "'egab': baseline with the EGA v4 edge gate added before GAB. "
+            "'star': both (four-group EMA-GHPA + EGA v4, channel-wise alpha)."
         ),
     )
     parser.add_argument(

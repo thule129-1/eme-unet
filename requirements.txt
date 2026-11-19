@@ -1,18 +1,21 @@
-# Python dependencies for EME-UNet / STAR.
+# Python dependencies for EME-UNet.
+# Tested with Python 3.13 (3.11+ is required by these numpy/scipy versions).
 #
-# torch and torchvision are NOT listed: install the build that matches the
-# machine's CUDA (the vast.ai PyTorch image already ships one), e.g.
-#   https://pytorch.org/get-started/locally/
+#   python3 -m venv .venv && source .venv/bin/activate
+#   pip install -r requirements.txt
 #
-# Versions are intentionally unpinned because the training environment (vast
-# instance) varies.  After a run that works, record the exact versions there:
-#   pip freeze > requirements-lock.txt
+# torch / torchvision: a plain `pip install` pulls the default CUDA build from
+# PyPI.  If your GPU driver needs a different CUDA build, install these two
+# first from https://pytorch.org/get-started/locally/ (keep the versions below),
+# then run `pip install -r requirements.txt`; pip will keep what is installed.
+torch==2.13.0
+torchvision==0.28.0
 
-numpy
-pillow
-scipy
-scikit-learn
-matplotlib
-tqdm
-timm
-tensorboardX
+numpy==2.4.5
+scipy==1.18.0
+scikit-learn==1.9.0
+pillow==12.3.0
+matplotlib==3.11.1
+tqdm==4.67.3
+timm==1.0.28
+tensorboardX==2.6.5
