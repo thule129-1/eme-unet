@@ -3,7 +3,7 @@ from torch.utils.data import DataLoader
 import timm
 from datasets.dataset import NPY_datasets
 from tensorboardX import SummaryWriter
-from models.emeunet import EMEUNet
+from models.emeunet import EMEUNet, MODEL_PRESETS
 
 from engine import *
 import os
@@ -20,25 +20,9 @@ import warnings
 warnings.filterwarnings("ignore")
 
 
-# Model presets.  ``baseline`` is the original EGE-UNet (paper GHPA + GAB);
-# ``gma`` swaps GHPA for the four-group EMA block (GMA) only; ``egab`` adds the
-# EGA v4 edge gate (EGAB) before GAB1/GAB2 only; ``star`` is the selected
-# model with both.  The TCR loss is independent: it is switched on with
-# --rank-loss and can be combined with any preset.
-GMA_FLAGS = {
-    'use_four_group_ema_ghpa': True,
-    'use_four_group_ema_ghpa_residual_gates': True,
-}
-EGAB_FLAGS = {
-    'use_ega_v4': True,
-    'use_ega_v4_channelwise_alpha': True,
-}
-MODEL_PRESETS = {
-    'baseline': {},
-    'gma': GMA_FLAGS,
-    'egab': EGAB_FLAGS,
-    'star': {**GMA_FLAGS, **EGAB_FLAGS},
-}
+# Model presets (``--model``) are defined next to the model, in
+# ``models/emeunet.py``.  The TCR loss is independent of them: it is switched on
+# with --rank-loss and can be combined with any preset.
 
 
 def configure_run(config, args):
@@ -387,7 +371,12 @@ if __name__ == '__main__':
             "'baseline': original EGE-UNet (paper GHPA + GAB). "
             "'gma': baseline with GHPA replaced by four-group EMA-GHPA. "
             "'egab': baseline with the EGA v4 edge gate added before GAB. "
-            "'star': both (four-group EMA-GHPA + EGA v4, channel-wise alpha)."
+            "'star': both (four-group EMA-GHPA + EGA v4, channel-wise alpha). "
+            "Plain U-Net ladder: 'plain' (conv blocks, raw skip), "
+            "'plain_gma' (+GMA), 'plain_gab_egab' (+GAB with EGA v4). "
+            "STAR ablations: 'star_no_gate' (EMA without residual gate), "
+            "'star_direct_value' (EGA residual value = skip), "
+            "'star_no_decoder_context' (EGA mask without decoder feature)."
         ),
     )
     parser.add_argument(

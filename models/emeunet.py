@@ -11,6 +11,21 @@ Two configurations are supported:
   connections are refined by decoder-conditioned edge-guided attention with a
   channel-wise residual alpha.
 
+Reference and ablation switches (all default to the baseline/STAR behaviour):
+
+* ``use_ghpa_blocks=False``: the six GHPA positions are plain 3x3 convolutions.
+* ``use_gab=False``: the group aggregation bridges are removed and the raw
+  encoder skip is added (the plain U-Net skip).  Incompatible with EGA.
+* ``use_four_group_ema_ghpa_no_residual_gate=True`` (EMA on, residual-gate flag
+  off): the EMA block returns ``x * mask`` instead of ``x + alpha * (x * mask)``.
+* ``use_ega_v4_direct_skip_value=True``: EGA residual value is the skip itself
+  (``x``) instead of ``value_project(x)``.
+* ``use_ega_v4_no_decoder_context=True``: the EGA mask is built from the edge
+  and boundary cues only (no decoder-feature projection).
+
+``MODEL_PRESETS`` at the end of this file names the configurations used by
+``train.py --model``: the baseline, the STAR parts, the plain U-Net ladder of
+ablation table A and the "STAR with one detail removed" runs of table D.
 All other experimental variants were removed.  Their code remains in git
 history (see the commit that introduced this file).
 """
@@ -246,11 +261,14 @@ class FourGroupEMAGHPA(nn.Module):
     alpha:  ``y_i = x_i + alpha_i * (x_i * mask_i)``.  The groups are then
     concatenated, normalised and fused by GHPA's depthwise -> GELU ->
     pointwise projection.
+
+    With ``residual_gate=False`` (ablation) the residual and its alpha are
+    dropped and each group is simply reweighted: ``y_i = x_i * mask_i``.
     """
 
     NUM_GROUPS = 4
 
-    def __init__(self, dim_in, dim_out):
+    def __init__(self, dim_in, dim_out, residual_gate=True):
         super().__init__()
         if dim_in % self.NUM_GROUPS != 0:
             raise ValueError(
@@ -259,10 +277,12 @@ class FourGroupEMAGHPA(nn.Module):
         groups = self.NUM_GROUPS
         group_channels = dim_in // groups
         self.num_groups = groups
-        # alpha[i] belongs to EMA group i and starts at the exact identity.
-        self.residual_alpha = nn.Parameter(
-            torch.zeros(groups, group_channels, 1, 1)
-        )
+        self.residual_gate = residual_gate
+        if residual_gate:
+            # alpha[i] belongs to EMA group i and starts at the exact identity.
+            self.residual_alpha = nn.Parameter(
+                torch.zeros(groups, group_channels, 1, 1)
+            )
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
         self.coordinate_convs = nn.ModuleList([
             nn.Conv2d(group_channels, group_channels, kernel_size=1)
@@ -327,9 +347,9 @@ class FourGroupEMAGHPA(nn.Module):
                 self.ema_norms[index],
             )
             masked_group = group * mask
-            reweighted_groups.append(
-                group + self.residual_alpha[index] * masked_group
-            )
+            if self.residual_gate:
+                masked_group = group + self.residual_alpha[index] * masked_group
+            reweighted_groups.append(masked_group)
         fused = self.norm2(torch.cat(reweighted_groups, dim=1))
         return self.ldw(fused)
 
@@ -338,10 +358,17 @@ class FourGroupEMAGHPA(nn.Module):
 # EGA v4: decoder-conditioned edge/boundary agreement gate
 # --------------------------------------------------------------------------
 class EGAAgreement(nn.Module):
-    """Decoder-conditioned edge/boundary agreement gate used by EGA v4."""
+    """Decoder-conditioned edge/boundary agreement gate used by EGA v4.
+
+    Ablation switches: ``direct_skip_value`` uses the skip ``x`` itself as the
+    residual value (no 1x1 ``value_project``); ``use_decoder_context=False``
+    builds the mask from the edge and boundary cues only, so the decoder
+    feature is not used (the predicted boundary still comes from ``pred``).
+    """
 
     def __init__(self, channels, hidden_channels=None, eps=1e-6,
-                 channelwise_alpha=True):
+                 channelwise_alpha=True, direct_skip_value=False,
+                 use_decoder_context=True):
         super().__init__()
         if channels <= 0:
             raise ValueError('EGAAgreement channels must be positive')
@@ -354,14 +381,17 @@ class EGAAgreement(nn.Module):
 
         self.channels = channels
         self.eps = eps
-        self.decoder_project = nn.Conv2d(
-            channels, hidden_channels, kernel_size=1
-        )
-        self.mask_fusion = nn.Conv2d(
-            hidden_channels + 2, hidden_channels, kernel_size=1
-        )
+        self.direct_skip_value = direct_skip_value
+        self.use_decoder_context = use_decoder_context
+        if use_decoder_context:
+            self.decoder_project = nn.Conv2d(
+                channels, hidden_channels, kernel_size=1
+            )
+        fusion_in = (hidden_channels if use_decoder_context else 0) + 2
+        self.mask_fusion = nn.Conv2d(fusion_in, hidden_channels, kernel_size=1)
         self.mask_refine = nn.Conv2d(hidden_channels, 1, kernel_size=3, padding=1)
-        self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
+        if not direct_skip_value:
+            self.value_project = nn.Conv2d(channels, channels, kernel_size=1)
         # The EGA residual begins as an exact identity on the encoder skip.
         alpha_shape = (1, channels, 1, 1) if channelwise_alpha else ()
         self.alpha = nn.Parameter(torch.zeros(alpha_shape))
@@ -406,15 +436,14 @@ class EGAAgreement(nn.Module):
         boundary_map = make_laplace(pred_prob, 1)
         edge_attention = self._normalize_spatial(torch.abs(edge_feature))
         boundary_attention = self._normalize_spatial(torch.abs(boundary_map))
-        decoder_context = self.decoder_project(decoder_feature)
-
-        mask_input = torch.cat(
-            [edge_attention, boundary_attention, decoder_context], dim=1
-        )
+        cues = [edge_attention, boundary_attention]
+        if self.use_decoder_context:
+            cues.append(self.decoder_project(decoder_feature))
+        mask_input = torch.cat(cues, dim=1)
         agreement_mask = torch.sigmoid(
             self.mask_refine(F.gelu(self.mask_fusion(mask_input)))
         )
-        residual_value = self.value_project(x)
+        residual_value = x if self.direct_skip_value else self.value_project(x)
         return x + self.alpha * agreement_mask * residual_value
 
 
@@ -429,6 +458,11 @@ class EMEUNet(nn.Module):
     ``use_ega_v4_channelwise_alpha``.  The flags are kept (rather than a
     single switch) so that the ``model_config`` recorded in the logs of
     earlier STAR runs still builds the same network.
+
+    The EMA flag and the residual-gate flag must be enabled together; the
+    no-gate ablation must be requested explicitly with
+    ``use_four_group_ema_ghpa_no_residual_gate=True`` (EMA on, gates off), so a
+    STAR config that merely forgot the gate flag still fails loudly.
     """
 
     def __init__(self, num_classes=1, input_channels=3,
@@ -437,7 +471,12 @@ class EMEUNet(nn.Module):
                  use_four_group_ema_ghpa=False,
                  use_four_group_ema_ghpa_residual_gates=False,
                  use_ega_v4=False,
-                 use_ega_v4_channelwise_alpha=False):
+                 use_ega_v4_channelwise_alpha=False,
+                 use_ega_v4_direct_skip_value=False,
+                 use_ega_v4_no_decoder_context=False,
+                 use_four_group_ema_ghpa_no_residual_gate=False,
+                 use_ghpa_blocks=True,
+                 use_gab=True):
         super().__init__()
         c_list = list(c_list)
         if not bridge:
@@ -445,12 +484,29 @@ class EMEUNet(nn.Module):
         if not gt_ds:
             # The GAB needs the deep-supervision mask as input.
             raise ValueError('EMEUNet requires gt_ds=True')
-        if use_four_group_ema_ghpa != use_four_group_ema_ghpa_residual_gates:
+        if use_four_group_ema_ghpa_no_residual_gate:
+            if (not use_four_group_ema_ghpa
+                    or use_four_group_ema_ghpa_residual_gates):
+                raise ValueError(
+                    'use_four_group_ema_ghpa_no_residual_gate needs '
+                    'use_four_group_ema_ghpa=True and '
+                    'use_four_group_ema_ghpa_residual_gates=False'
+                )
+        elif use_four_group_ema_ghpa != use_four_group_ema_ghpa_residual_gates:
             raise ValueError(
                 'use_four_group_ema_ghpa and '
                 'use_four_group_ema_ghpa_residual_gates must be enabled '
                 'together'
             )
+        if use_four_group_ema_ghpa and not use_ghpa_blocks:
+            raise ValueError(
+                'use_four_group_ema_ghpa needs use_ghpa_blocks=True'
+            )
+        if use_ega_v4 and not use_gab:
+            raise ValueError('use_ega_v4 needs use_gab=True')
+        if (use_ega_v4_direct_skip_value
+                or use_ega_v4_no_decoder_context) and not use_ega_v4:
+            raise ValueError('EGA ablation flags need use_ega_v4=True')
         if use_ega_v4 != use_ega_v4_channelwise_alpha:
             raise ValueError(
                 'use_ega_v4 and use_ega_v4_channelwise_alpha must be enabled '
@@ -458,6 +514,7 @@ class EMEUNet(nn.Module):
             )
         self.bridge = bridge
         self.gt_ds = gt_ds
+        self.use_gab = use_gab
         self.use_four_group_ema_ghpa = use_four_group_ema_ghpa
         self.use_ega_v4 = use_ega_v4
         self.use_ega_v4_channelwise_alpha = use_ega_v4_channelwise_alpha
@@ -469,6 +526,10 @@ class EMEUNet(nn.Module):
         ema_rng_shadows = {}
 
         def ghpa(dim_in, dim_out):
+            if not use_ghpa_blocks:
+                # Plain 3x3 convolution, as in the first encoder / last
+                # decoder stages (plain U-Net reference).
+                return nn.Conv2d(dim_in, dim_out, 3, stride=1, padding=1)
             if not use_four_group_ema_ghpa:
                 return Grouped_multi_axis_Hadamard_Product_Attention(
                     dim_in, dim_out
@@ -477,7 +538,10 @@ class EMEUNet(nn.Module):
                 dim_in, dim_out
             )
             with torch.random.fork_rng(devices=[]):
-                replacement = FourGroupEMAGHPA(dim_in, dim_out)
+                replacement = FourGroupEMAGHPA(
+                    dim_in, dim_out,
+                    residual_gate=not use_four_group_ema_ghpa_no_residual_gate,
+                )
             ema_rng_shadows[id(replacement)] = reference_shadow
             return replacement
 
@@ -494,12 +558,13 @@ class EMEUNet(nn.Module):
         self.encoder5 = nn.Sequential(ghpa(c_list[3], c_list[4]))
         self.encoder6 = nn.Sequential(ghpa(c_list[4], c_list[5]))
 
-        self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
-        self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
-        self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
-        self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3])
-        self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4])
-        print('group_aggregation_bridge was used')
+        if use_gab:
+            self.GAB1 = group_aggregation_bridge(c_list[1], c_list[0])
+            self.GAB2 = group_aggregation_bridge(c_list[2], c_list[1])
+            self.GAB3 = group_aggregation_bridge(c_list[3], c_list[2])
+            self.GAB4 = group_aggregation_bridge(c_list[4], c_list[3])
+            self.GAB5 = group_aggregation_bridge(c_list[5], c_list[4])
+            print('group_aggregation_bridge was used')
 
         self.gt_conv1 = nn.Sequential(nn.Conv2d(c_list[4], 1, 1))
         self.gt_conv2 = nn.Sequential(nn.Conv2d(c_list[3], 1, 1))
@@ -541,12 +606,13 @@ class EMEUNet(nn.Module):
         # baseline run with the same seed.
         if use_ega_v4:
             with torch.random.fork_rng(devices=[]):
-                self.ega_lite1 = EGAAgreement(
-                    c_list[0], channelwise_alpha=use_ega_v4_channelwise_alpha
+                ega_options = dict(
+                    channelwise_alpha=use_ega_v4_channelwise_alpha,
+                    direct_skip_value=use_ega_v4_direct_skip_value,
+                    use_decoder_context=not use_ega_v4_no_decoder_context,
                 )
-                self.ega_lite2 = EGAAgreement(
-                    c_list[1], channelwise_alpha=use_ega_v4_channelwise_alpha
-                )
+                self.ega_lite1 = EGAAgreement(c_list[0], **ega_options)
+                self.ega_lite2 = EGAAgreement(c_list[1], **ega_options)
             # E1/E2 consume pyramid levels 1/2.
             self.ega_pyramid_level = 3
 
@@ -586,6 +652,12 @@ class EMEUNet(nn.Module):
             self._init_weights(module)
 
         apply_recursively(self)
+
+    def _bridge(self, index, high, low, mask):
+        """GAB skip fusion, or the raw skip feature when GAB is disabled."""
+        if not self.use_gab:
+            return low
+        return getattr(self, f'GAB{index}')(high, low, mask)
 
     def _validate_ega_v4_input(self, x):
         if x.ndim != 4:
@@ -631,19 +703,19 @@ class EMEUNet(nn.Module):
 
         out5 = F.gelu(self.dbn1(self.decoder1(out))) # b, c4, H/32, W/32
         gt_pre5 = self.gt_conv1(out5)
-        t5 = self.GAB5(t6, t5, gt_pre5)
+        t5 = self._bridge(5, t6, t5, gt_pre5)
         gt_pre5 = F.interpolate(gt_pre5, scale_factor=32, mode='bilinear', align_corners=True)
         out5 = torch.add(out5, t5) # b, c4, H/32, W/32
 
         out4 = F.gelu(F.interpolate(self.dbn2(self.decoder2(out5)), scale_factor=(2,2), mode='bilinear', align_corners=True)) # b, c3, H/16, W/16
         gt_pre4 = self.gt_conv2(out4)
-        t4 = self.GAB4(t5, t4, gt_pre4)
+        t4 = self._bridge(4, t5, t4, gt_pre4)
         gt_pre4 = F.interpolate(gt_pre4, scale_factor=16, mode='bilinear', align_corners=True)
         out4 = torch.add(out4, t4) # b, c3, H/16, W/16
 
         out3 = F.gelu(F.interpolate(self.dbn3(self.decoder3(out4)), scale_factor=(2,2), mode='bilinear', align_corners=True)) # b, c2, H/8, W/8
         gt_pre3 = self.gt_conv3(out3)
-        t3 = self.GAB3(t4, t3, gt_pre3)
+        t3 = self._bridge(3, t4, t3, gt_pre3)
         gt_pre3 = F.interpolate(gt_pre3, scale_factor=8, mode='bilinear', align_corners=True)
         out3 = torch.add(out3, t3) # b, c2, H/8, W/8
 
@@ -651,7 +723,7 @@ class EMEUNet(nn.Module):
         gt_pre2 = self.gt_conv4(out2)
         if self.use_ega_v4:
             t2 = self.ega_lite2(t2, edge_pyramid[2], gt_pre2, out2)
-        t2 = self.GAB2(t3, t2, gt_pre2)
+        t2 = self._bridge(2, t3, t2, gt_pre2)
         gt_pre2 = F.interpolate(gt_pre2, scale_factor=4, mode='bilinear', align_corners=True)
         out2 = torch.add(out2, t2) # b, c1, H/4, W/4
 
@@ -659,10 +731,49 @@ class EMEUNet(nn.Module):
         gt_pre1 = self.gt_conv5(out1)
         if self.use_ega_v4:
             t1 = self.ega_lite1(t1, edge_pyramid[1], gt_pre1, out1)
-        t1 = self.GAB1(t2, t1, gt_pre1)
+        t1 = self._bridge(1, t2, t1, gt_pre1)
         gt_pre1 = F.interpolate(gt_pre1, scale_factor=2, mode='bilinear', align_corners=True)
         out1 = torch.add(out1, t1) # b, c0, H/2, W/2
 
         out0 = F.interpolate(self.final(out1), scale_factor=(2,2), mode='bilinear', align_corners=True) # b, num_class, H, W
 
         return (torch.sigmoid(gt_pre5), torch.sigmoid(gt_pre4), torch.sigmoid(gt_pre3), torch.sigmoid(gt_pre2), torch.sigmoid(gt_pre1)), torch.sigmoid(out0)
+
+
+# --------------------------------------------------------------------------
+# Presets used by ``train.py --model``
+# --------------------------------------------------------------------------
+# ``baseline`` is the original EGE-UNet (paper GHPA + GAB); ``gma`` swaps GHPA
+# for the four-group EMA block (GMA) only; ``egab`` adds the EGA v4 edge guide
+# (EGAB) before GAB1/GAB2 only; ``star`` is the selected model with both.
+# ``plain*`` build the plain U-Net ladder (conv blocks instead of GHPA, raw
+# skip instead of GAB) and ``star_*`` remove one design detail from STAR.
+GMA_FLAGS = {
+    'use_four_group_ema_ghpa': True,
+    'use_four_group_ema_ghpa_residual_gates': True,
+}
+EGAB_FLAGS = {
+    'use_ega_v4': True,
+    'use_ega_v4_channelwise_alpha': True,
+}
+STAR_FLAGS = {**GMA_FLAGS, **EGAB_FLAGS}
+MODEL_PRESETS = {
+    'baseline': {},
+    'gma': GMA_FLAGS,
+    'egab': EGAB_FLAGS,
+    'star': STAR_FLAGS,
+    # Plain U-Net ladder (ablation table A).
+    'plain': {'use_ghpa_blocks': False, 'use_gab': False},
+    'plain_gma': {**GMA_FLAGS, 'use_gab': False},
+    'plain_gab_egab': {**EGAB_FLAGS, 'use_ghpa_blocks': False},
+    # STAR with one design detail removed (ablation table D).
+    'star_no_gate': {
+        **STAR_FLAGS,
+        'use_four_group_ema_ghpa_residual_gates': False,
+        'use_four_group_ema_ghpa_no_residual_gate': True,
+    },
+    'star_direct_value': {**STAR_FLAGS, 'use_ega_v4_direct_skip_value': True},
+    'star_no_decoder_context': {
+        **STAR_FLAGS, 'use_ega_v4_no_decoder_context': True,
+    },
+}

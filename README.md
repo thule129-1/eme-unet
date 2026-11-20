@@ -53,6 +53,9 @@ python train.py --dataset isic18 --model star \
   --rank-foreground-threshold-weight 0.025 --rank-background-threshold-weight 0.025 \
   --work-dir results/star
 ```
+Ablation runs (plain U-Net ladder and STAR with one detail removed) are in
+`scripts/run_ablation_tables.sh`; the presets are listed in `python train.py --help`.
+
 Use a new `--work-dir` for each run; if it already contains `checkpoints/latest.pth`, training resumes from it.
 
 **3. Obtain the outputs.**

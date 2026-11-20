@@ -16,13 +16,15 @@ Two models are kept in the code:
   threshold-hinge rank loss (`--rank-loss`), i.e. the run
   `star_threshold_hinge_fg0025_bg0025_k30_margin03`.
 
-All other ablations were removed from the code (they remain in git history).
+The ablation tables A (plain U-Net ladder) and D (STAR with one detail
+removed) are kept as presets of the same model; all other ablations were
+removed from the code (they remain in git history).
 
 ## Repository map
 
 | Path | Responsibility |
 | --- | --- |
-| `models/emeunet.py` | Baseline EGE-UNet (GHPA, GAB, deep supervision) and STAR (`FourGroupEMAGHPA`, `EGAAgreement`), selected by the `use_*` flags in `model_config`. |
+| `models/emeunet.py` | Baseline EGE-UNet (GHPA, GAB, deep supervision) and STAR (`FourGroupEMAGHPA`, `EGAAgreement`), selected by the `use_*` flags in `model_config`; `MODEL_PRESETS` names the flag sets behind `--model`. |
 | `train.py` | Main train → validation → selected-checkpoint → one-shot test workflow. CLI: `--model`, `--rank-loss*`, `--dataset`, `--work-dir`. |
 | `configs/config_setting.py` | Class-level defaults for model, transforms, optimiser, scheduler, data paths, and runtime. |
 | `datasets/dataset.py` | Validates and loads paired RGB images and binary masks from a split. |
@@ -44,8 +46,13 @@ on the final output.
 
 `--model` only sets `model_config` flags: `baseline` sets none;
 `star` sets `use_four_group_ema_ghpa`, `use_four_group_ema_ghpa_residual_gates`,
-`use_ega_v4` and `use_ega_v4_channelwise_alpha` (they must be enabled in
-pairs).  STAR keeps every shared tensor seed-aligned with the baseline: the
+`use_ega_v4` and `use_ega_v4_channelwise_alpha` (EGA flags must be enabled in
+pairs, and so are the EMA and residual-gate flags).  Ablation presets
+(`scripts/run_ablation_tables.sh`): `plain`, `plain_gma`, `plain_gab_egab`
+(plain U-Net ladder: `use_ghpa_blocks=False` / `use_gab=False`) and
+`star_no_gate` (needs the explicit
+`use_four_group_ema_ghpa_no_residual_gate`), `star_direct_value`,
+`star_no_decoder_context` (STAR with one detail removed).  STAR keeps every shared tensor seed-aligned with the baseline: the
 EMA blocks and EGA modules are built in forked RNG streams.  Input height and
 width must be multiples of 32 and at least 64 when EGA is on.
 
@@ -141,5 +148,9 @@ Important generated artifacts:
   because their `model_config` uses removed flags.
 - Do not overwrite user-generated datasets, runs, or checkpoints.  Both split
   tools default to preview mode and use `--apply` for mutations.
-- Add new experiments as small, clearly named options; do not stack ablation
-  flags back into `EMEUNet.__init__` (that is what the cleanup removed).
+- Add new experiments as small, clearly named options.  Flags in
+  `EMEUNet.__init__` are allowed only for the ablations of tables A and D
+  (each with a name in `MODEL_PRESETS` and a check in
+  `tests/test_model_presets.py`); do not stack other experimental flags back
+  into it (that is what the cleanup removed).
+- Run `python -m unittest discover -s tests` after changing `models/emeunet.py`.
