@@ -89,7 +89,7 @@ def parse_run_configuration(run_dir: Path) -> tuple[dict, str, int, int, float]:
     ]
     if missing:
         raise ValueError(f"Could not read {', '.join(missing)} from {log_path}")
-    if dataset not in {"isic17", "isic18"}:
+    if dataset not in {"isic16", "isic17", "isic18"}:
         raise ValueError(f"Unsupported dataset in {log_path}: {dataset}")
 
     return model_config, dataset, input_height, input_width, threshold
@@ -147,6 +147,7 @@ def build_config(dataset: str, input_height: int, input_width: int,
     config = setting_config()
     config.datasets = dataset
     config.data_path = {
+        "isic16": "./data/isic2016/",
         "isic17": "./data/isic2017/",
         "isic18": "./data/isic2018/",
     }[dataset]
