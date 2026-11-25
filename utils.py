@@ -498,6 +498,13 @@ class myNormalize:
             else:
                 self.mean = 148.429
                 self.std = 25.748
+        elif data_name == 'isic16':
+            if train:
+                self.mean = 164.279
+                self.std = 29.910
+            else:
+                self.mean = 164.808
+                self.std = 30.965
         elif data_name == 'isic18_82':
             if train:
                 self.mean = 156.2899

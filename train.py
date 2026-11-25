@@ -90,6 +90,7 @@ def configure_run(config, args):
     if args.dataset is not None:
         config.datasets = args.dataset
         config.data_path = {
+            'isic16': './data/isic2016/',
             'isic17': './data/isic2017/',
             'isic18': './data/isic2018/',
         }[args.dataset]
@@ -424,7 +425,7 @@ if __name__ == '__main__':
         ),
     )
     parser.add_argument(
-        '--dataset', choices=('isic17', 'isic18'),
+        '--dataset', choices=('isic16', 'isic17', 'isic18'),
         help='Override the dataset configured in config_setting.py.',
     )
     parser.add_argument(
