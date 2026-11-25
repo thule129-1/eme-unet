@@ -24,12 +24,14 @@ def binary_segmentation_metrics(prediction, target, threshold=0.5):
     positive_count = tp + fn
     negative_count = tn + fp
     pixel_count = tp + tn + fp + fn
+    predicted_count = tp + fp
 
     return {
         'dice': 1.0 if dice_denominator == 0 else (2 * tp) / dice_denominator,
         'iou': 1.0 if iou_denominator == 0 else tp / iou_denominator,
         'accuracy': 0.0 if pixel_count == 0 else (tp + tn) / pixel_count,
         'sensitivity': 1.0 if positive_count == 0 else tp / positive_count,
+        'precision': (1.0 if positive_count == 0 else 0.0) if predicted_count == 0 else tp / predicted_count,
         'specificity': 1.0 if negative_count == 0 else tn / negative_count,
         'tp': tp,
         'tn': tn,
@@ -42,7 +44,7 @@ def write_per_image_metrics(rows, output_path):
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = [
-        'image_id', 'dice', 'iou', 'accuracy', 'sensitivity', 'specificity'
+        'image_id', 'dice', 'iou', 'accuracy', 'sensitivity', 'specificity', 'precision'
     ]
     with output_path.open('w', newline='', encoding='utf-8') as file:
         writer = csv.DictWriter(file, fieldnames=fieldnames)
@@ -108,6 +110,7 @@ def val_one_epoch(test_loader,
     preds = []
     gts = []
     per_image_dice = []
+    per_image_iou = []
     loss_list = []
     with torch.no_grad():
         for data in tqdm(test_loader):
@@ -124,14 +127,16 @@ def val_one_epoch(test_loader,
                 out = out[0]
             out = out.squeeze(1).cpu().detach().numpy()
             preds.append(out) 
-            per_image_dice.extend(
-                binary_segmentation_metrics(
+            for prediction, target in zip(out, msk):
+                metrics = binary_segmentation_metrics(
                     prediction, target, threshold=config.threshold
-                )['dice']
-                for prediction, target in zip(out, msk)
-            )
+                )
+                per_image_dice.append(metrics['dice'])
+                per_image_iou.append(metrics['iou'])
 
     mean_per_image_dice = float(np.mean(per_image_dice))
+    # mIoU is the mean of the per-image IoU, like the Dice score we report.
+    miou = float(np.mean(per_image_iou))
     preds = np.array(preds).reshape(-1)
     gts = np.array(gts).reshape(-1)
 
@@ -145,10 +150,10 @@ def val_one_epoch(test_loader,
     sensitivity = float(TP) / float(TP + FN) if float(TP + FN) != 0 else 0
     specificity = float(TN) / float(TN + FP) if float(TN + FP) != 0 else 0
     f1_or_dsc = float(2 * TP) / float(2 * TP + FP + FN) if float(2 * TP + FP + FN) != 0 else 0
-    miou = float(TP) / float(TP + FP + FN) if float(TP + FP + FN) != 0 else 0
+    pixel_iou = float(TP) / float(TP + FP + FN) if float(TP + FP + FN) != 0 else 0
 
     if epoch % config.val_interval == 0:
-        log_info = f'val epoch: {epoch}, loss: {np.mean(loss_list):.4f}, miou: {miou}, f1_or_dsc: {f1_or_dsc}, accuracy: {accuracy}, \
+        log_info = f'val epoch: {epoch}, loss: {np.mean(loss_list):.4f}, miou: {miou}, pixel_iou: {pixel_iou}, f1_or_dsc: {f1_or_dsc}, accuracy: {accuracy}, \
                 specificity: {specificity}, sensitivity: {sensitivity}, mean_per_image_dice: {mean_per_image_dice}, confusion_matrix: {confusion}'
         print(log_info)
         logger.info(log_info)
@@ -162,6 +167,8 @@ def val_one_epoch(test_loader,
         'loss': float(np.mean(loss_list)),
         'pixel_dsc': f1_or_dsc,
         'mean_per_image_dsc': mean_per_image_dice,
+        'miou': miou,
+        'pixel_iou': pixel_iou,
     }
 
 
@@ -225,13 +232,15 @@ def test_one_epoch(test_loader,
         sensitivity = float(TP) / float(TP + FN) if float(TP + FN) != 0 else 0
         specificity = float(TN) / float(TN + FP) if float(TN + FP) != 0 else 0
         f1_or_dsc = float(2 * TP) / float(2 * TP + FP + FN) if float(2 * TP + FP + FN) != 0 else 0
-        miou = float(TP) / float(TP + FP + FN) if float(TP + FP + FN) != 0 else 0
+        pixel_iou = float(TP) / float(TP + FP + FN) if float(TP + FP + FN) != 0 else 0
+        # mIoU is the mean of the per-image IoU, like the Dice score we report.
+        miou = float(np.mean([row['iou'] for row in per_image_rows]))
 
         if test_data_name is not None:
             log_info = f'test_datasets_name: {test_data_name}'
             print(log_info)
             logger.info(log_info)
-        log_info = f'test of {model_name}, loss: {np.mean(loss_list):.4f},miou: {miou}, f1_or_dsc: {f1_or_dsc}, accuracy: {accuracy}, \
+        log_info = f'test of {model_name}, loss: {np.mean(loss_list):.4f},miou: {miou}, pixel_iou: {pixel_iou}, f1_or_dsc: {f1_or_dsc}, accuracy: {accuracy}, \
                 specificity: {specificity}, sensitivity: {sensitivity}, confusion_matrix: {confusion}'
         print(log_info)
         logger.info(log_info)
@@ -250,6 +259,7 @@ def test_one_epoch(test_loader,
     return {
         'loss': float(np.mean(loss_list)),
         'miou': miou,
+        'pixel_iou': pixel_iou,
         'dsc': f1_or_dsc,
         'accuracy': accuracy,
         'specificity': specificity,

@@ -28,7 +28,7 @@ removed from the code (they remain in git history).
 | `train.py` | Main train → validation → selected-checkpoint → one-shot test workflow. CLI: `--model`, `--rank-loss*`, `--dataset`, `--work-dir`. |
 | `configs/config_setting.py` | Class-level defaults for model, transforms, optimiser, scheduler, data paths, and runtime. |
 | `datasets/dataset.py` | Validates and loads paired RGB images and binary masks from a split. |
-| `engine.py` | Epoch loops, pooled and per-image metrics, output-image saving. |
+| `engine.py` | Epoch loops, per-image and pooled metrics, output-image saving.  Reported mIoU is the mean of the per-image IoU (like DSC); the pooled IoU is logged as `pixel_iou`. |
 | `utils.py` | BCE/Dice and rank losses, transforms, logging, optimiser/scheduler builders, and image helpers. |
 | `evaluate_val_mean_checkpoints.py` | Re-evaluates retained candidates selected by validation mean per-image Dice. |
 | `significance_test.py` | Paired t-test or Wilcoxon test for two per-image CSV metric files. |
@@ -126,7 +126,8 @@ Important generated artifacts:
 - `checkpoints/best-epoch*.pth`: final selected model-only state dict.
 - `candidate_validation_metrics.csv`: retained candidate scores and paths.
 - `test_per_image_metrics.csv`: per-image test Dice, IoU, accuracy,
-  sensitivity, and specificity.
+  sensitivity, and specificity.  mIoU and DSC in the paper are the means of
+  the `iou` and `dice` columns.
 
 ## Development notes
 
