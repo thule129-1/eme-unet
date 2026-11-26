@@ -268,19 +268,30 @@ class FourGroupEMAGHPA(nn.Module):
 
     NUM_GROUPS = 4
 
-    def __init__(self, dim_in, dim_out, residual_gate=True):
+    def __init__(self, dim_in, dim_out, residual_gate=True,
+                 local_feature=False):
         super().__init__()
         if dim_in % self.NUM_GROUPS != 0:
             raise ValueError(
                 f'dim_in must be divisible by {self.NUM_GROUPS}, got {dim_in}'
             )
+        if local_feature and not residual_gate:
+            raise ValueError('local_feature needs residual_gate=True')
         groups = self.NUM_GROUPS
         group_channels = dim_in // groups
         self.num_groups = groups
         self.residual_gate = residual_gate
+        self.local_feature = local_feature
         if residual_gate:
             # alpha[i] belongs to EMA group i and starts at the exact identity.
             self.residual_alpha = nn.Parameter(
+                torch.zeros(groups, group_channels, 1, 1)
+            )
+        if local_feature:
+            # beta[i] scales the local branch (pointwise -> GELU -> depthwise
+            # 3x3) output of group i; zero-initialised, so the block starts
+            # as the same identity as without the feature path.
+            self.local_beta = nn.Parameter(
                 torch.zeros(groups, group_channels, 1, 1)
             )
         self.norm1 = LayerNorm(dim_in, eps=1e-6, data_format='channels_first')
@@ -336,19 +347,24 @@ class FourGroupEMAGHPA(nn.Module):
         interaction_2 = torch.matmul(x21, x22).reshape(
             batch, 1, height, width
         )
-        return (interaction_1 + interaction_2).sigmoid()
+        return (interaction_1 + interaction_2).sigmoid(), x2
 
     def forward(self, x):
         groups = torch.chunk(self.norm1(x), self.num_groups, dim=1)
         reweighted_groups = []
         for index, group in enumerate(groups):
-            mask = self._ema_mask(
+            mask, local_feature = self._ema_mask(
                 group, self.coordinate_convs[index], self.local_convs[index],
                 self.ema_norms[index],
             )
             masked_group = group * mask
             if self.residual_gate:
                 masked_group = group + self.residual_alpha[index] * masked_group
+            if self.local_feature:
+                # Reuse the local branch already computed for the mask.
+                masked_group = (
+                    masked_group + self.local_beta[index] * local_feature
+                )
             reweighted_groups.append(masked_group)
         fused = self.norm2(torch.cat(reweighted_groups, dim=1))
         return self.ldw(fused)
@@ -475,10 +491,18 @@ class EMEUNet(nn.Module):
                  use_ega_v4_direct_skip_value=False,
                  use_ega_v4_no_decoder_context=False,
                  use_four_group_ema_ghpa_no_residual_gate=False,
+                 use_four_group_ema_ghpa_local_feature=False,
                  use_ghpa_blocks=True,
                  use_gab=True):
         super().__init__()
         c_list = list(c_list)
+        if use_four_group_ema_ghpa_local_feature and not (
+                use_four_group_ema_ghpa
+                and use_four_group_ema_ghpa_residual_gates):
+            raise ValueError(
+                'use_four_group_ema_ghpa_local_feature needs '
+                'use_four_group_ema_ghpa and its residual gates'
+            )
         if not bridge:
             raise ValueError('EMEUNet requires bridge=True')
         if not gt_ds:
@@ -541,6 +565,7 @@ class EMEUNet(nn.Module):
                 replacement = FourGroupEMAGHPA(
                     dim_in, dim_out,
                     residual_gate=not use_four_group_ema_ghpa_no_residual_gate,
+                    local_feature=use_four_group_ema_ghpa_local_feature,
                 )
             ema_rng_shadows[id(replacement)] = reference_shadow
             return replacement
@@ -771,6 +796,11 @@ MODEL_PRESETS = {
         **STAR_FLAGS,
         'use_four_group_ema_ghpa_residual_gates': False,
         'use_four_group_ema_ghpa_no_residual_gate': True,
+    },
+    # STAR + channel-wise beta on the local branch of every GMA group:
+    # y_i = x_i + alpha_i * (x_i * mask_i) + beta_i * local_i(x_i).
+    'star_local_feature': {
+        **STAR_FLAGS, 'use_four_group_ema_ghpa_local_feature': True,
     },
     'star_direct_value': {**STAR_FLAGS, 'use_ega_v4_direct_skip_value': True},
     'star_no_decoder_context': {
