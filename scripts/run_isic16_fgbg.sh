@@ -27,6 +27,14 @@
 set -u
 cd "$(dirname "$0")/.."
 
+# Only one copy of this script may run at a time: two copies share the same
+# work dirs and corrupt each other's checkpoints (and train the same run twice).
+LOCK="${TMPDIR:-/tmp}/run_isic16_fgbg.lock"
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "Another run_isic16_fgbg.sh is already running (lock: $LOCK). Exiting."; exit 1
+fi
+
 OUT=results
 DEFAULT_RUNS=("0 0" "0.025 0" "0 0.025" "0.1 0.025" "0.025 0.05" "0.025 0.01" "0.01 0.025" "0.05 0.025")
 
