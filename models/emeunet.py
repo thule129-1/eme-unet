@@ -269,7 +269,7 @@ class FourGroupEMAGHPA(nn.Module):
     NUM_GROUPS = 4
 
     def __init__(self, dim_in, dim_out, residual_gate=True,
-                 local_feature=False):
+                 local_feature=False, local_feature_dw_first=False):
         super().__init__()
         if dim_in % self.NUM_GROUPS != 0:
             raise ValueError(
@@ -277,6 +277,9 @@ class FourGroupEMAGHPA(nn.Module):
             )
         if local_feature and not residual_gate:
             raise ValueError('local_feature needs residual_gate=True')
+        if local_feature_dw_first and not local_feature:
+            raise ValueError('local_feature_dw_first needs local_feature=True')
+        self.local_feature_dw_first = local_feature_dw_first
         groups = self.NUM_GROUPS
         group_channels = dim_in // groups
         self.num_groups = groups
@@ -320,6 +323,19 @@ class FourGroupEMAGHPA(nn.Module):
             nn.GELU(),
             nn.Conv2d(dim_in, dim_out, kernel_size=1),
         )
+        if local_feature_dw_first:
+            # Separate feature branch per group (not shared with the mask):
+            # depthwise 3x3 -> GELU -> pointwise, the reverse of local_convs.
+            # Built last so every other weight keeps STAR's initial values.
+            self.feature_convs = nn.ModuleList([
+                nn.Sequential(
+                    nn.Conv2d(group_channels, group_channels, kernel_size=3,
+                              padding=1, groups=group_channels),
+                    nn.GELU(),
+                    nn.Conv2d(group_channels, group_channels, kernel_size=1),
+                )
+                for _ in range(groups)
+            ])
 
     @staticmethod
     def _ema_mask(x, coordinate_conv, local_conv, ema_norm):
@@ -361,7 +377,9 @@ class FourGroupEMAGHPA(nn.Module):
             if self.residual_gate:
                 masked_group = group + self.residual_alpha[index] * masked_group
             if self.local_feature:
-                # Reuse the local branch already computed for the mask.
+                if self.local_feature_dw_first:
+                    local_feature = self.feature_convs[index](group)
+                # Otherwise reuse the local branch already computed for the mask.
                 masked_group = (
                     masked_group + self.local_beta[index] * local_feature
                 )
@@ -492,6 +510,7 @@ class EMEUNet(nn.Module):
                  use_ega_v4_no_decoder_context=False,
                  use_four_group_ema_ghpa_no_residual_gate=False,
                  use_four_group_ema_ghpa_local_feature=False,
+                 use_four_group_ema_ghpa_local_feature_dw_first=False,
                  use_ghpa_blocks=True,
                  use_gab=True):
         super().__init__()
@@ -566,6 +585,9 @@ class EMEUNet(nn.Module):
                     dim_in, dim_out,
                     residual_gate=not use_four_group_ema_ghpa_no_residual_gate,
                     local_feature=use_four_group_ema_ghpa_local_feature,
+                    local_feature_dw_first=(
+                        use_four_group_ema_ghpa_local_feature_dw_first
+                    ),
                 )
             ema_rng_shadows[id(replacement)] = reference_shadow
             return replacement
@@ -801,6 +823,12 @@ MODEL_PRESETS = {
     # y_i = x_i + alpha_i * (x_i * mask_i) + beta_i * local_i(x_i).
     'star_local_feature': {
         **STAR_FLAGS, 'use_four_group_ema_ghpa_local_feature': True,
+    },
+    # Same, but beta scales a separate dw -> GELU -> pw branch per group.
+    'star_local_feature_dw_first': {
+        **STAR_FLAGS,
+        'use_four_group_ema_ghpa_local_feature': True,
+        'use_four_group_ema_ghpa_local_feature_dw_first': True,
     },
     'star_direct_value': {**STAR_FLAGS, 'use_ega_v4_direct_skip_value': True},
     'star_no_decoder_context': {
